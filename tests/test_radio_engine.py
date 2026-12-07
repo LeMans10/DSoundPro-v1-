@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import gc
+import http.client
 import random
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -16,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from dsoundpro import security, server
 from dsoundpro.database import Database
 from dsoundpro.music_engine import (
     MusicEngine,
@@ -387,6 +391,159 @@ class TestRadioEngine(unittest.TestCase):
         yt_track = {"id": "yt_KwOdIVN-BYE", "title": "in the pool", "artist": "kensuke ushio", "duration": 245, "source": "youtube"}
         self.assertFalse(is_resolved_audio_mismatched("in the sea", 67, yt_track))
         self.assertFalse(mobile_backend._is_yt_mismatched("in the sea", 67, yt_track))
+
+    def test_security_validators(self) -> None:
+        # External URLs (SSRF checks)
+        self.assertTrue(security.is_safe_external_url("https://e-cdns-images.dzcdn.net/images/cover/abc/500x500.jpg"))
+        self.assertFalse(security.is_safe_external_url("http://e-cdns-images.dzcdn.net/cover.jpg", allow_http=False))
+        self.assertTrue(security.is_safe_external_url("http://example.com/preview.mp3", allow_http=True))
+        self.assertFalse(security.is_safe_external_url("http://127.0.0.1:8765/api/health", allow_http=True))
+        self.assertFalse(security.is_safe_external_url("http://169.254.169.254/latest/meta-data/", allow_http=True))
+        self.assertFalse(security.is_safe_external_url("http://192.168.1.10/secret", allow_http=True))
+        self.assertFalse(security.is_safe_external_url("file:///etc/passwd", allow_http=True))
+        self.assertFalse(security.is_safe_external_url("javascript:alert(1)", allow_http=True))
+
+        # YouTube host whitelist
+        self.assertTrue(security.is_safe_youtube_url("https://www.youtube.com/playlist?list=PL123"))
+        self.assertTrue(security.is_safe_youtube_url("https://music.youtube.com/watch?v=abc"))
+        self.assertTrue(security.is_safe_youtube_url("https://youtu.be/abc"))
+        self.assertFalse(security.is_safe_youtube_url("https://evil.example.com/watch?v=abc"))
+        self.assertFalse(security.is_safe_youtube_url("file:///C:/secret.txt"))
+
+        # Private LAN validator (Wi-Fi Sync)
+        self.assertTrue(security.is_private_lan_url("http://192.168.0.105:8765"))
+        self.assertTrue(security.is_private_lan_url("http://10.0.0.5:8765"))
+        self.assertTrue(security.is_private_lan_url("http://127.0.0.1:8765"))
+        self.assertFalse(security.is_private_lan_url("https://8.8.8.8/api"))
+        self.assertFalse(security.is_private_lan_url("http://169.254.169.254/latest"))
+        self.assertFalse(security.is_private_lan_url("http://evil.example.com:8765"))
+
+        # Path containment
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            base = Path(tmpdir) / "static"
+            base.mkdir()
+            safe_file = base / "app.js"
+            safe_file.write_text("ok", encoding="utf-8")
+            outside = Path(tmpdir) / "secret.txt"
+            outside.write_text("nope", encoding="utf-8")
+            self.assertTrue(security.is_path_within(safe_file, (base,)))
+            self.assertFalse(security.is_path_within(base / ".." / "secret.txt", (base,)))
+
+        # CSS hex color & gradient sanitization
+        self.assertEqual(security.sanitize_hex_color("#1ed760"), "#1ed760")
+        self.assertEqual(security.sanitize_hex_color("red;background:url(x)"), "#1e4fa3")
+        safe_grad = "linear-gradient(135deg, #1e4fa3 0%, #0b2254 100%)"
+        self.assertEqual(security.sanitize_gradient(safe_grad), safe_grad)
+        self.assertEqual(
+            security.sanitize_gradient("linear-gradient(135deg, #000); background:url(https://evil)"),
+            "linear-gradient(135deg, #1e4fa3 0%, #0b2254 100%)",
+        )
+
+    def test_lan_auth_middleware_and_headers(self) -> None:
+        with patch.object(server, "db", self.db):
+            with TestClient(server.app, client=("192.168.1.50", 54321)) as remote_client:
+                # 1. Missing token from remote LAN host -> 401
+                r_unauth = remote_client.get("/api/home")
+                self.assertEqual(r_unauth.status_code, 401)
+
+                # 2. QR handoff /?token= -> 302 with HttpOnly session cookie
+                r_qr = remote_client.get(f"/?token={server.SESSION_TOKEN}", follow_redirects=False)
+                self.assertEqual(r_qr.status_code, 302)
+                set_cookie = r_qr.headers.get("set-cookie", "").lower()
+                self.assertIn("dsoundpro_session=", set_cookie)
+                self.assertIn("httponly", set_cookie)
+
+                # 3. Valid X-DSound-Token header -> 200 + security headers
+                r_auth = remote_client.get("/api/home", headers={"X-DSound-Token": server.SESSION_TOKEN})
+                self.assertEqual(r_auth.status_code, 200)
+                self.assertEqual(r_auth.headers.get("x-content-type-options"), "nosniff")
+                self.assertEqual(r_auth.headers.get("x-frame-options"), "DENY")
+                self.assertEqual(r_auth.headers.get("referrer-policy"), "no-referrer")
+
+                # 4. open-folder strictly loopback-only -> 403 even with valid token
+                r_folder = remote_client.post(
+                    "/api/downloads/open-folder",
+                    headers={"X-DSound-Token": server.SESSION_TOKEN},
+                )
+                self.assertEqual(r_folder.status_code, 403)
+
+    def test_mobile_backend_path_traversal_blocked(self) -> None:
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        prev_app = mobile_backend.APP
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            root_tmp = Path(tmpdir)
+            files_dir = root_tmp / "files"
+            static_dir = root_tmp / "static"
+            files_dir.mkdir()
+            static_dir.mkdir()
+            (static_dir / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+            (root_tmp / "outside.txt").write_text("SECRET", encoding="utf-8")
+
+            mobile_backend.APP = mobile_backend.MobileAppState(files_dir, static_dir, None)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), mobile_backend.DSoundHandler)
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/static/..%2foutside.txt")
+                res1 = conn.getresponse()
+                res1.read()
+                self.assertEqual(res1.status, 403)
+
+                conn.request("GET", "/static/..%2f..%2fetc/passwd")
+                res2 = conn.getresponse()
+                res2.read()
+                self.assertEqual(res2.status, 403)
+                conn.close()
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                mobile_backend.APP = prev_app
+                gc.collect()
+
+    def test_playlist_reorder(self) -> None:
+        t1 = _mk_track("dz_1", "Artist A", "Track One")
+        t2 = _mk_track("dz_2", "Artist B", "Track Two")
+        t3 = _mk_track("dz_3", "Artist C", "Track Three")
+
+        pl = self.db.create_playlist("Mi Orden", "Desc")
+        self.db.add_track_to_playlist(pl["id"], t1)
+        self.db.add_track_to_playlist(pl["id"], t2)
+        self.db.add_track_to_playlist(pl["id"], t3)
+
+        # Desktop DB direct reorder
+        reordered = self.db.reorder_playlist_tracks(pl["id"], ["dz_3", "dz_1", "dz_2"])
+        self.assertEqual([t["id"] for t in reordered["tracks"]], ["dz_3", "dz_1", "dz_2"])
+
+        # Desktop FastAPI PUT /api/playlists/{id}/reorder
+        with patch.object(server, "db", self.db):
+            with TestClient(server.app) as client:
+                r = client.put(
+                    f"/api/playlists/{pl['id']}/reorder",
+                    json={"track_ids": ["dz_2", "dz_3", "dz_1"]},
+                )
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual([t["id"] for t in r.json()["playlist"]["tracks"]], ["dz_2", "dz_3", "dz_1"])
+
+        # MobileDB reorder parity
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            mdb = mobile_backend.MobileDB(Path(tmpdir) / "mob.db")
+            mpl = mdb.create_playlist("Mobile Orden")
+            mdb.add_playlist_track(mpl["id"], t1)
+            mdb.add_playlist_track(mpl["id"], t2)
+            mdb.add_playlist_track(mpl["id"], t3)
+            m_re = mdb.reorder_playlist_tracks(mpl["id"], ["dz_3", "dz_2", "dz_1"])
+            self.assertEqual([t["id"] for t in m_re["tracks"]], ["dz_3", "dz_2", "dz_1"])
 
 
 if __name__ == "__main__":

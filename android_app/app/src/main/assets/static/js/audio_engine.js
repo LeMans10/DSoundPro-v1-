@@ -24,6 +24,8 @@ class AudioEngine {
     this.source = null;
     this.filters = [];
     this.analyser = null;
+    this.masterGain = null;
+    this.crossfade = false;
     this.eqGains = [0, 0, 0, 0, 0];
     this.eqPreset = "Flat";
     this.playbackRate = 1.0;
@@ -73,11 +75,54 @@ class AudioEngine {
         node.connect(filter);
         node = filter;
       }
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 1.0;
       node.connect(this.analyser);
-      this.analyser.connect(this.ctx.destination);
+      this.analyser.connect(this.masterGain);
+      this.masterGain.connect(this.ctx.destination);
       this._startVisualizerLoop();
     } catch (err) {
       console.warn("Web Audio EQ no disponible:", err);
+    }
+  }
+
+  setCrossfade(enabled) {
+    this.crossfade = Boolean(enabled);
+    if (!this.crossfade && this.masterGain && this.ctx) {
+      try {
+        this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+      } catch (_) {}
+    }
+  }
+
+  fadeIn(durationSec = 1.2) {
+    if (!this.crossfade || !this.masterGain || !this.ctx) return;
+    try {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(0.02, now);
+      this.masterGain.gain.exponentialRampToValueAtTime(1.0, now + Math.max(0.2, durationSec));
+    } catch (_) {}
+  }
+
+  fadeOut(durationSec = 1.6) {
+    if (!this.crossfade || !this.masterGain || !this.ctx) return;
+    try {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      const cur = Math.max(0.02, this.masterGain.gain.value || 1.0);
+      this.masterGain.gain.setValueAtTime(cur, now);
+      this.masterGain.gain.exponentialRampToValueAtTime(0.02, now + Math.max(0.2, durationSec));
+    } catch (_) {}
+  }
+
+  resetGain() {
+    if (this.masterGain && this.ctx) {
+      try {
+        this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+      } catch (_) {}
     }
   }
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -97,6 +98,19 @@ def ensure_keystore(java_home: Path) -> None:
     if KEYSTORE.is_file():
         print(f"[OK] Keystore existente: {KEYSTORE.name}")
         return
+    props_file = ANDROID_DIR / "keystore.properties"
+    ks_pass = os.environ.get("DSOUNDPRO_KS_PASS", "").strip()
+    if not ks_pass and props_file.is_file():
+        for ln in props_file.read_text(encoding="utf-8").splitlines():
+            if ln.startswith("storePassword="):
+                ks_pass = ln.split("=", 1)[1].strip()
+                break
+    if not ks_pass:
+        ks_pass = secrets.token_urlsafe(20)
+        props_file.write_text(
+            f"storeFile=dsoundpro-release.jks\nstorePassword={ks_pass}\nkeyAlias=dsoundpro\nkeyPassword={ks_pass}\n",
+            encoding="utf-8",
+        )
     keytool = java_home / "bin" / "keytool.exe"
     cmd = [
         str(keytool),
@@ -115,9 +129,9 @@ def ensure_keystore(java_home: Path) -> None:
         "-alias",
         "dsoundpro",
         "-storepass",
-        "dsoundpro_secure_key_2026",
+        ks_pass,
         "-keypass",
-        "dsoundpro_secure_key_2026",
+        ks_pass,
         "-dname",
         "CN=DSoundPro, OU=Audio, O=DSoundPro, L=Local, ST=Local, C=ES",
     ]

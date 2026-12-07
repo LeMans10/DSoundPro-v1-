@@ -21,6 +21,7 @@ from PIL import Image
 from .config import DOWNLOADS_DIR, ensure_directories, get_ffmpeg_path, sanitize_filename
 from .database import Database
 from .music_engine import USER_AGENT, find_best_youtube_id_sync, is_resolved_audio_mismatched
+from .security import is_safe_external_url
 
 
 class DownloadManager:
@@ -102,7 +103,7 @@ class DownloadManager:
                 job["message"] = f"Error al descargar: {exc}"
 
     def _download_cover_jpeg(self, cover_url: str) -> bytes | None:
-        if not cover_url or not cover_url.startswith("http"):
+        if not cover_url or not is_safe_external_url(cover_url):
             return None
         try:
             with httpx.Client(timeout=10.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:

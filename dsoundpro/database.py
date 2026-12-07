@@ -9,10 +9,12 @@ import threading
 import time
 import unicodedata
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .config import DB_PATH, ensure_directories
+from .security import sanitize_gradient, sanitize_hex_color
 
 _DB_LOCK = threading.RLock()
 
@@ -117,7 +119,7 @@ class Database:
         entry = {
             "id": pid,
             "name": clean_name,
-            "avatar_color": (avatar_color or "#1e4fa3").strip()[:20],
+            "avatar_color": sanitize_hex_color(avatar_color, "#1e4fa3"),
             "db_file": f"{pid}.db",
             "created_at": time.time(),
         }
@@ -137,7 +139,7 @@ class Database:
                     if (name or "").strip():
                         p["name"] = name.strip()[:40]
                     if (avatar_color or "").strip():
-                        p["avatar_color"] = avatar_color.strip()[:20]
+                        p["avatar_color"] = sanitize_hex_color(avatar_color, p.get("avatar_color", "#1e4fa3"))
                     self._write_profiles_registry(reg)
                     return p
         return None
@@ -180,12 +182,17 @@ class Database:
                     pass
             return True
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with _DB_LOCK, self._connect() as conn:
@@ -582,7 +589,7 @@ class Database:
             "linear-gradient(135deg, #f97316 0%, #b91c1c 100%)",
             "linear-gradient(135deg, #a855f7 0%, #3b0764 100%)",
         ]
-        grad = cover_gradient or gradients[int(now) % len(gradients)]
+        grad = sanitize_gradient(cover_gradient, gradients[int(now) % len(gradients)]) if cover_gradient else gradients[int(now) % len(gradients)]
         with _DB_LOCK, self._connect() as conn:
             conn.execute(
                 """
@@ -655,6 +662,33 @@ class Database:
                 "DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?",
                 (playlist_id, track_id),
             )
+            conn.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", (time.time(), playlist_id))
+        return self.get_playlist(playlist_id)
+
+    def reorder_playlist_tracks(
+        self, playlist_id: str, track_ids: list[str]
+    ) -> dict[str, Any] | None:
+        """Persist a new track ordering for the given playlist."""
+        with _DB_LOCK, self._connect() as conn:
+            exists = conn.execute("SELECT 1 FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
+            if not exists:
+                return None
+            existing_rows = conn.execute(
+                "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, added_at ASC",
+                (playlist_id,),
+            ).fetchall()
+            existing_ids = [str(r["track_id"]) for r in existing_rows]
+            existing_set = set(existing_ids)
+            ordered = [str(tid) for tid in track_ids if str(tid) in existing_set]
+            seen = set(ordered)
+            for tid in existing_ids:
+                if tid not in seen:
+                    ordered.append(tid)
+            for pos, tid in enumerate(ordered, start=1):
+                conn.execute(
+                    "UPDATE playlist_tracks SET position = ? WHERE playlist_id = ? AND track_id = ?",
+                    (pos, playlist_id, tid),
+                )
             conn.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", (time.time(), playlist_id))
         return self.get_playlist(playlist_id)
 
@@ -892,7 +926,7 @@ class Database:
             "exported_at": time.time(),
             "profile": {
                 "name": profile.get("name", "Principal"),
-                "avatar_color": profile.get("avatar_color", "#1e4fa3"),
+                "avatar_color": sanitize_hex_color(profile.get("avatar_color", "#1e4fa3")),
             },
             "settings": self.get_settings(),
             "likes": [_strip_local(t) for t in self.get_liked_tracks()],
@@ -953,7 +987,7 @@ class Database:
                 created = self.create_playlist(
                     pname,
                     str(pl.get("description") or ""),
-                    str(pl.get("cover_gradient") or ""),
+                    sanitize_gradient(str(pl.get("cover_gradient") or "")),
                 )
                 pid = created["id"]
                 existing_pl_by_name[pname.lower()] = pid

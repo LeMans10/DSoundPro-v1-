@@ -21,12 +21,21 @@ android {
 
     signingConfigs {
         release {
+            def ksPropsFile = rootProject.file("keystore.properties")
             def ksFile = file("dsoundpro-release.jks")
-            if (ksFile.exists()) {
+            def envPass = System.getenv("DSOUNDPRO_KS_PASS")
+            if (ksPropsFile.exists()) {
+                def props = new Properties()
+                ksPropsFile.withInputStream { props.load(it) }
+                storeFile file(props.getProperty("storeFile", "dsoundpro-release.jks"))
+                storePassword props.getProperty("storePassword", "")
+                keyAlias props.getProperty("keyAlias", "dsoundpro")
+                keyPassword props.getProperty("keyPassword", props.getProperty("storePassword", ""))
+            } else if (ksFile.exists() && envPass != null && !envPass.isEmpty()) {
                 storeFile ksFile
-                storePassword "dsoundpro_secure_key_2026"
+                storePassword envPass
                 keyAlias "dsoundpro"
-                keyPassword "dsoundpro_secure_key_2026"
+                keyPassword envPass
             }
         }
     }

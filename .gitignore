@@ -41,6 +41,8 @@ android_app/.idea/
 *.dex
 *.jks
 *.keystore
+keystore.properties
+android_app/keystore.properties
 
 # Variables de entorno y logs
 .env

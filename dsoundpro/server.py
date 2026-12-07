@@ -2,24 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
 import mimetypes
 import os
+import secrets
 import subprocess
 import sys
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 import qrcode
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from mutagen import File as MutagenFile
 from pydantic import BaseModel, Field
@@ -39,6 +47,14 @@ from .database import Database
 from .downloader import DownloadManager
 from .music_engine import MusicEngine
 from .radio_engine import RadioEngine
+from .security import (
+    MAX_AUDIO_UPLOAD_BYTES,
+    MAX_PROFILE_IMPORT_BYTES,
+    is_loopback_host,
+    is_path_within,
+    is_private_lan_url,
+    is_safe_youtube_url,
+)
 
 ensure_directories()
 
@@ -47,6 +63,7 @@ engine = MusicEngine(db)
 radio = RadioEngine(engine, db)
 downloader = DownloadManager(db)
 
+SESSION_TOKEN = secrets.token_urlsafe(24)
 AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac", ".webm"}
 
 
@@ -62,10 +79,53 @@ app = FastAPI(title="DSoundPro API", version=__version__, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$",
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Range", "X-DSound-Token"],
 )
+
+
+@app.middleware("http")
+async def security_and_lan_auth_middleware(request: Request, call_next):
+    path = request.url.path
+    client_host = request.client.host if request.client else None
+    is_local = is_loopback_host(client_host)
+
+    # Hand off QR token on root navigation into HttpOnly session cookie
+    q_token = request.query_params.get("token")
+    if path == "/" and q_token and secrets.compare_digest(q_token, SESSION_TOKEN):
+        resp = RedirectResponse(url="/", status_code=302)
+        resp.set_cookie(
+            key="dsoundpro_session",
+            value=SESSION_TOKEN,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+        return resp
+
+    # Require session cookie or X-DSound-Token for non-loopback LAN clients
+    if not is_local and request.method != "OPTIONS":
+        is_public_asset = (
+            path == "/api/health"
+            or path in ("/manifest.json", "/sw.js")
+            or path.startswith("/static/")
+        )
+        if not is_public_asset:
+            cookie_tok = request.cookies.get("dsoundpro_session") or ""
+            header_tok = request.headers.get("x-dsound-token") or ""
+            tok = header_tok or q_token or cookie_tok
+            if not (tok and secrets.compare_digest(tok, SESSION_TOKEN)):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Acceso denegado. Escanea el código QR actualizado desde DSoundPro."},
+                )
+
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 # ------------------------------------------------------------------
@@ -135,6 +195,20 @@ class ProfileCreate(BaseModel):
 class ProfileUpdate(BaseModel):
     name: str = Field(..., min_length=1, max_length=40)
     avatar_color: str = ""
+
+
+class PlaylistReorderRequest(BaseModel):
+    track_ids: list[str] = Field(default_factory=list)
+
+
+class PlaylistImportUrlRequest(BaseModel):
+    url: str = Field(..., min_length=8, max_length=2048)
+    name: str = ""
+
+
+class SyncPullRequest(BaseModel):
+    server_url: str = Field(..., min_length=7, max_length=512)
+    token: str = Field("", max_length=256)
 
 
 # ------------------------------------------------------------------
@@ -311,6 +385,37 @@ async def api_taste_reset() -> dict[str, Any]:
 # ------------------------------------------------------------------
 
 
+@app.get("/api/artist")
+async def api_artist(
+    id: str = Query("", alias="id"),
+    name: str = Query(""),
+) -> dict[str, Any]:
+    return await engine.get_artist_detail(artist_id=id, name=name)
+
+
+@app.get("/api/album/{album_id}")
+async def api_album(album_id: str) -> dict[str, Any]:
+    res = await engine.get_album_detail(album_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Álbum no encontrado.")
+    return res
+
+
+@app.post("/api/tracks/prefetch")
+async def api_prefetch_track(track: TrackPayload) -> dict[str, Any]:
+    """Ensure track exists in DB and pre-resolve its YouTube audio stream in the background."""
+    saved = db.upsert_track(track.model_dump())
+    lp = saved.get("local_path") or ""
+    if not (lp and Path(lp).is_file()):
+        async def _bg() -> None:
+            try:
+                await engine.resolve_stream(saved)
+            except Exception:
+                pass
+        asyncio.create_task(_bg())
+    return {"prefetching": True, "track_id": saved["id"]}
+
+
 @app.post("/api/tracks/play")
 async def api_record_play(track: TrackPayload) -> dict[str, Any]:
     saved = db.record_play(track.model_dump())
@@ -363,20 +468,25 @@ async def api_lyrics(
 
 
 @app.get("/api/stream/{track_id}")
-async def api_stream_track(track_id: str, request: Request):
+async def api_stream_track(track_id: str, request: Request, retry: int = Query(0)):
     track = db.get_track(track_id)
     if not track:
         raise HTTPException(status_code=404, detail="Canción no encontrada.")
 
-    # 1. Serve immediately from disk if downloaded or locally imported
+    # 1. Serve immediately from disk if downloaded or locally imported (containment-checked)
     local_path = track.get("local_path") or ""
-    if local_path and Path(local_path).is_file():
-        mime, _ = mimetypes.guess_type(local_path)
-        return FileResponse(
-            path=local_path,
-            media_type=mime or "audio/mpeg",
-            headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=3600"},
-        )
+    if local_path:
+        lp_obj = Path(local_path)
+        if is_path_within(lp_obj, (DOWNLOADS_DIR, UPLOADS_DIR)) and lp_obj.is_file():
+            mime, _ = mimetypes.guess_type(str(lp_obj))
+            return FileResponse(
+                path=str(lp_obj),
+                media_type=mime or "audio/mpeg",
+                headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=3600"},
+            )
+
+    if retry:
+        engine.invalidate_stream_cache(track_id)
 
     # 2. Resolve online full-length stream and proxy with HTTP Range support
     try:
@@ -480,6 +590,8 @@ async def api_download_file(track_id: str):
     if not track or not track.get("local_path"):
         raise HTTPException(status_code=404, detail="Archivo no descargado todavía.")
     path = Path(track["local_path"])
+    if not is_path_within(path, (DOWNLOADS_DIR, UPLOADS_DIR)):
+        raise HTTPException(status_code=403, detail="Ruta de archivo no permitida.")
     if not path.is_file():
         db.remove_download_flag(track_id)
         raise HTTPException(status_code=404, detail="El archivo ya no existe en disco.")
@@ -505,7 +617,7 @@ async def api_delete_download(track_id: str) -> dict[str, Any]:
     local_path = track.get("local_path") or ""
     if local_path:
         p = Path(local_path)
-        if p.is_file():
+        if is_path_within(p, (DOWNLOADS_DIR, UPLOADS_DIR)) and p.is_file():
             try:
                 p.unlink()
             except OSError:
@@ -519,7 +631,10 @@ async def api_delete_download(track_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/downloads/open-folder")
-async def api_open_downloads_folder() -> dict[str, Any]:
+async def api_open_downloads_folder(request: Request) -> dict[str, Any]:
+    client_host = request.client.host if request.client else None
+    if not is_loopback_host(client_host):
+        raise HTTPException(status_code=403, detail="Solo disponible desde el ordenador local.")
     ensure_directories()
     folder = str(DOWNLOADS_DIR)
     try:
@@ -551,8 +666,23 @@ async def api_upload_local_audio(files: list[UploadFile] = File(...)) -> dict[st
         track_id = f"imp_{uuid.uuid4().hex[:12]}"
         safe_stem = sanitize_filename(Path(orig_name).stem)
         dest = UPLOADS_DIR / f"{safe_stem}_{track_id[-4:]}{ext}"
-        content = await file.read()
-        dest.write_bytes(content)
+        written = 0
+        try:
+            with dest.open("wb") as out_f:
+                while chunk := await file.read(65536):
+                    written += len(chunk)
+                    if written > MAX_AUDIO_UPLOAD_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"El archivo '{orig_name}' supera el límite de 50 MB.",
+                        )
+                    out_f.write(chunk)
+        except HTTPException:
+            dest.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=f"Error guardando archivo: {exc}") from exc
         meta = _extract_local_metadata(dest, track_id)
         saved = db.upsert_track(meta)
         imported.append(saved)
@@ -563,7 +693,7 @@ async def api_upload_local_audio(files: list[UploadFile] = File(...)) -> dict[st
 async def api_local_cover(filename: str):
     safe = Path(filename).name
     path = COVERS_DIR / safe
-    if not path.is_file():
+    if not is_path_within(path, (COVERS_DIR,)) or not path.is_file():
         raise HTTPException(status_code=404, detail="Portada no encontrada.")
     return FileResponse(str(path), media_type="image/jpeg")
 
@@ -624,6 +754,33 @@ async def api_remove_playlist_track(playlist_id: str, track_id: str) -> dict[str
     return {"playlist": pl}
 
 
+@app.put("/api/playlists/{playlist_id}/reorder")
+async def api_reorder_playlist(playlist_id: str, payload: PlaylistReorderRequest) -> dict[str, Any]:
+    pl = db.reorder_playlist_tracks(playlist_id, payload.track_ids)
+    if not pl:
+        raise HTTPException(status_code=404, detail="Playlist no encontrada.")
+    return {"playlist": pl}
+
+
+@app.post("/api/playlists/import-url")
+async def api_import_youtube_playlist(payload: PlaylistImportUrlRequest) -> dict[str, Any]:
+    if not is_safe_youtube_url(payload.url):
+        raise HTTPException(status_code=400, detail="Usa una URL válida de YouTube o YouTube Music.")
+    try:
+        extracted = await engine.extract_youtube_playlist(payload.url, limit=60)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"No se pudo importar la playlist: {exc}") from exc
+    tracks = extracted.get("tracks") or []
+    if not tracks:
+        raise HTTPException(status_code=404, detail="No se encontraron canciones en ese enlace.")
+    pl_name = (payload.name or "").strip() or extracted.get("title") or "Playlist Importada"
+    pl = db.create_playlist(pl_name, f"Importada desde YouTube ({len(tracks)} canciones)")
+    for t in tracks:
+        db.add_track_to_playlist(pl["id"], t)
+    full = db.get_playlist(pl["id"]) or pl
+    return {"playlist": full, "imported_count": len(tracks)}
+
+
 # ------------------------------------------------------------------
 # Settings & Mobile Companion QR Code
 # ------------------------------------------------------------------
@@ -679,11 +836,47 @@ async def api_export_profile():
 
 @app.post("/api/profiles/import")
 async def api_import_profile(request: Request) -> dict[str, Any]:
+    raw_body = await request.body()
+    if len(raw_body) > MAX_PROFILE_IMPORT_BYTES:
+        raise HTTPException(status_code=413, detail="El archivo de perfil supera el límite de 5 MB.")
     try:
-        payload = await request.json()
+        payload = json.loads(raw_body.decode("utf-8"))
         summary = db.import_profile_snapshot(payload)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Archivo de perfil inválido: {exc}") from exc
+    radio.invalidate_caches()
+    return {**summary, "settings": db.get_settings()}
+
+
+@app.post("/api/sync/pull")
+async def api_sync_pull(payload: SyncPullRequest) -> dict[str, Any]:
+    """Pull & merge a profile snapshot directly over local Wi-Fi from another DSoundPro instance."""
+    raw_url = payload.server_url.strip()
+    parsed = urlparse(raw_url)
+    base_url = f"{parsed.scheme}://{parsed.netloc}".rstrip("/") if parsed.scheme and parsed.netloc else raw_url.rstrip("/")
+    token = payload.token.strip() or (parse_qs(parsed.query).get("token") or [""])[0].strip()
+    if not is_private_lan_url(base_url):
+        raise HTTPException(
+            status_code=400,
+            detail="Por seguridad, la sincronización directa solo permite direcciones de red local (Wi-Fi).",
+        )
+    headers = {"X-DSound-Token": token} if token else {}
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.get(f"{base_url}/api/profiles/export", headers=headers)
+            if resp.status_code == 401:
+                raise HTTPException(status_code=401, detail="Token de sincronización inválido o expirado.")
+            if resp.status_code >= 400:
+                raise HTTPException(status_code=502, detail=f"El servidor respondió {resp.status_code}")
+            if len(resp.content) > MAX_PROFILE_IMPORT_BYTES:
+                raise HTTPException(status_code=413, detail="Respaldo demasiado grande (>5 MB).")
+            data = resp.json()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"No se pudo conectar al otro dispositivo: {exc}") from exc
+
+    summary = db.import_profile_snapshot(data)
     radio.invalidate_caches()
     return {**summary, "settings": db.get_settings()}
 
@@ -724,9 +917,12 @@ async def api_delete_profile(profile_id: str) -> dict[str, Any]:
 async def api_network_info(request: Request) -> dict[str, Any]:
     port = request.url.port or DEFAULT_PORT
     local_ip = get_local_ip()
+    base_mobile = f"http://{local_ip}:{port}"
     return {
         "local_url": f"http://localhost:{port}",
-        "mobile_url": f"http://{local_ip}:{port}",
+        "mobile_url": f"{base_mobile}/?token={SESSION_TOKEN}",
+        "sync_url": base_mobile,
+        "sync_token": SESSION_TOKEN,
         "ip": local_ip,
         "port": port,
         "downloads_dir": str(DOWNLOADS_DIR),
@@ -737,11 +933,11 @@ async def api_network_info(request: Request) -> dict[str, Any]:
 async def api_network_qr(request: Request):
     port = request.url.port or DEFAULT_PORT
     local_ip = get_local_ip()
-    url = f"http://{local_ip}:{port}"
+    url = f"http://{local_ip}:{port}/?token={SESSION_TOKEN}"
     qr = qrcode.QRCode(version=1, box_size=8, border=2)
     qr.add_data(url)
     qr.make(fit=True)
-    img = qr.make_image(fill_color="#1ed760", back_color="#121212")
+    img = qr.make_image(fill_color="#467ee0", back_color="#121212")
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return Response(content=buf.getvalue(), media_type="image/png")

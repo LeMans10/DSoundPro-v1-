@@ -14,6 +14,7 @@ import httpx
 import yt_dlp
 
 from .database import Database
+from .security import is_safe_external_url, is_safe_youtube_url
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -358,6 +359,8 @@ class MusicEngine:
     async def _ytdlp_search(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
         """Direct YouTube search via yt-dlp (supports URLs and niche songs/remixes)."""
         is_url = query.startswith("http://") or query.startswith("https://")
+        if is_url and not is_safe_external_url(query, allow_http=False):
+            return []
         target = query if is_url else f"ytsearch{limit}:{query}"
 
         def _run() -> list[dict[str, Any]]:
@@ -590,7 +593,7 @@ class MusicEngine:
         except Exception as exc:
             # Graceful fallback to preview URL if full stream couldn't resolve
             preview = track.get("preview_url") or ""
-            if preview:
+            if preview and is_safe_external_url(preview):
                 return {
                     "url": preview,
                     "mime": "audio/mpeg",
@@ -601,6 +604,166 @@ class MusicEngine:
                     "is_preview_fallback": True,
                 }
             raise RuntimeError(f"No se pudo obtener el audio: {exc}") from exc
+
+    # ------------------------------------------------------------------
+    # Artist & Album Views + YouTube Playlist URL Extraction
+    # ------------------------------------------------------------------
+
+    async def get_artist_detail(self, artist_id: str = "", name: str = "") -> dict[str, Any]:
+        """Fetch rich Artist profile (info, top tracks, albums, related artists) from Deezer."""
+        aid = (artist_id or "").strip()
+        if not aid and (name or "").strip():
+            search_res = await self._deezer_get("/search/artist", {"q": name.strip(), "limit": 3})
+            items = (search_res or {}).get("data") or []
+            if items:
+                aid = str(items[0].get("id") or "")
+
+        if not aid:
+            # Fallback to search results if artist isn't indexed on Deezer
+            tracks = await self._itunes_search(name.strip(), limit=15) if name.strip() else []
+            return {
+                "artist": {"id": "", "name": name.strip() or "Artista", "picture_url": "", "fans": 0},
+                "top_tracks": self.db.enrich_tracks_with_flags(tracks),
+                "albums": [],
+                "related_artists": [],
+            }
+
+        info_d, top_d, albums_d, rel_d = await asyncio.gather(
+            self._deezer_get(f"/artist/{aid}"),
+            self._deezer_get(f"/artist/{aid}/top", {"limit": 15}),
+            self._deezer_get(f"/artist/{aid}/albums", {"limit": 12}),
+            self._deezer_get(f"/artist/{aid}/related", {"limit": 8}),
+        )
+
+        artist_obj = {
+            "id": aid,
+            "name": (info_d or {}).get("name") or name or "Artista",
+            "picture_url": (info_d or {}).get("picture_xl")
+            or (info_d or {}).get("picture_big")
+            or (info_d or {}).get("picture_medium")
+            or "",
+            "fans": int((info_d or {}).get("nb_fan") or 0),
+        }
+        top_tracks = [self._normalize_deezer_track(t) for t in (top_d or {}).get("data") or []]
+        albums = [
+            {
+                "id": str(al.get("id") or ""),
+                "title": al.get("title") or "Álbum",
+                "cover_url": al.get("cover_xl") or al.get("cover_big") or al.get("cover_medium") or "",
+                "release_date": al.get("release_date") or "",
+                "record_type": al.get("record_type") or "album",
+            }
+            for al in (albums_d or {}).get("data") or []
+            if al.get("id")
+        ]
+        related = [
+            {
+                "id": str(ra.get("id") or ""),
+                "name": ra.get("name") or "",
+                "picture_url": ra.get("picture_big") or ra.get("picture_medium") or "",
+                "fans": int(ra.get("nb_fan") or 0),
+            }
+            for ra in (rel_d or {}).get("data") or []
+            if ra.get("id")
+        ]
+
+        return {
+            "artist": artist_obj,
+            "top_tracks": self.db.enrich_tracks_with_flags(top_tracks),
+            "albums": albums,
+            "related_artists": related,
+        }
+
+    async def get_album_detail(self, album_id: str) -> dict[str, Any] | None:
+        """Fetch album metadata and full enriched tracklist from Deezer."""
+        aid = (album_id or "").strip()
+        if not aid:
+            return None
+        data = await self._deezer_get(f"/album/{aid}")
+        if not data or not data.get("id"):
+            return None
+
+        album_title = data.get("title") or "Álbum"
+        cover = data.get("cover_xl") or data.get("cover_big") or data.get("cover_medium") or ""
+        alb_artist = (data.get("artist") or {}).get("name") or "Artista"
+        alb_artist_id = str((data.get("artist") or {}).get("id") or "")
+
+        tracks: list[dict[str, Any]] = []
+        for t in (data.get("tracks") or {}).get("data") or []:
+            nt = self._normalize_deezer_track(t)
+            if not nt.get("cover_url"):
+                nt["cover_url"] = cover
+            if not nt.get("album") or nt["album"] == "Single":
+                nt["album"] = album_title
+            tracks.append(nt)
+
+        return {
+            "album": {
+                "id": str(data["id"]),
+                "title": album_title,
+                "artist": alb_artist,
+                "artist_id": alb_artist_id,
+                "cover_url": cover,
+                "release_date": data.get("release_date") or "",
+                "nb_tracks": int(data.get("nb_tracks") or len(tracks)),
+            },
+            "tracks": self.db.enrich_tracks_with_flags(tracks),
+        }
+
+    async def extract_youtube_playlist(self, url: str, limit: int = 60) -> dict[str, Any]:
+        """Extract tracks from a public YouTube/YouTube Music playlist URL."""
+        clean_url = (url or "").strip()
+        if not is_safe_youtube_url(clean_url):
+            raise ValueError("URL inválida. Usa un enlace de youtube.com, music.youtube.com o youtu.be.")
+
+        def _run() -> dict[str, Any]:
+            opts = {
+                "quiet": True,
+                "no_warnings": True,
+                "extract_flat": True,
+                "skip_download": True,
+                "noplaylist": False,
+                "playlistend": limit,
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(clean_url, download=False)
+                if not info:
+                    raise RuntimeError("No se pudo leer la playlist desde YouTube.")
+                entries = info.get("entries") if "entries" in info else [info]
+                tracks: list[dict[str, Any]] = []
+                for e in entries or []:
+                    if not e or not e.get("id"):
+                        continue
+                    vid = str(e["id"])
+                    raw_title = (e.get("title") or "Sin título").strip()
+                    channel = (e.get("channel") or e.get("uploader") or "YouTube").replace(" - Topic", "").strip()
+                    artist, title = channel, raw_title
+                    if " - " in raw_title and len(raw_title.split(" - ", 1)[0]) < 45:
+                        parts = raw_title.split(" - ", 1)
+                        artist, title = parts[0].strip(), parts[1].strip()
+                    thumbs = e.get("thumbnails") or []
+                    cover = thumbs[-1].get("url") if thumbs else ""
+                    if not cover:
+                        cover = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+                    tracks.append(
+                        {
+                            "id": f"yt_{vid}",
+                            "title": title,
+                            "artist": artist,
+                            "album": info.get("title") or "YouTube Playlist",
+                            "duration": int(e.get("duration") or 0),
+                            "cover_url": cover,
+                            "source": "youtube",
+                            "youtube_id": vid,
+                            "preview_url": "",
+                        }
+                    )
+                return {
+                    "title": (info.get("title") or "Playlist de YouTube").strip()[:90],
+                    "tracks": tracks,
+                }
+
+        return await asyncio.to_thread(_run)
 
     def invalidate_stream_cache(self, track_id: str) -> None:
         self._stream_cache.pop(track_id, None)

@@ -9,6 +9,7 @@ Android's public Music/DSoundPro/ folder with embedded cover art & metadata.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import math
 import mimetypes
@@ -24,12 +25,13 @@ import time
 import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import requests
@@ -256,6 +258,74 @@ def _find_best_yt_id(track: dict[str, Any]) -> str:
 
 _SERVER_STARTED = False
 _DB_LOCK = threading.RLock()
+MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_PROFILE_IMPORT_BYTES = 5 * 1024 * 1024
+_ALLOWED_ORIGIN = "http://127.0.0.1:8765"
+_YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+
+
+def _sanitize_hex_color(color: str, default: str = "#1e4fa3") -> str:
+    raw = (color or "").strip()
+    return raw if re.match(r"^#[0-9a-fA-F]{6}$", raw) else default
+
+
+def _sanitize_gradient(gradient: str, default: str = "linear-gradient(135deg, #1e4fa3 0%, #0b2254 100%)") -> str:
+    raw = (gradient or "").strip()
+    if not raw or len(raw) > 180 or re.search(r"(?:;|url\s*\(|expression\s*\(|<|>|\"|'|@import|javascript:)", raw, re.I):
+        return default
+    return raw if re.match(r"^linear-gradient\(\s*[0-9a-zA-Z\s,%#().\-]+\)$", raw) else default
+
+
+def _is_path_within(path: Path, allowed_dirs: tuple[Path, ...]) -> bool:
+    try:
+        resolved = path.resolve()
+        return any(resolved.is_relative_to(b.resolve()) for b in allowed_dirs)
+    except Exception:
+        return False
+
+
+def _is_safe_external_url(url: str, allow_http: bool = False) -> bool:
+    raw = (url or "").strip()
+    if not raw or len(raw) > 2048:
+        return False
+    try:
+        p = urlparse(raw)
+    except Exception:
+        return False
+    if p.scheme.lower() not in ({"https", "http"} if allow_http else {"https"}):
+        return False
+    host = (p.hostname or "").strip().lower()
+    if not host or host in {"localhost", "ip6-localhost"} or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+    except ValueError:
+        return True
+
+
+def _is_safe_youtube_url(url: str) -> bool:
+    try:
+        p = urlparse((url or "").strip())
+        return p.scheme.lower() in {"https", "http"} and (p.hostname or "").lower() in _YOUTUBE_HOSTS
+    except Exception:
+        return False
+
+
+def _is_private_lan_url(url: str) -> bool:
+    try:
+        p = urlparse((url or "").strip())
+        if p.scheme.lower() not in {"http", "https"}:
+            return False
+        host = (p.hostname or "").strip().lower()
+        if host in {"localhost", "127.0.0.1", "::1"}:
+            return True
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+            return False
+        return ip.is_private or ip.is_loopback
+    except Exception:
+        return False
 
 
 def sanitize_filename(name: str, max_len: int = 110) -> str:
@@ -343,7 +413,7 @@ class MobileDB:
         entry = {
             "id": pid,
             "name": (name or "").strip()[:40] or "Nuevo Perfil",
-            "avatar_color": (avatar_color or "#1e4fa3").strip()[:20],
+            "avatar_color": _sanitize_hex_color(avatar_color, "#1e4fa3"),
             "db_file": f"{pid}.db",
             "created_at": time.time(),
         }
@@ -361,7 +431,7 @@ class MobileDB:
                     if (name or "").strip():
                         p["name"] = name.strip()[:40]
                     if (avatar_color or "").strip():
-                        p["avatar_color"] = avatar_color.strip()[:20]
+                        p["avatar_color"] = _sanitize_hex_color(avatar_color, p.get("avatar_color", "#1e4fa3"))
                     self._write_profiles(reg)
                     return p
         return None
@@ -402,12 +472,17 @@ class MobileDB:
                     pass
             return True
 
-    def _conn(self) -> sqlite3.Connection:
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
         c = sqlite3.connect(str(self.db_path), check_same_thread=False)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL;")
         c.execute("PRAGMA foreign_keys=ON;")
-        return c
+        try:
+            with c:
+                yield c
+        finally:
+            c.close()
 
     def _init_schema(self) -> None:
         with _DB_LOCK, self._conn() as c:
@@ -711,6 +786,23 @@ class MobileDB:
             c.execute("DELETE FROM playlist_tracks WHERE playlist_id=? AND track_id=?", (pid, tid))
         return self.get_playlist(pid)
 
+    def reorder_playlist_tracks(self, pid: str, track_ids: list[str]) -> dict[str, Any] | None:
+        with _DB_LOCK, self._conn() as c:
+            if not c.execute("SELECT 1 FROM playlists WHERE id=?", (pid,)).fetchone():
+                return None
+            rows = c.execute("SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY position ASC, added_at ASC", (pid,)).fetchall()
+            ex = [str(r["track_id"]) for r in rows]
+            ex_set = set(ex)
+            ordered = [str(x) for x in track_ids if str(x) in ex_set]
+            seen = set(ordered)
+            for tid in ex:
+                if tid not in seen:
+                    ordered.append(tid)
+            for pos, tid in enumerate(ordered, start=1):
+                c.execute("UPDATE playlist_tracks SET position=? WHERE playlist_id=? AND track_id=?", (pos, pid, tid))
+            c.execute("UPDATE playlists SET updated_at=? WHERE id=?", (time.time(), pid))
+        return self.get_playlist(pid)
+
     def get_lyrics_cache(self, tid: str) -> dict[str, Any] | None:
         with _DB_LOCK, self._conn() as c:
             r = c.execute("SELECT synced_lyrics, plain_lyrics FROM lyrics_cache WHERE track_id=?", (tid,)).fetchone()
@@ -869,7 +961,7 @@ class MobileDB:
 
         return {
             "app": "DSoundPro", "schema_version": 1, "exported_at": time.time(),
-            "profile": {"name": prof.get("name", "Principal"), "avatar_color": prof.get("avatar_color", "#1e4fa3")},
+            "profile": {"name": prof.get("name", "Principal"), "avatar_color": _sanitize_hex_color(prof.get("avatar_color", "#1e4fa3"))},
             "settings": self.get_settings(),
             "likes": [_clean(t) for t in self.get_likes()],
             "playlists": [{"name": p["name"], "description": p.get("description", ""), "cover_gradient": p.get("cover_gradient", ""), "tracks": [_clean(t) for t in (p.get("tracks") or [])]} for p in pls],
@@ -1058,6 +1150,8 @@ class MobileAppState:
 
     def yt_search(self, q: str, limit: int = 12) -> list[dict[str, Any]]:
         is_url = q.startswith("http://") or q.startswith("https://")
+        if is_url and not _is_safe_external_url(q, allow_http=False):
+            return []
         target = q if is_url else f"ytsearch{limit}:{q}"
         opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True, "noplaylist": not is_url}
         out = []
@@ -1472,9 +1566,75 @@ class MobileAppState:
                 self.stream_cache[tid] = res
                 return res
         except Exception as exc:
-            if track.get("preview_url"):
+            if track.get("preview_url") and _is_safe_external_url(track["preview_url"]):
                 return {"url": track["preview_url"], "mime": "audio/mpeg", "headers": {"User-Agent": USER_AGENT}, "exp": time.time() + 600}
             raise RuntimeError(str(exc)) from exc
+
+    def get_artist_detail(self, artist_id: str = "", name: str = "") -> dict[str, Any]:
+        aid = (artist_id or "").strip()
+        if not aid and (name or "").strip():
+            sr = self._dz_get("/search/artist", {"q": name.strip(), "limit": 3})
+            items = (sr or {}).get("data") or []
+            if items:
+                aid = str(items[0].get("id") or "")
+        if not aid:
+            return {"artist": {"id": "", "name": name.strip() or "Artista", "picture_url": "", "fans": 0}, "top_tracks": [], "albums": [], "related_artists": []}
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            fi = ex.submit(self._dz_get, f"/artist/{aid}")
+            ft = ex.submit(self._dz_get, f"/artist/{aid}/top", {"limit": 15})
+            fa = ex.submit(self._dz_get, f"/artist/{aid}/albums", {"limit": 12})
+            fr = ex.submit(self._dz_get, f"/artist/{aid}/related", {"limit": 8})
+            info_d, top_d, alb_d, rel_d = fi.result(), ft.result(), fa.result(), fr.result()
+        artist_obj = {
+            "id": aid,
+            "name": (info_d or {}).get("name") or name or "Artista",
+            "picture_url": (info_d or {}).get("picture_xl") or (info_d or {}).get("picture_big") or (info_d or {}).get("picture_medium") or "",
+            "fans": int((info_d or {}).get("nb_fan") or 0),
+        }
+        top_tracks = [self._norm_dz(t) for t in (top_d or {}).get("data") or []]
+        albums = [{"id": str(al["id"]), "title": al.get("title") or "Álbum", "cover_url": al.get("cover_xl") or al.get("cover_big") or al.get("cover_medium") or "", "release_date": al.get("release_date") or "", "record_type": al.get("record_type") or "album"} for al in (alb_d or {}).get("data") or [] if al.get("id")]
+        rel = [{"id": str(ra["id"]), "name": ra.get("name") or "", "picture_url": ra.get("picture_big") or ra.get("picture_medium") or "", "fans": int(ra.get("nb_fan") or 0)} for ra in (rel_d or {}).get("data") or [] if ra.get("id")]
+        return {"artist": artist_obj, "top_tracks": self.db.enrich(top_tracks), "albums": albums, "related_artists": rel}
+
+    def get_album_detail(self, album_id: str) -> dict[str, Any] | None:
+        aid = (album_id or "").strip()
+        data = self._dz_get(f"/album/{aid}") if aid else None
+        if not data or not data.get("id"):
+            return None
+        title = data.get("title") or "Álbum"
+        cover = data.get("cover_xl") or data.get("cover_big") or data.get("cover_medium") or ""
+        alb_art = (data.get("artist") or {}).get("name") or "Artista"
+        alb_art_id = str((data.get("artist") or {}).get("id") or "")
+        tracks = []
+        for t in (data.get("tracks") or {}).get("data") or []:
+            nt = self._norm_dz(t)
+            if not nt.get("cover_url"): nt["cover_url"] = cover
+            if not nt.get("album") or nt["album"] == "Single": nt["album"] = title
+            tracks.append(nt)
+        return {"album": {"id": str(data["id"]), "title": title, "artist": alb_art, "artist_id": alb_art_id, "cover_url": cover, "release_date": data.get("release_date") or "", "nb_tracks": int(data.get("nb_tracks") or len(tracks))}, "tracks": self.db.enrich(tracks)}
+
+    def extract_youtube_playlist(self, url: str, limit: int = 60) -> dict[str, Any]:
+        clean = (url or "").strip()
+        if not _is_safe_youtube_url(clean):
+            raise ValueError("URL inválida. Usa un enlace de YouTube o YouTube Music.")
+        opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True, "noplaylist": False, "playlistend": limit}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(clean, download=False)
+            if not info:
+                raise RuntimeError("No se pudo leer la playlist.")
+            entries = info.get("entries") if "entries" in info else [info]
+            tracks = []
+            for e in entries or []:
+                if not e or not e.get("id"):
+                    continue
+                vid = str(e["id"])
+                raw = (e.get("title") or "Sin título").strip()
+                ch = (e.get("channel") or e.get("uploader") or "YouTube").replace(" - Topic", "").strip()
+                artist, title = ch, raw
+                if " - " in raw and len(raw.split(" - ", 1)[0]) < 45:
+                    artist, title = [p.strip() for p in raw.split(" - ", 1)]
+                tracks.append({"id": f"yt_{vid}", "title": title, "artist": artist, "album": info.get("title") or "YouTube Playlist", "duration": int(e.get("duration") or 0), "cover_url": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", "source": "youtube", "youtube_id": vid, "preview_url": ""})
+            return {"title": (info.get("title") or "Playlist de YouTube").strip()[:90], "tracks": tracks}
 
     def get_lyrics(self, track: dict[str, Any]) -> dict[str, Any]:
         tid = str(track["id"])
@@ -1598,7 +1758,7 @@ class MobileAppState:
                 job["progress"] = 92
                 job["message"] = "Incrustando carátula y metadatos..."
                 cover_bytes = None
-                if track.get("cover_url") and track["cover_url"].startswith("http"):
+                if track.get("cover_url") and _is_safe_external_url(track["cover_url"]):
                     try:
                         cr = self.session.get(track["cover_url"], timeout=8)
                         if cr.status_code == 200:
@@ -1711,12 +1871,18 @@ class DSoundHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
+    def _send_security_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", _ALLOWED_ORIGIN)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+
     def _send_json(self, obj: Any, status: int = 200) -> None:
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(raw)
 
@@ -1724,14 +1890,16 @@ class DSoundHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_security_headers()
         for k, v in (extra_headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_json(self) -> dict[str, Any]:
+    def _read_json(self, max_bytes: int = MAX_PROFILE_IMPORT_BYTES) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
+        if length > max_bytes:
+            raise ValueError("Payload demasiado grande.")
         raw = self.rfile.read(length) if length > 0 else b"{}"
         return json.loads(raw.decode("utf-8"))
 
@@ -1757,7 +1925,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_security_headers()
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         if as_attachment:
@@ -1779,7 +1947,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_security_headers()
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Range")
         self.end_headers()
@@ -1811,6 +1979,14 @@ class DSoundHandler(BaseHTTPRequestHandler):
             q = (qs.get("q") or [""])[0]
             mode = (qs.get("mode") or ["all"])[0]
             return self._send_json(APP.search(q, mode))
+        if path == "/api/artist":
+            aid = (qs.get("id") or [""])[0]
+            nm = (qs.get("name") or [""])[0]
+            return self._send_json(APP.get_artist_detail(artist_id=aid, name=nm))
+        if path.startswith("/api/album/"):
+            aid = unquote(path[len("/api/album/"):])
+            res = APP.get_album_detail(aid)
+            return self._send_json(res) if res else self._send_json({"detail": "Álbum no encontrado"}, 404)
         if path == "/api/likes":
             return self._send_json({"tracks": APP.db.get_likes()})
         if path == "/api/history":
@@ -1831,14 +2007,18 @@ class DSoundHandler(BaseHTTPRequestHandler):
             t = APP.db.get_track(tid)
             if not t or not t.get("local_path"):
                 return self._send_json({"detail": "No descargado"}, 404)
-            return self._serve_file_with_range(Path(t["local_path"]), as_attachment=True)
+            lp_obj = Path(t["local_path"])
+            if not _is_path_within(lp_obj, (APP.downloads_dir, APP.uploads_dir)):
+                return self._send_json({"detail": "Ruta no permitida"}, 403)
+            return self._serve_file_with_range(lp_obj, as_attachment=True)
         if path.startswith("/api/lyrics/"):
             tid = unquote(path[len("/api/lyrics/"):])
             t = APP.db.get_track(tid) or {"id": tid, "title": (qs.get("title") or [""])[0], "artist": (qs.get("artist") or [""])[0]}
             return self._send_json(APP.get_lyrics(t))
         if path.startswith("/api/stream/"):
             tid = unquote(path[len("/api/stream/"):])
-            return self._handle_stream(tid)
+            retry = (qs.get("retry") or ["0"])[0] == "1"
+            return self._handle_stream(tid, retry=retry)
         if path == "/api/settings":
             return self._send_json({"settings": APP.db.get_settings()})
         if path == "/api/network/info":
@@ -1849,9 +2029,12 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_bytes(svg.encode("utf-8"), "image/svg+xml")
         if path.startswith("/api/covers/"):
             fname = Path(unquote(path[len("/api/covers/"):])).name
-            return self._serve_file_with_range(APP.covers_dir / fname)
+            cov_path = APP.covers_dir / fname
+            if not _is_path_within(cov_path, (APP.covers_dir,)):
+                return self._send_json({"detail": "Forbidden"}, 403)
+            return self._serve_file_with_range(cov_path)
 
-        # Static SPA & PWA
+        # Static SPA & PWA (with strict path traversal protection)
         if path == "/":
             return self._serve_file_with_range(APP.static_dir / "index.html")
         if path == "/manifest.json":
@@ -1860,18 +2043,25 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._serve_file_with_range(APP.static_dir / "sw.js")
         if path.startswith("/static/"):
             rel = unquote(path[len("/static/"):]).lstrip("/")
-            return self._serve_file_with_range(APP.static_dir / rel)
+            target_static = APP.static_dir / rel
+            if not _is_path_within(target_static, (APP.static_dir,)):
+                return self._send_json({"detail": "Forbidden"}, 403)
+            return self._serve_file_with_range(target_static)
 
         self._send_json({"detail": "Not found"}, 404)
 
-    def _handle_stream(self, tid: str) -> None:
+    def _handle_stream(self, tid: str, retry: bool = False) -> None:
         assert APP is not None
         track = APP.db.get_track(tid)
         if not track:
             return self._send_json({"detail": "Canción no encontrada"}, 404)
         lp = track.get("local_path") or ""
-        if lp and Path(lp).is_file():
-            return self._serve_file_with_range(Path(lp))
+        if lp:
+            lp_obj = Path(lp)
+            if _is_path_within(lp_obj, (APP.downloads_dir, APP.uploads_dir)) and lp_obj.is_file():
+                return self._serve_file_with_range(lp_obj)
+        if retry:
+            APP.stream_cache.pop(tid, None)
         try:
             resolved = APP.resolve_stream(track)
         except Exception as exc:
@@ -1895,7 +2085,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
             self.send_response(up.status_code)
             self.send_header("Content-Type", up.headers.get("Content-Type") or resolved.get("mime") or "audio/mp4")
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_security_headers()
             for h in ("Content-Length", "Content-Range"):
                 if up.headers.get(h):
                     self.send_header(h, up.headers[h])
@@ -1921,7 +2111,13 @@ class DSoundHandler(BaseHTTPRequestHandler):
         if path == "/api/local/upload":
             return self._handle_upload()
 
-        body = self._read_json()
+        try:
+            body = self._read_json()
+        except ValueError as exc:
+            return self._send_json({"detail": str(exc)}, 413)
+        except Exception:
+            return self._send_json({"detail": "JSON inválido"}, 400)
+
         if path == "/api/radio":
             return self._send_json(
                 APP.generate_radio(
@@ -1932,6 +2128,50 @@ class DSoundHandler(BaseHTTPRequestHandler):
                     limit=body.get("limit") or 18,
                 )
             )
+        if path == "/api/tracks/prefetch":
+            saved = APP.db.upsert_track(body)
+            lp = saved.get("local_path") or ""
+            if not (lp and Path(lp).is_file()):
+                def _bg_pf(tr: dict[str, Any]) -> None:
+                    try:
+                        APP.resolve_stream(tr)
+                    except Exception:
+                        pass
+                threading.Thread(target=_bg_pf, args=(saved,), daemon=True).start()
+            return self._send_json({"prefetching": True, "track_id": saved["id"]})
+        if path == "/api/playlists/import-url":
+            try:
+                ext = APP.extract_youtube_playlist(body.get("url") or "", limit=60)
+            except Exception as exc:
+                return self._send_json({"detail": str(exc)}, 400)
+            tracks = ext.get("tracks") or []
+            if not tracks:
+                return self._send_json({"detail": "Sin canciones en el enlace"}, 404)
+            pl_name = (body.get("name") or "").strip() or ext.get("title") or "Playlist Importada"
+            pl = APP.db.create_playlist(pl_name, f"Importada desde YouTube ({len(tracks)} canciones)")
+            for t in tracks:
+                APP.db.add_playlist_track(pl["id"], t)
+            return self._send_json({"playlist": APP.db.get_playlist(pl["id"]) or pl, "imported_count": len(tracks)})
+        if path == "/api/sync/pull":
+            raw_srv = (body.get("server_url") or "").strip()
+            parsed = urlparse(raw_srv)
+            base_srv = f"{parsed.scheme}://{parsed.netloc}".rstrip("/") if parsed.scheme and parsed.netloc else raw_srv.rstrip("/")
+            tok = (body.get("token") or "").strip() or (parse_qs(parsed.query).get("token") or [""])[0].strip()
+            if not _is_private_lan_url(base_srv):
+                return self._send_json({"detail": "Solo se permiten direcciones de red local (Wi-Fi)."}, 400)
+            try:
+                r = APP.session.get(f"{base_srv}/api/profiles/export", headers={"X-DSound-Token": tok} if tok else {}, timeout=12)
+                if r.status_code == 401:
+                    return self._send_json({"detail": "Token de sincronización inválido."}, 401)
+                if r.status_code >= 400:
+                    return self._send_json({"detail": f"Error {r.status_code} del otro dispositivo"}, 502)
+                if len(r.content) > MAX_PROFILE_IMPORT_BYTES:
+                    return self._send_json({"detail": "Respaldo demasiado grande (>5 MB)."}, 413)
+                summary = APP.db.import_profile_snapshot(r.json())
+                APP.invalidate_radio_caches()
+                return self._send_json({**summary, "settings": APP.db.get_settings()})
+            except Exception as exc:
+                return self._send_json({"detail": f"No se pudo sincronizar: {exc}"}, 502)
         if path == "/api/tracks/prepare":
             return self._send_json({"track": APP.db.upsert_track(body)})
         if path == "/api/tracks/play":
@@ -1989,6 +2229,8 @@ class DSoundHandler(BaseHTTPRequestHandler):
         assert APP is not None
         ctype = self.headers.get("Content-Type") or ""
         length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_AUDIO_UPLOAD_BYTES + 1024 * 1024:
+            return self._send_json({"detail": "Archivo supera el límite de 50 MB."}, 413)
         raw = self.rfile.read(length) if length > 0 else b""
         msg = BytesParser(policy=email_default_policy).parsebytes(
             f"Content-Type: {ctype}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8") + raw
@@ -2008,6 +2250,10 @@ class DSoundHandler(BaseHTTPRequestHandler):
         assert APP is not None
         path = urlparse(self.path).path
         body = self._read_json()
+        if path.startswith("/api/playlists/") and path.endswith("/reorder"):
+            pid = unquote(path[len("/api/playlists/"):-len("/reorder")])
+            pl = APP.db.reorder_playlist_tracks(pid, body.get("track_ids") or [])
+            return self._send_json({"playlist": pl}) if pl else self._send_json({"detail": "No encontrada"}, 404)
         if path.startswith("/api/playlists/"):
             pid = unquote(path[len("/api/playlists/"):])
             pl = APP.db.update_playlist(pid, body.get("name", ""), body.get("description", ""))
@@ -2043,10 +2289,12 @@ class DSoundHandler(BaseHTTPRequestHandler):
             tid = unquote(path[len("/api/downloads/"):])
             t = APP.db.get_track(tid)
             if t and t.get("local_path"):
-                try:
-                    Path(t["local_path"]).unlink(missing_ok=True)
-                except Exception:
-                    pass
+                lp_obj = Path(t["local_path"])
+                if _is_path_within(lp_obj, (APP.downloads_dir, APP.uploads_dir)):
+                    try:
+                        lp_obj.unlink(missing_ok=True)
+                    except Exception:
+                        pass
             if t and t.get("is_local_import"):
                 APP.db.delete_local_track(tid)
             else:

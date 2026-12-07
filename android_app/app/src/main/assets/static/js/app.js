@@ -69,6 +69,8 @@ const state = {
   view: "home",
   viewHistory: [],
   activePlaylistId: null,
+  activeArtist: null,
+  activeAlbumId: null,
   libraryTab: "likes",
   searchQuery: "",
   searchMode: "all", // "all" | "youtube"
@@ -89,9 +91,12 @@ const state = {
     eq_preset: "Flat",
     eq_gains: [0, 0, 0, 0, 0],
     autoplay_radio: true,
+    crossfade: false,
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
   },
+  isOffline: typeof navigator !== "undefined" ? !navigator.onLine : false,
+  dragQueueIdx: null,
 
   // Player & Smart Up-Next Radio state
   queue: [],
@@ -125,7 +130,14 @@ const state = {
 
   // Track registry for clean DOM click delegation
   trackMap: new Map(),
-  _playTracker: { trackId: null, completedSent: false },
+  _playTracker: {
+    trackId: null,
+    completedSent: false,
+    retried: false,
+    prefetchedNextId: null,
+    consecutiveErrors: 0,
+    crossfadeFadingOut: false,
+  },
 };
 
 const audioEngine = new AudioEngine();
@@ -148,6 +160,31 @@ function esc(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function safeHexColor(val, fallback = "#1e4fa3") {
+  const s = String(val || "").trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
+}
+
+function safeGradient(val, fallback = "linear-gradient(135deg,#1e4fa3,#0b2254)") {
+  const s = String(val || "").trim();
+  if (/^linear-gradient\(\s*\d{1,3}deg\s*,\s*(?:#[0-9a-fA-F]{3,8}\s*,\s*){1,3}#[0-9a-fA-F]{3,8}\s*\)$/i.test(s)) {
+    return s;
+  }
+  return safeHexColor(s, fallback);
+}
+
+function fmtFans(n) {
+  const v = Number(n) || 0;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M seguidores`;
+  if (v >= 1_000) return `${Math.round(v / 1_000)}K seguidores`;
+  return v > 0 ? `${v} seguidores` : "Artista";
+}
+
+function isTrackOfflineReady(track) {
+  if (!track) return false;
+  return Boolean(track.is_downloaded || track.has_local_file || String(track.id || "").startsWith("local:"));
 }
 
 function fmtTime(sec) {
@@ -291,10 +328,12 @@ async function syncAllAppData(opts = {}) {
     eq_preset: "Flat",
     eq_gains: [0, 0, 0, 0, 0],
     autoplay_radio: true,
+    crossfade: false,
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
     ...(settingsRes.settings || {}),
   };
+  audioEngine.setCrossfade(Boolean(state.settings.crossfade));
   applyThemeColor(state.settings.theme_color || DEFAULT_THEME_ID);
 
   // Apply saved EQ settings
@@ -339,11 +378,33 @@ function updateTopbarProfileUI() {
   const nm = $("#topbar-profile-name");
   if (av) {
     av.textContent = (prof.name || "P").trim().charAt(0).toUpperCase() || "P";
-    av.style.background = prof.avatar_color || "var(--accent)";
+    av.style.background = safeHexColor(prof.avatar_color, "var(--accent)");
   }
   if (nm) {
     nm.textContent = prof.name || "Principal";
   }
+}
+
+function updateOfflineBanner() {
+  const banner = $("#offline-banner");
+  if (!banner) return;
+  banner.hidden = !state.isOffline;
+}
+
+function bindOfflineEvents() {
+  updateOfflineBanner();
+  const goDl = $("#btn-offline-go-downloads");
+  if (goDl) goDl.onclick = () => navigate("downloads");
+  window.addEventListener("offline", () => {
+    state.isOffline = true;
+    updateOfflineBanner();
+    showToast("Sin conexión a Internet — reproduciendo solo descargas locales");
+  });
+  window.addEventListener("online", () => {
+    state.isOffline = false;
+    updateOfflineBanner();
+    showToast("Conexión restaurada");
+  });
 }
 
 async function initApp() {
@@ -355,6 +416,7 @@ async function initApp() {
   applyThemeColor(initialTheme);
 
   registerServiceWorker();
+  bindOfflineEvents();
   bindGlobalEvents();
   bindAudioEvents();
   audioEngine.registerVisualizer($("#fs-visualizer"));
@@ -419,7 +481,7 @@ function renderSidebarPlaylists() {
         : `<span style="color:#fff">♫</span>`;
       return `
         <button class="playlist-mini-item ${active}" data-open-playlist="${esc(pl.id)}">
-          <div class="playlist-mini-art" style="background:${esc(pl.cover_gradient || "#222")}">${art}</div>
+          <div class="playlist-mini-art" style="background:${safeGradient(pl.cover_gradient)}">${art}</div>
           <div class="playlist-mini-meta">
             <span class="playlist-mini-title">${esc(pl.name)}</span>
             <span class="playlist-mini-sub">Playlist • ${pl.track_count || 0} canciones</span>
@@ -434,12 +496,24 @@ function renderSidebarPlaylists() {
 // --------------------------------------------------------------------------
 
 function navigate(view, opts = {}) {
-  if (!opts.skipHistory && (state.view !== view || opts.playlistId !== state.activePlaylistId)) {
-    state.viewHistory.push({ view: state.view, playlistId: state.activePlaylistId });
+  const changed =
+    state.view !== view ||
+    (opts.playlistId && opts.playlistId !== state.activePlaylistId) ||
+    (opts.albumId && opts.albumId !== state.activeAlbumId) ||
+    (opts.artist && JSON.stringify(opts.artist) !== JSON.stringify(state.activeArtist));
+  if (!opts.skipHistory && changed) {
+    state.viewHistory.push({
+      view: state.view,
+      playlistId: state.activePlaylistId,
+      artist: state.activeArtist,
+      albumId: state.activeAlbumId,
+    });
     if (state.viewHistory.length > 25) state.viewHistory.shift();
   }
   state.view = view;
-  if (opts.playlistId) state.activePlaylistId = opts.playlistId;
+  if (opts.playlistId !== undefined) state.activePlaylistId = opts.playlistId;
+  if (opts.artist !== undefined) state.activeArtist = opts.artist;
+  if (opts.albumId !== undefined) state.activeAlbumId = opts.albumId;
 
   $$(".nav-item, .mnav-item").forEach((el) => {
     const match = el.dataset.view === view || (view === "liked" && el.dataset.view === "library");
@@ -464,6 +538,10 @@ async function renderCurrentView() {
     await renderDownloadsView(main);
   } else if (state.view === "playlist") {
     await renderPlaylistView(main, state.activePlaylistId);
+  } else if (state.view === "artist") {
+    await renderArtistView(main, state.activeArtist);
+  } else if (state.view === "album") {
+    await renderAlbumView(main, state.activeAlbumId);
   } else if (state.view === "settings") {
     await renderSettingsView(main);
   }
@@ -603,7 +681,7 @@ function renderHomeView(container) {
             .slice(0, 8)
             .map(
               (a) => `
-            <div class="media-card" data-run-query="${esc(a.name)}">
+            <div class="media-card" data-open-artist-name="${esc(a.name)}" data-open-artist-id="${esc(a.id || "")}">
               <div class="media-card-art round">
                 <img src="${esc(a.picture_url || FALLBACK_COVER)}" alt="${esc(a.name)}" loading="lazy" />
                 <span class="floating-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg></span>
@@ -703,7 +781,7 @@ function renderSearchView(container) {
             .slice(0, 6)
             .map(
               (a) => `
-            <div class="media-card" data-run-query="${esc(a.name)}">
+            <div class="media-card" data-open-artist-name="${esc(a.name)}" data-open-artist-id="${esc(a.id || "")}">
               <div class="media-card-art round">
                 <img src="${esc(a.picture_url || FALLBACK_COVER)}" alt="${esc(a.name)}" loading="lazy" />
               </div>
@@ -788,7 +866,7 @@ async function renderLibraryView(container) {
           .map(
             (pl) => `
           <div class="media-card" data-open-playlist="${esc(pl.id)}">
-            <div class="media-card-art" style="background:${esc(pl.cover_gradient)};display:flex;align-items:center;justify-content:center">
+            <div class="media-card-art" style="background:${safeGradient(pl.cover_gradient)};display:flex;align-items:center;justify-content:center">
               ${pl.cover_url ? `<img src="${esc(pl.cover_url)}" alt="" />` : `<span style="font-size:3rem;opacity:0.7">♫</span>`}
               <span class="floating-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg></span>
             </div>
@@ -817,7 +895,10 @@ async function renderLibraryView(container) {
   container.innerHTML = `
     <div class="section-head">
       <h1 class="greeting-title">Tu Biblioteca</h1>
-      <button class="pill-btn accent-pill" id="btn-lib-new-pl">+ Nueva Playlist</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="pill-btn ghost-pill" id="btn-lib-import-yt">📺 Importar de YouTube</button>
+        <button class="pill-btn accent-pill" id="btn-lib-new-pl">+ Nueva Playlist</button>
+      </div>
     </div>
     <div class="sub-tabs">
       <button class="sub-tab ${state.libraryTab === "likes" ? "active" : ""}" data-lib-tab="likes">Me Gusta (${state.likedTracks.length})</button>
@@ -828,6 +909,8 @@ async function renderLibraryView(container) {
   `;
 
   state._tempLists = { likes: state.likedTracks, most, history: recent };
+  const impYt = $("#btn-lib-import-yt", container);
+  if (impYt) impYt.onclick = openImportYoutubePlaylistModal;
   const newPl = $("#btn-lib-new-pl", container);
   if (newPl) newPl.onclick = openCreatePlaylistModal;
   const cardPl = $("#card-create-pl", container);
@@ -898,7 +981,7 @@ async function renderPlaylistView(container, playlistId) {
 
   container.innerHTML = `
     <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.3), rgba(18,18,22,0.94))">
-      <div class="view-hero-art" style="background:${esc(pl.cover_gradient)}">
+      <div class="view-hero-art" style="background:${safeGradient(pl.cover_gradient)}">
         ${pl.cover_url ? `<img src="${esc(pl.cover_url)}" alt="" />` : `<span style="font-size:4rem">♫</span>`}
       </div>
       <div class="view-hero-meta">
@@ -915,7 +998,9 @@ async function renderPlaylistView(container, playlistId) {
     </div>
     ${
       tracks.length
-        ? `<div class="track-list">${tracks.map((t, i) => renderTrackRow(t, i, "playlist", { playlistId: pl.id })).join("")}</div>`
+        ? `<div class="track-list">${tracks
+            .map((t, i) => renderTrackRow(t, i, "playlist", { playlistId: pl.id, playlistLen: tracks.length }))
+            .join("")}</div>`
         : `<div class="empty-state">
              <p>Esta playlist aún está vacía. Busca canciones y pulsa <strong>⋯ → Añadir a playlist</strong>.</p>
              <button class="pill-btn accent-pill" onclick="navigate('search')">Buscar música</button>
@@ -937,6 +1022,154 @@ async function renderPlaylistView(container, playlistId) {
     await refreshSidebarAndMeta();
     navigate("library");
   };
+}
+
+// --- ARTIST & ALBUM DETAIL VIEWS ---
+async function renderArtistView(container, artistRef) {
+  if (!artistRef || (!artistRef.id && !artistRef.name)) {
+    navigate("home");
+    return;
+  }
+  container.innerHTML = `<div class="loading-splash"><div class="spinner"></div><p>Cargando artista...</p></div>`;
+  try {
+    const data = await API.getArtist({ id: artistRef.id || "", name: artistRef.name || "" });
+    const artist = data.artist || { name: artistRef.name || "Artista" };
+    const topTracks = data.top_tracks || [];
+    const albums = data.albums || [];
+    const related = data.related_artists || [];
+    topTracks.forEach(registerTrack);
+    state._tempLists = { artistTop: topTracks };
+
+    container.innerHTML = `
+      <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.36), rgba(18,18,22,0.95))">
+        <div class="view-hero-art round">
+          <img src="${esc(artist.picture_url || FALLBACK_COVER)}" alt="${esc(artist.name)}" />
+        </div>
+        <div class="view-hero-meta">
+          <span class="hero-kicker">ARTISTA</span>
+          <h1 class="hero-title">${esc(artist.name)}</h1>
+          <p class="hero-desc">${esc(fmtFans(artist.fans))}</p>
+          <div class="hero-actions">
+            ${topTracks.length ? `<button class="pill-btn accent-pill" id="btn-art-play">▶ Reproducir</button>` : ""}
+            ${topTracks.length ? `<button class="pill-btn ghost-pill" id="btn-art-radio">📻 Radio del artista</button>` : ""}
+          </div>
+        </div>
+      </div>
+
+      ${
+        topTracks.length
+          ? `<section class="section-block">
+               <h2 class="section-title" style="margin-bottom:10px">Populares</h2>
+               <div class="track-list">${topTracks.map((t, i) => renderTrackRow(t, i, "artistTop")).join("")}</div>
+             </section>`
+          : ""
+      }
+
+      ${
+        albums.length
+          ? `<section class="section-block">
+               <h2 class="section-title" style="margin-bottom:12px">Álbumes y EPs</h2>
+               <div class="cards-grid">
+                 ${albums
+                   .map(
+                     (al) => `
+                   <div class="media-card" data-open-album="${esc(al.id)}">
+                     <div class="media-card-art">
+                       <img src="${esc(al.cover_url || FALLBACK_COVER)}" alt="${esc(al.title)}" loading="lazy" />
+                       <span class="floating-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg></span>
+                     </div>
+                     <div class="media-card-title">${esc(al.title)}</div>
+                     <div class="media-card-sub">${esc((al.release_date || "").slice(0, 4) || al.record_type || "Álbum")}</div>
+                   </div>`
+                   )
+                   .join("")}
+               </div>
+             </section>`
+          : ""
+      }
+
+      ${
+        related.length
+          ? `<section class="section-block">
+               <h2 class="section-title" style="margin-bottom:12px">Artistas similares</h2>
+               <div class="cards-grid">
+                 ${related
+                   .map(
+                     (r) => `
+                   <div class="media-card" data-open-artist-name="${esc(r.name)}" data-open-artist-id="${esc(r.id || "")}">
+                     <div class="media-card-art round">
+                       <img src="${esc(r.picture_url || FALLBACK_COVER)}" alt="${esc(r.name)}" loading="lazy" />
+                     </div>
+                     <div class="media-card-title">${esc(r.name)}</div>
+                     <div class="media-card-sub">${esc(fmtFans(r.fans))}</div>
+                   </div>`
+                   )
+                   .join("")}
+               </div>
+             </section>`
+          : ""
+      }
+    `;
+
+    const playBtn = $("#btn-art-play", container);
+    if (playBtn) playBtn.onclick = () => playTrack(topTracks[0], topTracks, { sourceLabel: artist.name });
+    const radioBtn = $("#btn-art-radio", container);
+    if (radioBtn) {
+      radioBtn.onclick = () => {
+        playTrack(topTracks[0], null, { startRadio: true, forceRadio: true, radioMode: "artist" });
+        showToast(`📻 Iniciando radio de ${artist.name}`);
+      };
+    }
+  } catch (err) {
+    container.innerHTML = `<div class="empty-state"><h3>No se pudo cargar el artista</h3><p>${esc(err.message)}</p></div>`;
+  }
+}
+
+async function renderAlbumView(container, albumId) {
+  if (!albumId) {
+    navigate("home");
+    return;
+  }
+  container.innerHTML = `<div class="loading-splash"><div class="spinner"></div><p>Cargando álbum...</p></div>`;
+  try {
+    const data = await API.getAlbum(albumId);
+    const al = data.album || {};
+    const tracks = data.tracks || [];
+    tracks.forEach(registerTrack);
+    state._tempLists = { album: tracks };
+
+    container.innerHTML = `
+      <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.32), rgba(18,18,22,0.95))">
+        <div class="view-hero-art">
+          <img src="${esc(al.cover_url || FALLBACK_COVER)}" alt="${esc(al.title || "")}" />
+        </div>
+        <div class="view-hero-meta">
+          <span class="hero-kicker">ÁLBUM</span>
+          <h1 class="hero-title">${esc(al.title || "Álbum")}</h1>
+          <p class="hero-desc">
+            <span class="artist-link" data-open-artist-name="${esc(al.artist || "")}" data-open-artist-id="${esc(al.artist_id || "")}">${esc(al.artist || "")}</span>
+            ${al.release_date ? ` • ${esc(al.release_date.slice(0, 4))}` : ""} • ${tracks.length} canciones
+          </p>
+          <div class="hero-actions">
+            ${tracks.length ? `<button class="pill-btn accent-pill" id="btn-alb-play">▶ Reproducir Álbum</button>` : ""}
+            ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-alb-dl">⬇ Descargar Todo</button>` : ""}
+          </div>
+        </div>
+      </div>
+      ${
+        tracks.length
+          ? `<div class="track-list">${tracks.map((t, i) => renderTrackRow(t, i, "album")).join("")}</div>`
+          : `<div class="empty-state"><p>No encontramos pistas para este álbum.</p></div>`
+      }
+    `;
+
+    const playBtn = $("#btn-alb-play", container);
+    if (playBtn) playBtn.onclick = () => playTrack(tracks[0], tracks, { sourceLabel: al.title || "Álbum" });
+    const dlBtn = $("#btn-alb-dl", container);
+    if (dlBtn) dlBtn.onclick = () => downloadBatch(tracks);
+  } catch (err) {
+    container.innerHTML = `<div class="empty-state"><h3>No se pudo cargar el álbum</h3><p>${esc(err.message)}</p></div>`;
+  }
 }
 
 // --- DOWNLOADS VIEW (Universal Offline MP3/M4A Manager) ---
@@ -1044,6 +1277,7 @@ async function renderDownloadsView(container) {
 async function renderSettingsView(container) {
   const currentTheme = state.settings.theme_color || DEFAULT_THEME_ID;
   const autoplayOn = state.settings.autoplay_radio !== false;
+  const crossfadeOn = Boolean(state.settings.crossfade);
   const dynamicAmbient = Boolean(state.settings.dynamic_ambient);
   const radioModes = [
     { id: "mix", label: "Mix (Equilibrado)" },
@@ -1127,7 +1361,7 @@ async function renderSettingsView(container) {
               const initial = (p.name || "P").trim().charAt(0).toUpperCase() || "P";
               return `
                 <div class="profile-card ${isAct ? "active" : ""}" data-switch-profile="${esc(p.id)}">
-                  <div class="profile-card-avatar" style="background:${esc(p.avatar_color || "#1e4fa3")}">${esc(initial)}</div>
+                  <div class="profile-card-avatar" style="background:${safeHexColor(p.avatar_color)}">${esc(initial)}</div>
                   <div class="profile-card-meta">
                     <div class="profile-card-name">${esc(p.name)}</div>
                     <div class="profile-card-sub">${isAct ? "Activo ahora" : "Tocar para cambiar"}</div>
@@ -1165,9 +1399,10 @@ async function renderSettingsView(container) {
         <div class="settings-row" style="margin-top:14px">
           <div class="settings-row-meta">
             <div class="settings-row-title">Respaldo y Sincronización (PC ↔ Android)</div>
-            <div class="settings-row-sub">Exporta tus gustos, Me Gusta, playlists y tema en un archivo <code>.json</code> para llevarlo a otro dispositivo.</div>
+            <div class="settings-row-sub">Sincroniza por Wi-Fi con 1 clic o exporta tus gustos, Me Gusta, playlists y tema en <code>.json</code>.</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="pill-btn accent-pill" id="btn-wifi-sync">🔄 Sincronizar por Wi-Fi</button>
             <button class="pill-btn ghost-pill" id="btn-export-profile">⬇ Exportar (.json)</button>
             <button class="pill-btn ghost-pill" id="btn-import-profile">⬆ Importar (.json)</button>
           </div>
@@ -1186,6 +1421,16 @@ async function renderSettingsView(container) {
             <div class="settings-row-sub">Genera canciones afines automáticamente y rellena la cola sin fin.</div>
           </div>
           <button class="autoplay-switch ${autoplayOn ? "on" : ""}" id="btn-set-autoplay" role="switch" aria-checked="${autoplayOn}">
+            <span class="autoplay-knob"></span>
+          </button>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Crossfade (Transiciones suaves)</div>
+            <div class="settings-row-sub">Desvanece suavemente el volumen al cambiar entre canciones.</div>
+          </div>
+          <button class="autoplay-switch ${crossfadeOn ? "on" : ""}" id="btn-set-crossfade" role="switch" aria-checked="${crossfadeOn}">
             <span class="autoplay-knob"></span>
           </button>
         </div>
@@ -1298,6 +1543,7 @@ async function renderSettingsView(container) {
     showToast("Exportando perfil (.json)...");
   };
 
+  $("#btn-wifi-sync", container).onclick = openWifiSyncModal;
   $("#btn-import-profile", container).onclick = () => $("#profile-import-input").click();
 
   $("#btn-set-dynamic-ambient", container).onclick = async () => {
@@ -1317,6 +1563,15 @@ async function renderSettingsView(container) {
     renderFsExtraIfOpen();
     showToast(nextVal ? "Radio automática activada" : "Radio automática desactivada");
     API.saveSettings({ autoplay_radio: nextVal }).catch(() => {});
+  };
+
+  $("#btn-set-crossfade", container).onclick = async () => {
+    const nextVal = !Boolean(state.settings.crossfade);
+    state.settings.crossfade = nextVal;
+    audioEngine.setCrossfade(nextVal);
+    renderSettingsView(container);
+    showToast(nextVal ? "Crossfade activado" : "Crossfade desactivado");
+    API.saveSettings({ crossfade: nextVal }).catch(() => {});
   };
 
   $$("[data-set-radio-mode]", container).forEach((btn) => {
@@ -1437,7 +1692,7 @@ function openProfileSwitcherModal() {
           const initial = (p.name || "P").trim().charAt(0).toUpperCase() || "P";
           return `
             <button class="profile-card ${isAct ? "active" : ""}" data-modal-switch-prof="${esc(p.id)}" style="width:100%;text-align:left">
-              <div class="profile-card-avatar" style="background:${esc(p.avatar_color || "#1e4fa3")}">${esc(initial)}</div>
+              <div class="profile-card-avatar" style="background:${safeHexColor(p.avatar_color)}">${esc(initial)}</div>
               <div class="profile-card-meta">
                 <div class="profile-card-name">${esc(p.name)}</div>
                 <div class="profile-card-sub">${isAct ? "Activo ahora" : "Cambiar a este perfil"}</div>
@@ -1501,7 +1756,11 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2m-1 0v14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V6" stroke-linecap="round"/></svg>
        </button>`
     : extra.playlistId
-    ? `<button class="icon-btn" data-rm-pl-track="${esc(track.id)}" data-pl-id="${esc(extra.playlistId)}" title="Quitar de la playlist">&times;</button>`
+    ? `<div class="reorder-btns">
+         ${idx > 0 ? `<button class="reorder-btn" data-pl-move-up="${idx}" data-pl-id="${esc(extra.playlistId)}" title="Subir">↑</button>` : ""}
+         ${idx + 1 < (extra.playlistLen || 0) ? `<button class="reorder-btn" data-pl-move-down="${idx}" data-pl-id="${esc(extra.playlistId)}" title="Bajar">↓</button>` : ""}
+       </div>
+       <button class="icon-btn" data-rm-pl-track="${esc(track.id)}" data-pl-id="${esc(extra.playlistId)}" title="Quitar de la playlist">&times;</button>`
     : "";
 
   return `
@@ -1513,7 +1772,7 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
           <div class="track-row-title">${esc(track.title)}</div>
           <div class="track-row-artist">
             ${isLocal ? `<span class="dl-pill">${esc(track.file_format || "MP3")} ${fmtBytes(track.file_size)}</span>` : ""}
-            <span>${esc(track.artist)}</span>
+            <span class="artist-link" data-open-artist-name="${esc(track.artist)}" data-open-artist-id="${esc(track.artist_id || "")}">${esc(track.artist)}</span>
           </div>
         </div>
       </div>
@@ -1548,6 +1807,10 @@ function evaluateSkipBeforeSwitch(nextTrackId) {
 
 async function playTrack(track, contextList = null, opts = {}) {
   if (!track) return;
+  if (state.isOffline && !isTrackOfflineReady(track)) {
+    showToast(`Sin conexión: "${track.title}" no está descargada`);
+    return;
+  }
   if (!opts.skipCheckBypass) {
     evaluateSkipBeforeSwitch(track.id);
   }
@@ -1595,7 +1858,14 @@ async function playTrack(track, contextList = null, opts = {}) {
   }
 
   state.currentTrack = state.queue[state.queueIndex] || track;
-  state._playTracker = { trackId: state.currentTrack.id, completedSent: false };
+  state._playTracker = {
+    trackId: state.currentTrack.id,
+    completedSent: false,
+    retried: false,
+    prefetchedNextId: null,
+    consecutiveErrors: state._playTracker.consecutiveErrors || 0,
+    crossfadeFadingOut: false,
+  };
   state.isBuffering = true;
   state.isPlaying = false;
   setAmbientFromTrack(state.currentTrack);
@@ -1615,6 +1885,8 @@ async function playTrack(track, contextList = null, opts = {}) {
   try {
     await API.prepareTrack(state.currentTrack);
     audioEngine.ensureGraph();
+    if (audioEngine.crossfade) audioEngine.fadeIn(1.2);
+    else audioEngine.resetGain();
     audio.src = `/api/stream/${encodeURIComponent(state.currentTrack.id)}`;
     audio.playbackRate = audioEngine.playbackRate;
     await audio.play();
@@ -1766,6 +2038,27 @@ function playNext() {
     audio.play().catch(() => {});
     return;
   }
+  if (state.isOffline) {
+    let idx = state.queueIndex + 1;
+    while (idx < state.queue.length && !isTrackOfflineReady(state.queue[idx])) {
+      idx += 1;
+    }
+    if (idx < state.queue.length) {
+      state.queueIndex = idx;
+      playTrack(state.queue[idx], null, { fromQueueJump: true });
+      return;
+    }
+    if (state.repeatMode === "all") {
+      const wrapIdx = state.queue.findIndex(isTrackOfflineReady);
+      if (wrapIdx >= 0) {
+        state.queueIndex = wrapIdx;
+        playTrack(state.queue[wrapIdx], null, { fromQueueJump: true });
+        return;
+      }
+    }
+    showToast("Sin conexión: no hay más canciones descargadas en la cola");
+    return;
+  }
   let nextIdx;
   if (state.shuffle && state.queue.length > 1) {
     const upcomingCount = state.queue.length - 1 - state.queueIndex;
@@ -1834,7 +2127,25 @@ function addToQueue(track, playNextFlag = false) {
   renderFsExtraIfOpen();
 }
 
-// Native Android notification / MediaSession action bridge
+function moveQueueItem(fromIdx, toIdx) {
+  const minIdx = state.queueIndex + 1;
+  if (
+    fromIdx < minIdx ||
+    toIdx < minIdx ||
+    fromIdx >= state.queue.length ||
+    toIdx >= state.queue.length ||
+    fromIdx === toIdx
+  ) {
+    return;
+  }
+  const [moved] = state.queue.splice(fromIdx, 1);
+  state.queue.splice(toIdx, 0, moved);
+  if (toIdx === minIdx || fromIdx === minIdx) {
+    state._playTracker.prefetchedNextId = null;
+  }
+  renderRightPanelIfOpen();
+  renderFsExtraIfOpen();
+}
 window.__dsoundMediaAction = (action, value) => {
   if (action === "play") {
     if (state.currentTrack) {
@@ -1864,6 +2175,7 @@ function bindAudioEvents() {
   audio.addEventListener("playing", () => {
     state.isPlaying = true;
     state.isBuffering = false;
+    state._playTracker.consecutiveErrors = 0;
     updatePlayPauseUI();
     highlightPlayingRows();
     audioEngine.syncPlaybackNotification(state.currentTrack, true);
@@ -1928,6 +2240,33 @@ function bindAudioEvents() {
       state._playTracker.completedSent = true;
       API.sendTrackFeedback(state.currentTrack, "complete").catch(() => {});
     }
+
+    // Stream prefetch for next track (~20s before end)
+    const nextTrack = state.queue[state.queueIndex + 1];
+    if (
+      !state.isOffline &&
+      nextTrack &&
+      !isTrackOfflineReady(nextTrack) &&
+      dur > 15 &&
+      dur - cur <= 20 &&
+      state._playTracker.prefetchedNextId !== nextTrack.id
+    ) {
+      state._playTracker.prefetchedNextId = nextTrack.id;
+      API.prefetchTrack(nextTrack).catch(() => {});
+    }
+
+    // Crossfade smooth fade-out (~2.2s before track end)
+    if (
+      audioEngine.crossfade &&
+      dur > 10 &&
+      dur - cur <= 2.2 &&
+      dur - cur > 0.15 &&
+      state.repeatMode !== "one" &&
+      !state._playTracker.crossfadeFadingOut
+    ) {
+      state._playTracker.crossfadeFadingOut = true;
+      audioEngine.fadeOut(1.6);
+    }
   });
 
   audio.addEventListener("ended", () => {
@@ -1954,6 +2293,23 @@ function bindAudioEvents() {
     state.isBuffering = false;
     state.isPlaying = false;
     updatePlayPauseUI();
+
+    const curTrack = state.currentTrack;
+    if (curTrack && !state._playTracker.retried && !state.isOffline) {
+      state._playTracker.retried = true;
+      showToast(`Reintentando "${curTrack.title}"...`);
+      audio.src = `/api/stream/${encodeURIComponent(curTrack.id)}?retry=1`;
+      audio.play().catch(() => {});
+      return;
+    }
+
+    state._playTracker.consecutiveErrors = (state._playTracker.consecutiveErrors || 0) + 1;
+    if (state._playTracker.consecutiveErrors < 3 && state.queueIndex + 1 < state.queue.length) {
+      showToast(`No se pudo cargar "${curTrack?.title || "pista"}", saltando a la siguiente...`);
+      playNext();
+    } else if (curTrack) {
+      showToast(`Error al reproducir "${curTrack.title}"`);
+    }
   });
 }
 
@@ -1965,7 +2321,11 @@ function updatePlayerMetaUI() {
 
   $("#player-cover").src = cover;
   $("#player-title").textContent = t.title;
-  $("#player-artist").textContent = t.artist;
+  const pArt = $("#player-artist");
+  pArt.textContent = t.artist;
+  pArt.classList.add("clickable");
+  pArt.dataset.openArtistName = t.artist || "";
+  pArt.dataset.openArtistId = t.artist_id || "";
   $("#btn-player-like").classList.toggle("liked", liked);
 
   $("#mini-cover").src = cover;
@@ -1976,7 +2336,10 @@ function updatePlayerMetaUI() {
 
   $("#fs-cover").src = cover;
   $("#fs-title").textContent = t.title;
-  $("#fs-artist").textContent = t.artist;
+  const fsArt = $("#fs-artist");
+  fsArt.textContent = t.artist;
+  fsArt.dataset.openArtistName = t.artist || "";
+  fsArt.dataset.openArtistId = t.artist_id || "";
   $("#fs-album").textContent = t.album || "DSoundPro Hi-Fi";
   $("#btn-fs-like").classList.toggle("liked", liked);
 }
@@ -2231,11 +2594,15 @@ function renderQueueInto(container) {
   const autoplayOn = state.settings.autoplay_radio !== false;
 
   const renderQueueItem = ({ track: t, queueIdx }) => `
-    <div class="playlist-mini-item queue-item-row" data-jump-queue="${queueIdx}" data-ctx-track="${esc(t.id)}">
+    <div class="playlist-mini-item queue-item-row" draggable="true" data-q-idx="${queueIdx}" data-jump-queue="${queueIdx}" data-ctx-track="${esc(t.id)}">
       <div class="playlist-mini-art"><img src="${esc(t.cover_url || FALLBACK_COVER)}" alt="" loading="lazy" /></div>
       <div class="playlist-mini-meta" style="flex:1;min-width:0">
         <span class="playlist-mini-title">${esc(t.title)}</span>
         <span class="playlist-mini-sub">${esc(t.artist)}${t.duration ? ` • ${fmtTime(t.duration)}` : ""}</span>
+      </div>
+      <div class="reorder-btns">
+        ${queueIdx > state.queueIndex + 1 ? `<button class="reorder-btn" data-q-up="${queueIdx}" title="Subir">↑</button>` : ""}
+        ${queueIdx + 1 < state.queue.length ? `<button class="reorder-btn" data-q-down="${queueIdx}" title="Bajar">↓</button>` : ""}
       </div>
       <button class="icon-btn-sm queue-rm-btn" data-remove-queue="${queueIdx}" title="Quitar de la cola">&times;</button>
     </div>`;
@@ -2477,13 +2844,17 @@ function openCreatePlaylistModal() {
         <label>Descripción (opcional)</label>
         <textarea id="pl-desc-in" rows="2" placeholder="Describe el mood de tu playlist..."></textarea>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
-        <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
-        <button type="submit" class="pill-btn accent-pill">Crear Playlist</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:16px;flex-wrap:wrap">
+        <button type="button" class="section-link" id="btn-switch-import-yt">📺 Importar desde YouTube</button>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+          <button type="submit" class="pill-btn accent-pill">Crear Playlist</button>
+        </div>
       </div>
     </form>
   `);
   $("#pl-name-in").focus();
+  $("#btn-switch-import-yt").onclick = openImportYoutubePlaylistModal;
   $("#form-new-pl").onsubmit = async (e) => {
     e.preventDefault();
     const name = $("#pl-name-in").value.trim();
@@ -2494,6 +2865,101 @@ function openCreatePlaylistModal() {
     await refreshSidebarAndMeta();
     showToast(`Playlist "${name}" creada`);
     navigate("playlist", { playlistId: res.playlist.id });
+  };
+}
+
+function openImportYoutubePlaylistModal() {
+  openModal(`
+    <div class="modal-header">
+      <h3>Importar Playlist de YouTube</h3>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
+      Pega el enlace de cualquier playlist pública de YouTube o YouTube Music (hasta 100 canciones).
+    </p>
+    <form id="form-import-yt-pl">
+      <div class="form-field">
+        <label>URL de Playlist de YouTube</label>
+        <input type="url" id="yt-pl-url" required placeholder="https://www.youtube.com/playlist?list=..." />
+      </div>
+      <div class="form-field">
+        <label>Nombre personalizado (opcional)</label>
+        <input type="text" id="yt-pl-name" placeholder="Dejar vacío para usar el título original" maxlength="80" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+        <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="pill-btn accent-pill" id="btn-submit-yt-pl">Importar</button>
+      </div>
+    </form>
+  `);
+  $("#yt-pl-url").focus();
+  $("#form-import-yt-pl").onsubmit = async (e) => {
+    e.preventDefault();
+    const url = $("#yt-pl-url").value.trim();
+    const name = $("#yt-pl-name").value.trim();
+    const btn = $("#btn-submit-yt-pl");
+    if (!url) return;
+    btn.disabled = true;
+    btn.textContent = "Importando...";
+    try {
+      const res = await API.importYoutubePlaylist(url, name);
+      closeModal();
+      await refreshSidebarAndMeta();
+      showToast(`✓ Playlist importada (${res.imported_count || 0} canciones)`);
+      if (res.playlist?.id) navigate("playlist", { playlistId: res.playlist.id });
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "Importar";
+      showToast(`Error importando playlist: ${err.message}`);
+    }
+  };
+}
+
+function openWifiSyncModal() {
+  openModal(`
+    <div class="modal-header">
+      <h3>Sincronizar Perfil por Wi-Fi</h3>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
+      Importa tus Me Gusta, playlists, algoritmo de gustos y tema desde tu PC (o viceversa) estando en la misma red Wi-Fi.
+      En el dispositivo origen pulsa <strong>Celular (QR)</strong> para ver la URL de sincronización.
+    </p>
+    <form id="form-wifi-sync">
+      <div class="form-field">
+        <label>URL de DSoundPro origen (incluye ?token=... o puerto)</label>
+        <input type="url" id="sync-server-url" required placeholder="http://192.168.0.105:8765" />
+      </div>
+      <div class="form-field">
+        <label>Token de sesión (opcional si ya viene en la URL)</label>
+        <input type="text" id="sync-server-token" placeholder="Ej. abcd1234..." autocomplete="off" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+        <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="pill-btn accent-pill" id="btn-submit-wifi-sync">Sincronizar ahora</button>
+      </div>
+    </form>
+  `);
+  $("#sync-server-url").focus();
+  $("#form-wifi-sync").onsubmit = async (e) => {
+    e.preventDefault();
+    const rawUrl = $("#sync-server-url").value.trim();
+    const rawToken = $("#sync-server-token").value.trim();
+    const btn = $("#btn-submit-wifi-sync");
+    if (!rawUrl) return;
+    btn.disabled = true;
+    btn.textContent = "Sincronizando...";
+    try {
+      const res = await API.syncPullFromServer(rawUrl, rawToken);
+      closeModal();
+      state.forYouData = null;
+      await syncAllAppData();
+      showToast(`✓ Sincronizado (${res.likes_imported || 0} Me Gusta, ${res.playlists_imported || 0} playlists)`);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "Sincronizar ahora";
+      showToast(`No se pudo sincronizar: ${err.message}`);
+    }
   };
 }
 
@@ -2584,6 +3050,13 @@ async function openQrMobileModal() {
           <span>${esc(info.mobile_url)}</span>
           <button class="pill-btn accent-pill" id="btn-copy-url" style="padding:5px 11px">Copiar</button>
         </div>
+        ${
+          info.sync_token
+            ? `<div style="font-size:0.74rem;color:var(--text-muted);width:100%;text-align:center">
+                 Token de emparejamiento Wi-Fi: <code>${esc(info.sync_token)}</code>
+               </div>`
+            : ""
+        }
         <div style="font-size:0.78rem;color:var(--text-muted);text-align:left;background:rgba(255,255,255,0.04);padding:12px;border-radius:10px;width:100%;line-height:1.5">
           <strong>Tip App Nativa (PWA):</strong><br/>
           • <strong>Android (Chrome):</strong> Menú ⋮ → <em>"Instalar aplicación"</em><br/>
@@ -2650,7 +3123,7 @@ function showContextMenu(track, x, y) {
       if (isLocal) triggerDeviceFileSave(track.id);
       else startTrackDownload(track);
     } else if (act === "artist") {
-      performSearch(track.artist, "all");
+      navigate("artist", { artist: { id: track.artist_id || "", name: track.artist } });
     }
   };
 }
@@ -2676,8 +3149,16 @@ function bindGlobalEvents() {
   $("#brand-home").addEventListener("click", () => navigate("home"));
   $("#btn-nav-back").addEventListener("click", () => {
     const prev = state.viewHistory.pop();
-    if (prev) navigate(prev.view, { playlistId: prev.playlistId, skipHistory: true });
-    else navigate("home", { skipHistory: true });
+    if (prev) {
+      navigate(prev.view, {
+        playlistId: prev.playlistId,
+        artist: prev.artist,
+        albumId: prev.albumId,
+        skipHistory: true,
+      });
+    } else {
+      navigate("home", { skipHistory: true });
+    }
   });
 
   // Search bar
@@ -2946,6 +3427,42 @@ function bindGlobalEvents() {
       return;
     }
 
+    const plMoveUp = e.target.closest("[data-pl-move-up]");
+    const plMoveDown = e.target.closest("[data-pl-move-down]");
+    if (plMoveUp || plMoveDown) {
+      e.stopPropagation();
+      const btn = plMoveUp || plMoveDown;
+      const plId = btn.dataset.plId;
+      const idx = Number(plMoveUp ? plMoveUp.dataset.plMoveUp : plMoveDown.dataset.plMoveDown);
+      const targetIdx = plMoveUp ? idx - 1 : idx + 1;
+      const list = state._tempLists?.playlist;
+      if (Array.isArray(list) && idx >= 0 && targetIdx >= 0 && targetIdx < list.length) {
+        const [moved] = list.splice(idx, 1);
+        list.splice(targetIdx, 0, moved);
+        await API.reorderPlaylist(plId, list.map((t) => t.id));
+        renderCurrentView();
+      }
+      return;
+    }
+
+    const artLink = e.target.closest("[data-open-artist-name]");
+    if (artLink) {
+      e.stopPropagation();
+      const name = artLink.dataset.openArtistName || "";
+      const id = artLink.dataset.openArtistId || "";
+      if (name || id) {
+        if (state.fsOpen) $("#btn-close-fs")?.click();
+        navigate("artist", { artist: { id, name } });
+      }
+      return;
+    }
+
+    const albCard = e.target.closest("[data-open-album]");
+    if (albCard) {
+      navigate("album", { albumId: albCard.dataset.openAlbum });
+      return;
+    }
+
     const playEl = e.target.closest("[data-play-track]");
     if (playEl) {
       const t = state.trackMap.get(playEl.dataset.playTrack);
@@ -2996,6 +3513,16 @@ function bindGlobalEvents() {
     if (libTab) {
       state.libraryTab = libTab.dataset.libTab;
       renderCurrentView();
+      return;
+    }
+
+    const qUpBtn = e.target.closest("[data-q-up]");
+    const qDownBtn = e.target.closest("[data-q-down]");
+    if (qUpBtn || qDownBtn) {
+      e.stopPropagation();
+      const idx = Number(qUpBtn ? qUpBtn.dataset.qUp : qDownBtn.dataset.qDown);
+      const toIdx = qUpBtn ? idx - 1 : idx + 1;
+      moveQueueItem(idx, toIdx);
       return;
     }
 
@@ -3115,6 +3642,38 @@ function bindGlobalEvents() {
       showToast(`Temporizador: ${audioEngine.sleepLabel}`);
       return;
     }
+  });
+
+  // Queue drag-and-drop reordering
+  document.addEventListener("dragstart", (e) => {
+    const row = e.target.closest(".queue-item-row[data-q-idx]");
+    if (!row) return;
+    state.dragQueueIdx = Number(row.dataset.qIdx);
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+  });
+  document.addEventListener("dragover", (e) => {
+    const row = e.target.closest(".queue-item-row[data-q-idx]");
+    if (!row || state.dragQueueIdx === null) return;
+    e.preventDefault();
+    row.classList.add("drag-over");
+  });
+  document.addEventListener("dragleave", (e) => {
+    const row = e.target.closest(".queue-item-row[data-q-idx]");
+    if (row) row.classList.remove("drag-over");
+  });
+  document.addEventListener("drop", (e) => {
+    const row = e.target.closest(".queue-item-row[data-q-idx]");
+    if (!row || state.dragQueueIdx === null) return;
+    e.preventDefault();
+    row.classList.remove("drag-over");
+    const targetIdx = Number(row.dataset.qIdx);
+    const fromIdx = state.dragQueueIdx;
+    state.dragQueueIdx = null;
+    moveQueueItem(fromIdx, targetIdx);
+  });
+  document.addEventListener("dragend", () => {
+    state.dragQueueIdx = null;
+    $$(".queue-item-row.drag-over").forEach((r) => r.classList.remove("drag-over"));
   });
 
   // EQ band sliders (input event delegation)

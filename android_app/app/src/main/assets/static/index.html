@@ -11,9 +11,6 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" href="/static/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
@@ -147,6 +144,12 @@
           </button>
         </div>
       </header>
+
+      <!-- Automatic Offline Mode Banner -->
+      <div class="offline-banner" id="offline-banner" hidden>
+        <span>Sin conexión — reproduciendo tu música descargada y local.</span>
+        <button class="pill-btn accent-pill" id="btn-offline-go-downloads" style="padding:4px 12px;font-size:0.76rem">Ver Descargas</button>
+      </div>
 
       <!-- Main Dynamic Content Container -->
       <main class="main-content" id="main-content">

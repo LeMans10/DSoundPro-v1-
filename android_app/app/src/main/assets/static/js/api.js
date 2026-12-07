@@ -106,6 +106,24 @@ const API = {
     });
   },
 
+  getArtist(params = {}) {
+    const qs = new URLSearchParams();
+    if (params.id) qs.set("id", params.id);
+    if (params.name) qs.set("name", params.name);
+    return this.request(`/api/artist?${qs.toString()}`);
+  },
+
+  getAlbum(albumId) {
+    return this.request(`/api/album/${encodeURIComponent(albumId)}`);
+  },
+
+  prefetchTrack(track) {
+    return this.request("/api/tracks/prefetch", {
+      method: "POST",
+      body: JSON.stringify(this.cleanTrack(track)),
+    });
+  },
+
   prepareTrack(track) {
     return this.request("/api/tracks/prepare", {
       method: "POST",
@@ -184,6 +202,20 @@ const API = {
     );
   },
 
+  reorderPlaylist(playlistId, trackIds) {
+    return this.request(`/api/playlists/${encodeURIComponent(playlistId)}/reorder`, {
+      method: "PUT",
+      body: JSON.stringify({ track_ids: trackIds }),
+    });
+  },
+
+  importYoutubePlaylist(url, name = "") {
+    return this.request("/api/playlists/import-url", {
+      method: "POST",
+      body: JSON.stringify({ url, name }),
+    });
+  },
+
   // Downloads
   getDownloads() {
     return this.request("/api/downloads");
@@ -228,5 +260,12 @@ const API = {
 
   getNetworkInfo() {
     return this.request("/api/network/info");
+  },
+
+  syncPullFromServer(serverUrl, token = "") {
+    return this.request("/api/sync/pull", {
+      method: "POST",
+      body: JSON.stringify({ server_url: serverUrl, token }),
+    });
   },
 };

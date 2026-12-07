@@ -187,7 +187,19 @@ public class AudioKeepAliveService extends Service {
     private Bitmap downloadBitmap(String rawUrl) {
         HttpURLConnection conn = null;
         try {
-            String target = rawUrl.startsWith("/") ? (LOCAL_BASE + rawUrl) : rawUrl;
+            String target;
+            if (rawUrl.startsWith("/api/covers/")) {
+                target = LOCAL_BASE + rawUrl;
+            } else if (rawUrl.startsWith("https://")) {
+                URL parsed = new URL(rawUrl);
+                String host = parsed.getHost() != null ? parsed.getHost().toLowerCase() : "";
+                if (host.isEmpty() || host.equals("localhost") || host.equals("127.0.0.1") || host.startsWith("192.168.") || host.startsWith("10.")) {
+                    return null;
+                }
+                target = rawUrl;
+            } else {
+                return null;
+            }
             conn = (HttpURLConnection) new URL(target).openConnection();
             conn.setConnectTimeout(6000);
             conn.setReadTimeout(8000);
