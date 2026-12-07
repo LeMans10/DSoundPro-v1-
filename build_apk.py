@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent
 ANDROID_DIR = ROOT / "android_app"
@@ -47,49 +47,70 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def render_icon(size: int, round_mask: bool = False) -> Image.Image:
+def _paste_logo_with_glow(canvas: Image.Image, inner: int, glow_strength: float = 0.52) -> None:
     logo_src = STATIC_SRC / "icons" / "logo.png"
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    pad = int(size * (0.04 if round_mask else 0.06))
+    if not logo_src.is_file():
+        return
+    size = canvas.width
+    logo = Image.open(logo_src).convert("RGBA").resize((inner, inner), Image.Resampling.LANCZOS)
+    offset = (size - inner) // 2
+    halo = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    halo.paste(logo, (offset, offset), logo)
+    halo = halo.filter(ImageFilter.GaussianBlur(radius=max(2, size * 0.032)))
+    r_ch, g_ch, b_ch, a_ch = halo.split()
+    a_ch = a_ch.point(lambda v: int(v * glow_strength))
+    halo = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
+    canvas.alpha_composite(halo)
+    canvas.alpha_composite(logo, (offset, offset))
+
+
+def render_adaptive_foreground(size: int) -> Image.Image:
+    """Render Android Adaptive Icon foreground layer (108dp canvas, logo within 66% safe zone)."""
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    _paste_logo_with_glow(canvas, inner=int(size * 0.56), glow_strength=0.48)
+    return canvas
+
+
+def render_icon(size: int, round_mask: bool = False) -> Image.Image:
+    """Render legacy pre-API-26 launcher icon with smooth midnight-indigo radial backdrop."""
+    bg = Image.new("RGBA", (size, size), (8, 10, 18, 255))
+    glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    cx, cy = size // 2, int(size * 0.46)
+    r = int(size * 0.46)
+    gd.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(36, 54, 130, 165))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=max(2, size * 0.16)))
+    bg.alpha_composite(glow)
+
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    mask = Image.new("L", (size, size), 0)
+    pad = int(size * 0.04)
     if round_mask:
-        draw.ellipse(
-            (pad, pad, size - pad, size - pad),
-            fill=(10, 12, 20, 255),
-            outline=(43, 89, 255, 200),
-            width=max(2, int(size * 0.02)),
-        )
+        ImageDraw.Draw(mask).ellipse((pad, pad, size - pad, size - pad), fill=255)
     else:
-        draw.rounded_rectangle(
-            (pad, pad, size - pad, size - pad),
-            radius=int(size * 0.22),
-            fill=(10, 12, 20, 255),
-            outline=(43, 89, 255, 200),
-            width=max(2, int(size * 0.02)),
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (pad, pad, size - pad, size - pad), radius=int(size * 0.22), fill=255
         )
-    if logo_src.is_file():
-        logo = Image.open(logo_src).convert("RGBA")
-        inner = int(size * (0.72 if round_mask else 0.76))
-        logo = logo.resize((inner, inner), Image.Resampling.LANCZOS)
-        offset = (size - inner) // 2
-        img.paste(logo, (offset, offset), logo)
-    return img
+    canvas.paste(bg, (0, 0), mask)
+    _paste_logo_with_glow(canvas, inner=int(size * (0.64 if round_mask else 0.68)), glow_strength=0.52)
+    return canvas
 
 
 def generate_launcher_icons() -> None:
     densities = {
-        "mipmap-mdpi": 48,
-        "mipmap-hdpi": 72,
-        "mipmap-xhdpi": 96,
-        "mipmap-xxhdpi": 144,
-        "mipmap-xxxhdpi": 192,
+        "mipmap-mdpi": (48, 108),
+        "mipmap-hdpi": (72, 162),
+        "mipmap-xhdpi": (96, 216),
+        "mipmap-xxhdpi": (144, 324),
+        "mipmap-xxxhdpi": (192, 432),
     }
-    for folder, size in densities.items():
+    for folder, (legacy_size, fg_size) in densities.items():
         d = RES_DIR / folder
         d.mkdir(parents=True, exist_ok=True)
-        render_icon(size, round_mask=False).save(d / "ic_launcher.png", format="PNG")
-        render_icon(size, round_mask=True).save(d / "ic_launcher_round.png", format="PNG")
-    print("[OK] Iconos Android generados (mdpi -> xxxhdpi).")
+        render_icon(legacy_size, round_mask=False).save(d / "ic_launcher.png", format="PNG")
+        render_icon(legacy_size, round_mask=True).save(d / "ic_launcher_round.png", format="PNG")
+        render_adaptive_foreground(fg_size).save(d / "ic_launcher_foreground.png", format="PNG")
+    print("[OK] Iconos Android adaptativos y legacy generados (mdpi -> xxxhdpi).")
 
 
 def sync_static_assets() -> None:

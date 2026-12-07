@@ -9,7 +9,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
@@ -20,29 +20,59 @@ BUILD_DIR = ROOT / "build"
 
 
 def generate_icons() -> Path:
-    """Create crisp multi-resolution PNG and ICO icons for DSoundPro.exe from official logo.png."""
+    """Create sleek native multi-resolution PNG and ICO icons from official D logo."""
     ICONS_DIR.mkdir(parents=True, exist_ok=True)
     logo_src = ICONS_DIR / "logo.png"
 
+    def _make_radial_bg(size: int) -> Image.Image:
+        bg = Image.new("RGBA", (size, size), (8, 10, 18, 255))
+        glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(glow)
+        cx, cy = size // 2, int(size * 0.46)
+        r = int(size * 0.46)
+        gd.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(36, 54, 130, 165))
+        glow = glow.filter(ImageFilter.GaussianBlur(radius=size * 0.16))
+        bg.alpha_composite(glow)
+        return bg
+
     def _render(size: int) -> Image.Image:
-        img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        pad = int(size * 0.04)
-        radius = int(size * 0.22)
-        draw.rounded_rectangle(
-            (pad, pad, size - pad, size - pad),
-            radius=radius,
-            fill=(10, 12, 20, 255),
-            outline=(43, 89, 255, 190),
-            width=max(2, int(size * 0.018)),
+        canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        pad = int(size * 0.03)
+        radius = int(size * 0.225)
+
+        bg = _make_radial_bg(size)
+        mask = Image.new("L", (size, size), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (pad, pad, size - pad, size - pad), radius=radius, fill=255
         )
+        canvas.paste(bg, (0, 0), mask)
+
+        # Subtle glass inner rim highlight
+        rim = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        ImageDraw.Draw(rim).rounded_rectangle(
+            (pad + 1, pad + 1, size - pad - 1, size - pad - 1),
+            radius=radius,
+            outline=(255, 255, 255, 34),
+            width=max(1, int(size * 0.008)),
+        )
+        canvas.alpha_composite(rim)
+
         if logo_src.is_file():
             logo = Image.open(logo_src).convert("RGBA")
-            inner = int(size * 0.78)
+            inner = int(size * 0.70)
             logo = logo.resize((inner, inner), Image.Resampling.LANCZOS)
             offset = (size - inner) // 2
-            img.paste(logo, (offset, offset), logo)
-        return img
+
+            # Soft neon ambient back-glow matching logo colors
+            halo = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            halo.paste(logo, (offset, offset), logo)
+            halo = halo.filter(ImageFilter.GaussianBlur(radius=max(3, size * 0.035)))
+            r_ch, g_ch, b_ch, a_ch = halo.split()
+            a_ch = a_ch.point(lambda v: int(v * 0.55))
+            halo = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
+            canvas.alpha_composite(halo)
+            canvas.alpha_composite(logo, (offset, offset))
+        return canvas
 
     img_512 = _render(512)
     img_512.save(ICONS_DIR / "icon-512.png", format="PNG")
