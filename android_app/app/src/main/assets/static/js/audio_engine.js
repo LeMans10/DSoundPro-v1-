@@ -34,6 +34,13 @@ class AudioEngine {
 
     this.visualizerRaf = null;
     this.visualizerCanvases = new Set();
+    this.themeRgb = "99, 102, 241";
+    this.themeBrightRgb = "129, 140, 248";
+  }
+
+  setThemeColors(rgb, brightRgb) {
+    if (rgb) this.themeRgb = rgb;
+    if (brightRgb) this.themeBrightRgb = brightRgb;
   }
 
   ensureGraph() {
@@ -155,9 +162,9 @@ class AudioEngine {
         const barW = (w - gap * (bars - 1)) / bars;
 
         const grad = ctx.createLinearGradient(0, h, 0, 0);
-        grad.addColorStop(0, "rgba(30, 215, 96, 0.35)");
-        grad.addColorStop(0.6, "rgba(30, 215, 96, 0.88)");
-        grad.addColorStop(1, "rgba(110, 255, 168, 1)");
+        grad.addColorStop(0, `rgba(${this.themeRgb}, 0.35)`);
+        grad.addColorStop(0.6, `rgba(${this.themeRgb}, 0.88)`);
+        grad.addColorStop(1, `rgba(${this.themeBrightRgb}, 1)`);
         ctx.fillStyle = grad;
 
         for (let i = 0; i < bars; i++) {

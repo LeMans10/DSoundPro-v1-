@@ -4,6 +4,67 @@
 
 const FALLBACK_COVER = "/static/icons/icon-192.png";
 
+const THEME_PALETTES = [
+  {
+    id: "indigo",
+    name: "Azul Índigo",
+    tag: "Predeterminado",
+    accent: "#6366f1",
+    bright: "#818cf8",
+    deep: "#3730a3",
+    rgb: "99, 102, 241",
+    brightRgb: "129, 140, 248",
+    contrast: "#ffffff",
+  },
+  {
+    id: "spotify",
+    name: "Verde Spotify",
+    tag: "Clásico vibrante",
+    accent: "#1ed760",
+    bright: "#2ef272",
+    deep: "#0f5132",
+    rgb: "30, 215, 96",
+    brightRgb: "46, 242, 114",
+    contrast: "#070908",
+  },
+  {
+    id: "pastel-pink",
+    name: "Rosa Pastel",
+    tag: "Suave & estético",
+    accent: "#f9a8d4",
+    bright: "#fbcfe8",
+    deep: "#be185d",
+    rgb: "249, 168, 212",
+    brightRgb: "251, 207, 232",
+    contrast: "#180a12",
+  },
+  {
+    id: "royal-purple",
+    name: "Morado Real",
+    tag: "Púrpura profundo",
+    accent: "#9333ea",
+    bright: "#c084fc",
+    deep: "#4c1d95",
+    rgb: "147, 51, 234",
+    brightRgb: "192, 132, 252",
+    contrast: "#ffffff",
+  },
+  {
+    id: "youtube-red",
+    name: "Rojo YouTube",
+    tag: "Intenso & directo",
+    accent: "#ff0033",
+    bright: "#ff4d6d",
+    deep: "#99001f",
+    rgb: "255, 0, 51",
+    brightRgb: "255, 77, 109",
+    contrast: "#ffffff",
+  },
+];
+
+const THEME_MAP = Object.fromEntries(THEME_PALETTES.map((t) => [t.id, t]));
+const DEFAULT_THEME_ID = "indigo";
+
 const state = {
   view: "home",
   viewHistory: [],
@@ -24,6 +85,8 @@ const state = {
     eq_preset: "Flat",
     eq_gains: [0, 0, 0, 0, 0],
     autoplay_radio: true,
+    theme_color: DEFAULT_THEME_ID,
+    dynamic_ambient: false,
   },
 
   // Player & Smart Up-Next Radio state
@@ -155,15 +218,40 @@ function updateSliderFill(input) {
   input.style.setProperty("--pct", `${pct}%`);
 }
 
+function applyThemeColor(themeId) {
+  const theme = THEME_MAP[themeId] || THEME_MAP[DEFAULT_THEME_ID];
+  const root = document.documentElement;
+  root.style.setProperty("--accent", theme.accent);
+  root.style.setProperty("--accent-bright", theme.bright);
+  root.style.setProperty("--accent-deep", theme.deep);
+  root.style.setProperty("--accent-rgb", theme.rgb);
+  root.style.setProperty("--accent-bright-rgb", theme.brightRgb);
+  root.style.setProperty("--accent-contrast", theme.contrast);
+  root.style.setProperty("--accent-dim", `rgba(${theme.rgb}, 0.16)`);
+  if (!state.settings.dynamic_ambient || !state.currentTrack) {
+    root.style.setProperty("--ambient-rgb", theme.rgb);
+  }
+  audioEngine.setThemeColors(theme.rgb, theme.brightRgb);
+  try {
+    localStorage.setItem("dsoundpro_theme", theme.id);
+  } catch (_) {}
+  return theme;
+}
+
 function setAmbientFromTrack(track) {
+  if (!state.settings.dynamic_ambient) {
+    const theme = THEME_MAP[state.settings.theme_color] || THEME_MAP[DEFAULT_THEME_ID];
+    document.documentElement.style.setProperty("--ambient-rgb", theme.rgb);
+    return;
+  }
   const palette = [
-    "30, 215, 96",
     "99, 102, 241",
-    "236, 72, 153",
+    "30, 215, 96",
+    "249, 168, 212",
+    "147, 51, 234",
+    "255, 0, 51",
     "6, 182, 212",
     "249, 115, 22",
-    "168, 85, 247",
-    "225, 29, 72",
   ];
   const seed = (track?.title || "DSoundPro")
     .split("")
@@ -177,6 +265,13 @@ function setAmbientFromTrack(track) {
 // --------------------------------------------------------------------------
 
 async function initApp() {
+  // Apply cached theme immediately before network calls for zero color flash
+  let initialTheme = DEFAULT_THEME_ID;
+  try {
+    initialTheme = localStorage.getItem("dsoundpro_theme") || DEFAULT_THEME_ID;
+  } catch (_) {}
+  applyThemeColor(initialTheme);
+
   registerServiceWorker();
   bindGlobalEvents();
   bindAudioEvents();
@@ -196,6 +291,7 @@ async function initApp() {
     state.downloadedTracks = dlRes.tracks || [];
     state.downloadJobs = dlRes.jobs || [];
     state.settings = { ...state.settings, ...(settingsRes.settings || {}) };
+    applyThemeColor(state.settings.theme_color || DEFAULT_THEME_ID);
 
     // Apply saved EQ settings
     if (state.settings.eq_preset && EQ_PRESETS[state.settings.eq_preset]) {
@@ -311,6 +407,8 @@ async function renderCurrentView() {
     await renderDownloadsView(main);
   } else if (state.view === "playlist") {
     await renderPlaylistView(main, state.activePlaylistId);
+  } else if (state.view === "settings") {
+    renderSettingsView(main);
   }
 }
 
@@ -336,7 +434,7 @@ function renderHomeView(container) {
     },
     {
       title: "Descargas Offline (MP3)",
-      artHtml: `<div class="quick-card-art" style="background:linear-gradient(135deg,#1ed760,#0f5132)"><svg viewBox="0 0 24 24" fill="none" stroke="#08080a" stroke-width="2.4" style="width:26px;height:26px"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round"/></svg></div>`,
+      artHtml: `<div class="quick-card-art" style="background:linear-gradient(135deg,var(--accent),var(--accent-deep))"><svg viewBox="0 0 24 24" fill="none" stroke="var(--accent-contrast)" stroke-width="2.4" style="width:26px;height:26px"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round"/></svg></div>`,
       attrs: `data-quick-view="downloads"`,
     },
     ...state.playlists.slice(0, 2).map((pl) => ({
@@ -597,7 +695,7 @@ async function renderLibraryView(container) {
   } else if (state.libraryTab === "playlists") {
     bodyHtml = `
       <div class="cards-grid">
-        <div class="media-card" id="card-create-pl" style="border:1px dashed rgba(30,215,96,0.45);display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:210px;text-align:center">
+        <div class="media-card" id="card-create-pl" style="border:1px dashed rgba(var(--accent-rgb),0.5);display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:210px;text-align:center">
           <div style="width:54px;height:54px;border-radius:50%;background:var(--accent-dim);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:1.8rem;margin-bottom:10px">+</div>
           <div class="media-card-title">Crear Playlist</div>
           <div class="media-card-sub">Organiza tu música</div>
@@ -715,7 +813,7 @@ async function renderPlaylistView(container, playlistId) {
   state._activePlaylistName = pl.name;
 
   container.innerHTML = `
-    <div class="view-hero" style="background:linear-gradient(135deg, rgba(30,215,96,0.28), rgba(18,18,22,0.94))">
+    <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.3), rgba(18,18,22,0.94))">
       <div class="view-hero-art" style="background:${esc(pl.cover_gradient)}">
         ${pl.cover_url ? `<img src="${esc(pl.cover_url)}" alt="" />` : `<span style="font-size:4rem">♫</span>`}
       </div>
@@ -771,9 +869,9 @@ async function renderDownloadsView(container) {
   );
 
   container.innerHTML = `
-    <div class="view-hero" style="background:linear-gradient(135deg, rgba(30,215,96,0.34), rgba(16,185,129,0.16), rgba(18,18,22,0.95))">
-      <div class="view-hero-art" style="background:linear-gradient(135deg,#1ed760,#0d5c2e)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="#08080a" stroke-width="2.2"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.34), rgba(var(--accent-bright-rgb),0.14), rgba(18,18,22,0.95))">
+      <div class="view-hero-art" style="background:linear-gradient(135deg,var(--accent),var(--accent-deep))">
+        <svg viewBox="0 0 24 24" fill="none" stroke="var(--accent-contrast)" stroke-width="2.2"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </div>
       <div class="view-hero-meta">
         <span class="hero-kicker">DESCARGAS UNIVERSALES • SIN DRM</span>
@@ -852,6 +950,203 @@ async function renderDownloadsView(container) {
     showToast(`Formato de descarga: ${e.target.value.toUpperCase()}`);
   };
   $("#sel-dl-bitrate", container).onchange = async (e) => {
+    state.settings.download_bitrate = e.target.value;
+    await API.saveSettings({ download_bitrate: e.target.value });
+    showToast(`Calidad de descarga: ${e.target.value} kbps`);
+  };
+}
+
+// --- SETTINGS & CUSTOMIZATION VIEW ---
+function renderSettingsView(container) {
+  const currentTheme = state.settings.theme_color || DEFAULT_THEME_ID;
+  const autoplayOn = state.settings.autoplay_radio !== false;
+  const dynamicAmbient = Boolean(state.settings.dynamic_ambient);
+  const radioModes = [
+    { id: "mix", label: "Mix (Equilibrado)" },
+    { id: "discover", label: "Descubrir" },
+    { id: "artist", label: "Más del artista" },
+  ];
+
+  container.innerHTML = `
+    <div class="greeting-header">
+      <div>
+        <h1 class="greeting-title">Configuración y Personalización</h1>
+        <p class="greeting-sub">Personaliza el color de DSoundPro, el comportamiento de la radio y tus descargas.</p>
+      </div>
+    </div>
+
+    <div class="settings-layout">
+      <section class="settings-card">
+        <div class="settings-card-head">
+          <h2>Apariencia y Color de Acento</h2>
+          <p>Elige el color principal de botones, controles, visualizador y resplandor ambiental.</p>
+        </div>
+
+        <div class="theme-cards-grid">
+          ${THEME_PALETTES.map(
+            (t) => `
+            <button
+              class="theme-card ${currentTheme === t.id ? "active" : ""}"
+              data-pick-theme="${esc(t.id)}"
+              style="--swatch-main:${t.accent};--swatch-bright:${t.bright};--swatch-deep:${t.deep}"
+            >
+              <div class="theme-swatch-row">
+                <span class="theme-swatch"></span>
+                <span class="theme-check">✓</span>
+              </div>
+              <div>
+                <div class="theme-name">${esc(t.name)}</div>
+                <div class="theme-tag">${esc(t.tag)}</div>
+              </div>
+            </button>`
+          ).join("")}
+        </div>
+
+        <div class="settings-row" style="margin-top:16px">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Brillo ambiental dinámico por canción</div>
+            <div class="settings-row-sub">Si está desactivado, el resplandor superior mantiene siempre tu color de tema elegido.</div>
+          </div>
+          <button class="autoplay-switch ${dynamicAmbient ? "on" : ""}" id="btn-set-dynamic-ambient" role="switch" aria-checked="${dynamicAmbient}">
+            <span class="autoplay-knob"></span>
+          </button>
+        </div>
+      </section>
+
+      <section class="settings-card">
+        <div class="settings-card-head">
+          <h2>Reproducción y Radio "A continuación"</h2>
+          <p>Controla cómo se construye tu lista automática al elegir cualquier canción.</p>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Reproducción automática (Radio)</div>
+            <div class="settings-row-sub">Genera canciones afines automáticamente y rellena la cola sin fin.</div>
+          </div>
+          <button class="autoplay-switch ${autoplayOn ? "on" : ""}" id="btn-set-autoplay" role="switch" aria-checked="${autoplayOn}">
+            <span class="autoplay-knob"></span>
+          </button>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Estilo predeterminado de Radio</div>
+            <div class="settings-row-sub">Define qué tanto priorizar descubrimiento o canciones del mismo artista.</div>
+          </div>
+          <div class="preset-chips" style="margin:0">
+            ${radioModes
+              .map(
+                (m) =>
+                  `<button class="preset-chip ${state.radio.mode === m.id ? "active" : ""}" data-set-radio-mode="${m.id}">${m.label}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Ecualizador de 5 bandas y temporizador</div>
+            <div class="settings-row-sub">Preset activo: <strong>${esc(audioEngine.eqPreset)}</strong> • Velocidad: <strong>${audioEngine.playbackRate}x</strong></div>
+          </div>
+          <button class="pill-btn ghost-pill" id="btn-set-open-eq">Abrir EQ &amp; Audio</button>
+        </div>
+      </section>
+
+      <section class="settings-card">
+        <div class="settings-card-head">
+          <h2>Descargas Universales (Sin DRM)</h2>
+          <p>Formato y calidad predeterminados al guardar canciones en tu dispositivo.</p>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Formato de audio</div>
+            <div class="settings-row-sub">MP3 ofrece máxima compatibilidad; M4A AAC ocupa menos espacio.</div>
+          </div>
+          <select id="set-dl-format" class="styled-select">
+            <option value="mp3" ${state.settings.download_format === "mp3" ? "selected" : ""}>MP3 (Universal)</option>
+            <option value="m4a" ${state.settings.download_format === "m4a" ? "selected" : ""}>M4A AAC</option>
+          </select>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Calidad de descarga</div>
+            <div class="settings-row-sub">Bitrate objetivo para la conversión de audio.</div>
+          </div>
+          <select id="set-dl-bitrate" class="styled-select">
+            <option value="320" ${state.settings.download_bitrate === "320" ? "selected" : ""}>320 kbps (Estudio)</option>
+            <option value="192" ${state.settings.download_bitrate === "192" ? "selected" : ""}>192 kbps (Equilibrado)</option>
+            <option value="128" ${state.settings.download_bitrate === "128" ? "selected" : ""}>128 kbps (Ligero)</option>
+          </select>
+        </div>
+      </section>
+    </div>
+  `;
+
+  $$("[data-pick-theme]", container).forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.pickTheme;
+      state.settings.theme_color = id;
+      const theme = applyThemeColor(id);
+      renderSettingsView(container);
+      showToast(`Tema aplicado: ${theme.name}`);
+      API.saveSettings({ theme_color: id }).catch(() => {});
+    };
+  });
+
+  $("#btn-set-dynamic-ambient", container).onclick = async () => {
+    const nextVal = !Boolean(state.settings.dynamic_ambient);
+    state.settings.dynamic_ambient = nextVal;
+    setAmbientFromTrack(state.currentTrack);
+    renderSettingsView(container);
+    showToast(nextVal ? "Brillo dinámico por canción activado" : "Brillo sincronizado con tu color de tema");
+    API.saveSettings({ dynamic_ambient: nextVal }).catch(() => {});
+  };
+
+  $("#btn-set-autoplay", container).onclick = async () => {
+    const nextVal = !(state.settings.autoplay_radio !== false);
+    state.settings.autoplay_radio = nextVal;
+    renderSettingsView(container);
+    renderRightPanelIfOpen();
+    renderFsExtraIfOpen();
+    showToast(nextVal ? "Radio automática activada" : "Radio automática desactivada");
+    API.saveSettings({ autoplay_radio: nextVal }).catch(() => {});
+  };
+
+  $$("[data-set-radio-mode]", container).forEach((btn) => {
+    btn.onclick = () => {
+      state.radio.mode = btn.dataset.setRadioMode;
+      renderSettingsView(container);
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      showToast(`Estilo de radio: ${btn.textContent}`);
+    };
+  });
+
+  $("#btn-set-open-eq", container).onclick = () => {
+    if (window.innerWidth <= 768) {
+      state.fsOpen = true;
+      $("#fullscreen-player").classList.add("open");
+      $("#fullscreen-player").setAttribute("aria-hidden", "false");
+      state.fsMode = "eq";
+      $$(".fs-mode-btn").forEach((x) => x.classList.toggle("active", x.dataset.fsmode === "eq"));
+      $("#fs-stage-player").hidden = true;
+      $("#fs-stage-extra").hidden = false;
+      renderFsExtraIfOpen();
+    } else {
+      openRightPanel("studio");
+    }
+  };
+
+  $("#set-dl-format", container).onchange = async (e) => {
+    state.settings.download_format = e.target.value;
+    await API.saveSettings({ download_format: e.target.value });
+    showToast(`Formato de descarga: ${e.target.value.toUpperCase()}`);
+  };
+
+  $("#set-dl-bitrate", container).onchange = async (e) => {
     state.settings.download_bitrate = e.target.value;
     await API.saveSettings({ download_bitrate: e.target.value });
     showToast(`Calidad de descarga: ${e.target.value} kbps`);
@@ -2058,6 +2353,8 @@ function bindGlobalEvents() {
   $("#btn-open-qr").onclick = openQrMobileModal;
   $("#btn-open-qr-top").onclick = openQrMobileModal;
   $("#btn-import-top").onclick = () => $("#local-file-input").click();
+  const openSettingsBtn = $("#btn-open-settings");
+  if (openSettingsBtn) openSettingsBtn.onclick = () => navigate("settings");
 
   // Local file upload
   $("#local-file-input").addEventListener("change", async (e) => {

@@ -449,6 +449,8 @@ class MobileDB:
             "eq_preset": "Flat",
             "eq_gains": [0, 0, 0, 0, 0],
             "autoplay_radio": True,
+            "theme_color": "indigo",
+            "dynamic_ambient": False,
         }
         with _DB_LOCK, self._conn() as c:
             for r in c.execute("SELECT key, value FROM settings").fetchall():

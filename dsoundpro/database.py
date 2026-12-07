@@ -541,6 +541,8 @@ class Database:
             "eq_gains": [0, 0, 0, 0, 0],
             "crossfade": False,
             "autoplay_radio": True,
+            "theme_color": "indigo",
+            "dynamic_ambient": False,
         }
         with _DB_LOCK, self._connect() as conn:
             rows = conn.execute("SELECT key, value FROM settings").fetchall()

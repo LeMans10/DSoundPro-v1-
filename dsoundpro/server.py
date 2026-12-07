@@ -108,6 +108,8 @@ class SettingsUpdate(BaseModel):
     eq_gains: list[float] | None = None
     crossfade: bool | None = None
     autoplay_radio: bool | None = None
+    theme_color: str | None = None
+    dynamic_ambient: bool | None = None
 
 
 class RadioRequest(BaseModel):

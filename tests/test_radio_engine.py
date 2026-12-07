@@ -188,9 +188,11 @@ class TestRadioEngine(unittest.TestCase):
         self.assertTrue(ex_ids.isdisjoint({t["id"] for t in batch2}))
 
     def test_sqlite_taste_profile_and_settings(self) -> None:
-        # Default autoplay_radio setting is True
+        # Default autoplay_radio & theme_color settings
         settings = self.db.get_settings()
         self.assertTrue(settings["autoplay_radio"])
+        self.assertEqual(settings["theme_color"], "indigo")
+        self.assertFalse(settings["dynamic_ambient"])
 
         # Like Phoenix and play Gorillaz recently
         self.db.toggle_like(_mk_track("dz_phx_1", "Phoenix", "1901"))
@@ -221,13 +223,15 @@ class TestRadioEngine(unittest.TestCase):
             self.assertEqual(len(body["tracks"]), 10)
             self.assertNotIn("dz_gor_1", [t["id"] for t in body["tracks"]])
 
-            # Persist autoplay_radio toggle via /api/settings
-            s_resp = client.post("/api/settings", json={"autoplay_radio": False})
+            # Persist autoplay_radio & theme_color via /api/settings
+            s_resp = client.post("/api/settings", json={"autoplay_radio": False, "theme_color": "pastel-pink"})
             self.assertEqual(s_resp.status_code, 200)
             self.assertFalse(s_resp.json()["settings"]["autoplay_radio"])
-            # Restore default True
-            s_resp2 = client.post("/api/settings", json={"autoplay_radio": True})
+            self.assertEqual(s_resp.json()["settings"]["theme_color"], "pastel-pink")
+            # Restore defaults
+            s_resp2 = client.post("/api/settings", json={"autoplay_radio": True, "theme_color": "indigo"})
             self.assertTrue(s_resp2.json()["settings"]["autoplay_radio"])
+            self.assertEqual(s_resp2.json()["settings"]["theme_color"], "indigo")
 
     def test_mobile_backend_radio_parity(self) -> None:
         mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
