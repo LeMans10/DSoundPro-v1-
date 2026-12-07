@@ -17,6 +17,21 @@ const API = {
     return resp.json();
   },
 
+  cleanTrack(track) {
+    if (!track) return {};
+    return {
+      id: String(track.id || ""),
+      title: String(track.title || "Sin título"),
+      artist: String(track.artist || "Artista desconocido"),
+      album: String(track.album || ""),
+      duration: Number(track.duration) || 0,
+      cover_url: String(track.cover_url || ""),
+      source: String(track.source || "online"),
+      youtube_id: String(track.youtube_id || ""),
+      preview_url: String(track.preview_url || ""),
+    };
+  },
+
   getHome() {
     return this.request("/api/home");
   },
@@ -25,17 +40,30 @@ const API = {
     return this.request(`/api/search?q=${encodeURIComponent(q)}&mode=${encodeURIComponent(mode)}`);
   },
 
+  getRadioUpNext(seed, { exclude_ids = [], exclude_keys = [], mode = "mix", limit = 18 } = {}) {
+    return this.request("/api/radio", {
+      method: "POST",
+      body: JSON.stringify({
+        seed: this.cleanTrack(seed),
+        exclude_ids,
+        exclude_keys,
+        mode,
+        limit,
+      }),
+    });
+  },
+
   prepareTrack(track) {
     return this.request("/api/tracks/prepare", {
       method: "POST",
-      body: JSON.stringify(track),
+      body: JSON.stringify(this.cleanTrack(track)),
     });
   },
 
   recordPlay(track) {
     return this.request("/api/tracks/play", {
       method: "POST",
-      body: JSON.stringify(track),
+      body: JSON.stringify(this.cleanTrack(track)),
     });
   },
 
@@ -46,7 +74,7 @@ const API = {
   toggleLike(track) {
     return this.request("/api/likes/toggle", {
       method: "POST",
-      body: JSON.stringify(track),
+      body: JSON.stringify(this.cleanTrack(track)),
     });
   },
 
@@ -92,7 +120,7 @@ const API = {
   addTrackToPlaylist(playlistId, track) {
     return this.request(`/api/playlists/${encodeURIComponent(playlistId)}/tracks`, {
       method: "POST",
-      body: JSON.stringify(track),
+      body: JSON.stringify(this.cleanTrack(track)),
     });
   },
 
@@ -111,7 +139,7 @@ const API = {
   startDownload(track, format = "mp3", bitrate = "320") {
     return this.request("/api/downloads/start", {
       method: "POST",
-      body: JSON.stringify({ track, format, bitrate }),
+      body: JSON.stringify({ track: this.cleanTrack(track), format, bitrate }),
     });
   },
 

@@ -175,28 +175,75 @@ class AudioEngine {
   }
 
   updateMediaSession(track, handlers) {
-    if (!("mediaSession" in navigator) || !track) return;
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: track.title || "DSoundPro",
-        artist: track.artist || "DSoundPro",
-        album: track.album || "DSoundPro Hi-Fi",
-        artwork: track.cover_url
-          ? [
-              { src: track.cover_url, sizes: "512x512", type: "image/jpeg" },
-              { src: track.cover_url, sizes: "256x256", type: "image/jpeg" },
-            ]
-          : [{ src: "/static/icons/icon-512.png", sizes: "512x512", type: "image/png" }],
-      });
-      navigator.mediaSession.setActionHandler("play", handlers.play);
-      navigator.mediaSession.setActionHandler("pause", handlers.pause);
-      navigator.mediaSession.setActionHandler("previoustrack", handlers.prev);
-      navigator.mediaSession.setActionHandler("nexttrack", handlers.next);
-      navigator.mediaSession.setActionHandler("seekto", (d) => {
-        if (d.seekTime != null && Number.isFinite(this.audio.duration)) {
-          this.audio.currentTime = d.seekTime;
+    if ("mediaSession" in navigator && track) {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: track.title || "DSoundPro",
+          artist: track.artist || "DSoundPro",
+          album: track.album || "DSoundPro Hi-Fi",
+          artwork: track.cover_url
+            ? [
+                { src: track.cover_url, sizes: "512x512", type: "image/jpeg" },
+                { src: track.cover_url, sizes: "256x256", type: "image/jpeg" },
+              ]
+            : [{ src: "/static/icons/icon-512.png", sizes: "512x512", type: "image/png" }],
+        });
+        navigator.mediaSession.setActionHandler("play", handlers.play);
+        navigator.mediaSession.setActionHandler("pause", handlers.pause);
+        navigator.mediaSession.setActionHandler("previoustrack", handlers.prev);
+        navigator.mediaSession.setActionHandler("nexttrack", handlers.next);
+        navigator.mediaSession.setActionHandler("seekbackward", (d) => {
+          const skip = d.seekOffset || 10;
+          this.audio.currentTime = Math.max(0, (this.audio.currentTime || 0) - skip);
+        });
+        navigator.mediaSession.setActionHandler("seekforward", (d) => {
+          const skip = d.seekOffset || 10;
+          const dur = Number.isFinite(this.audio.duration) ? this.audio.duration : 0;
+          if (dur > 0) this.audio.currentTime = Math.min(dur, (this.audio.currentTime || 0) + skip);
+        });
+        navigator.mediaSession.setActionHandler("seekto", (d) => {
+          if (d.seekTime != null && Number.isFinite(this.audio.duration)) {
+            this.audio.currentTime = d.seekTime;
+          }
+        });
+      } catch (_) {}
+    }
+    this.syncPlaybackNotification(track, !this.audio.paused);
+  }
+
+  syncPlaybackNotification(track, isPlaying) {
+    if (!track) return;
+    const durSec = Number.isFinite(this.audio.duration) && this.audio.duration > 0
+      ? this.audio.duration
+      : Number(track.duration) || 0;
+    const posSec = Math.max(0, Math.min(durSec || 1e9, this.audio.currentTime || 0));
+
+    if ("mediaSession" in navigator) {
+      try {
+        navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
+        if (typeof navigator.mediaSession.setPositionState === "function" && durSec > 0) {
+          navigator.mediaSession.setPositionState({
+            duration: durSec,
+            playbackRate: this.playbackRate || 1.0,
+            position: Math.min(posSec, durSec),
+          });
         }
-      });
-    } catch (_) {}
+      } catch (_) {}
+    }
+
+    if (window.DSoundAndroid && typeof window.DSoundAndroid.updatePlaybackState === "function") {
+      try {
+        window.DSoundAndroid.updatePlaybackState(
+          String(track.title || "DSoundPro"),
+          String(track.artist || "DSoundPro"),
+          String(track.album || "DSoundPro"),
+          String(track.cover_url || ""),
+          Boolean(isPlaying),
+          Math.round(posSec * 1000),
+          Math.round(durSec * 1000),
+          Number(this.playbackRate || 1.0)
+        );
+      } catch (_) {}
+    }
   }
 }

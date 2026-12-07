@@ -14,6 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -94,6 +95,18 @@ public class MainActivity extends AppCompatActivity {
         ws.setAllowFileAccess(true);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+        webView.addJavascriptInterface(new WebMediaInterface(), "DSoundAndroid");
+
+        AudioKeepAliveService.setActionListener((action, value) ->
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    if (webView != null) {
+                        String js = "window.__dsoundMediaAction && window.__dsoundMediaAction('"
+                                + action + "', " + value + ");";
+                        webView.evaluateJavascript(js, null);
+                    }
+                })
+        );
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -332,9 +345,44 @@ public class MainActivity extends AppCompatActivity {
         );
     }
 
+    private class WebMediaInterface {
+        @JavascriptInterface
+        public void updatePlaybackState(
+                String title,
+                String artist,
+                String album,
+                String coverUrl,
+                boolean isPlaying,
+                long positionMs,
+                long durationMs,
+                float playbackRate
+        ) {
+            try {
+                Intent svc = new Intent(MainActivity.this, AudioKeepAliveService.class);
+                svc.setAction(AudioKeepAliveService.ACTION_UPDATE_MEDIA);
+                svc.putExtra(AudioKeepAliveService.EXTRA_TITLE, title != null ? title : "DSoundPro");
+                svc.putExtra(AudioKeepAliveService.EXTRA_ARTIST, artist != null ? artist : "DSoundPro");
+                svc.putExtra(AudioKeepAliveService.EXTRA_ALBUM, album != null ? album : "DSoundPro");
+                svc.putExtra(AudioKeepAliveService.EXTRA_COVER_URL, coverUrl != null ? coverUrl : "");
+                svc.putExtra(AudioKeepAliveService.EXTRA_IS_PLAYING, isPlaying);
+                svc.putExtra(AudioKeepAliveService.EXTRA_POSITION_MS, positionMs);
+                svc.putExtra(AudioKeepAliveService.EXTRA_DURATION_MS, durationMs);
+                svc.putExtra(AudioKeepAliveService.EXTRA_PLAYBACK_RATE, playbackRate);
+                try {
+                    startService(svc);
+                } catch (Exception e) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(svc);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        AudioKeepAliveService.setActionListener(null);
         try {
             stopService(new Intent(this, AudioKeepAliveService.class));
         } catch (Exception ignored) {}

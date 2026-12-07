@@ -23,11 +23,21 @@ const state = {
     download_bitrate: "320",
     eq_preset: "Flat",
     eq_gains: [0, 0, 0, 0, 0],
+    autoplay_radio: true,
   },
 
-  // Player state
+  // Player & Smart Up-Next Radio state
   queue: [],
   queueIndex: -1,
+  queueSource: { type: "radio", label: "", seedTrack: null },
+  radio: {
+    mode: "mix", // "mix" | "discover" | "artist"
+    seedTrack: null,
+    reason: "",
+    loading: false,
+    refilling: false,
+    requestSeq: 0,
+  },
   currentTrack: null,
   isPlaying: false,
   isBuffering: false,
@@ -93,10 +103,34 @@ function getGreeting() {
   return "Buenas noches";
 }
 
+const COLLECTION_LIST_KEYS = new Set(["playlist", "likes", "downloads"]);
+
 function registerTrack(track) {
   if (!track || !track.id) return track;
   state.trackMap.set(track.id, track);
   return track;
+}
+
+function cloneQueueTrack(track, kind = "radio") {
+  return { ...track, _queueKind: kind };
+}
+
+function canonicalTrackKeyJS(track) {
+  if (!track) return "";
+  const norm = (s) =>
+    String(s || "")
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+  const artist = norm(track.artist)
+    .replace(" - topic", "")
+    .split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bx\b)\s*/i)[0]
+    .replace(/[^a-z0-9]+/g, "");
+  const title = norm(track.title)
+    .replace(/[\(\[\{].*?[\)\]\}]/g, " ")
+    .replace(/\b(?:feat\.?|ft\.?|official\s+audio|official\s+video|lyrics|remastered(?:\s+\d{4})?)\b/gi, " ")
+    .replace(/[^a-z0-9]+/g, "");
+  return `${artist}::${title}`;
 }
 
 function showToast(msg) {
@@ -412,7 +446,7 @@ function renderHomeView(container) {
   const playTrendingBtn = $("#btn-play-all-trending", container);
   if (playTrendingBtn) {
     playTrendingBtn.onclick = () => {
-      if (trending.length) playTrack(trending[0], trending);
+      if (trending.length) playTrack(trending[0], trending, { sourceLabel: "Tendencias Globales" });
     };
   }
 }
@@ -512,7 +546,7 @@ function renderSearchView(container) {
 
   const playAllBtn = $("#btn-play-search-all", container);
   if (playAllBtn) {
-    playAllBtn.onclick = () => playTrack(tracks[0], tracks);
+    playAllBtn.onclick = () => playTrack(tracks[0], tracks, { sourceLabel: `Búsqueda: ${state.searchQuery}` });
   }
 }
 
@@ -648,14 +682,14 @@ async function renderLikedView(container) {
   `;
 
   $("#btn-play-likes", container).onclick = () => {
-    if (state.likedTracks.length) playTrack(state.likedTracks[0], state.likedTracks);
+    if (state.likedTracks.length) playTrack(state.likedTracks[0], state.likedTracks, { sourceLabel: "Tus Me Gusta" });
   };
   $("#btn-shuffle-likes", container).onclick = () => {
     if (state.likedTracks.length) {
       state.shuffle = true;
       updateTransportUI();
       const idx = Math.floor(Math.random() * state.likedTracks.length);
-      playTrack(state.likedTracks[idx], state.likedTracks);
+      playTrack(state.likedTracks[idx], state.likedTracks, { sourceLabel: "Tus Me Gusta" });
     }
   };
   const dlAll = $("#btn-dl-all-likes", container);
@@ -678,6 +712,7 @@ async function renderPlaylistView(container, playlistId) {
   const tracks = pl.tracks || [];
   tracks.forEach(registerTrack);
   state._tempLists = { playlist: tracks };
+  state._activePlaylistName = pl.name;
 
   container.innerHTML = `
     <div class="view-hero" style="background:linear-gradient(135deg, rgba(30,215,96,0.28), rgba(18,18,22,0.94))">
@@ -707,7 +742,7 @@ async function renderPlaylistView(container, playlistId) {
   `;
 
   $("#btn-pl-play", container).onclick = () => {
-    if (tracks.length) playTrack(tracks[0], tracks);
+    if (tracks.length) playTrack(tracks[0], tracks, { sourceLabel: pl.name });
   };
   const dlBtn = $("#btn-pl-dl-all", container);
   if (dlBtn) dlBtn.onclick = () => downloadBatch(tracks);
@@ -803,7 +838,7 @@ async function renderDownloadsView(container) {
 
   const playAll = $("#btn-dl-play-all", container);
   if (playAll) {
-    playAll.onclick = () => playTrack(state.downloadedTracks[0], state.downloadedTracks);
+    playAll.onclick = () => playTrack(state.downloadedTracks[0], state.downloadedTracks, { sourceLabel: "Descargas Offline" });
   }
   $("#btn-dl-open-folder", container).onclick = async () => {
     const r = await API.openDownloadsFolder();
@@ -886,49 +921,81 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
 }
 
 // --------------------------------------------------------------------------
-// Playback Engine & Queue Controller
+// Playback Engine, Queue Controller & Algorithmic "Up Next" Radio
 // --------------------------------------------------------------------------
 
-async function playTrack(track, contextList = null) {
+async function playTrack(track, contextList = null, opts = {}) {
   if (!track) return;
   registerTrack(track);
 
-  if (Array.isArray(contextList) && contextList.length) {
-    state.queue = contextList.map((t) => registerTrack(t));
+  let shouldTriggerRadio = false;
+  const radioEnabled = state.settings.autoplay_radio !== false;
+
+  if (opts.fromQueueJump) {
+    // Queue index already points to the target track
+  } else if (Array.isArray(contextList) && contextList.length) {
+    state.queue = contextList.map((t) => cloneQueueTrack(registerTrack(t), "collection"));
     state.queueIndex = state.queue.findIndex((t) => t.id === track.id);
     if (state.queueIndex < 0) {
-      state.queue.unshift(track);
+      state.queue.unshift(cloneQueueTrack(track, "collection"));
       state.queueIndex = 0;
     }
+    state.queueSource = {
+      type: "collection",
+      label: opts.sourceLabel || "Lista de reproducción",
+      seedTrack: null,
+    };
+    state.radio.loading = false;
+    state.radio.refilling = false;
+    state.radio.requestSeq += 1;
   } else {
-    const idx = state.queue.findIndex((t) => t.id === track.id);
-    if (idx >= 0) {
-      state.queueIndex = idx;
-    } else {
-      state.queue.splice(state.queueIndex + 1, 0, track);
-      state.queueIndex = state.queueIndex + 1;
+    // Single-song selection (Search, Home, History, "Play now", "Start Radio")
+    // Build fresh session anchored on this song + algorithmic "A continuación"
+    state.queue = [cloneQueueTrack(track, "radio")];
+    state.queueIndex = 0;
+    state.queueSource = {
+      type: "radio",
+      label: `Radio de ${track.title}`,
+      seedTrack: track,
+    };
+    state.radio.seedTrack = track;
+    state.radio.reason = `Basado en ${track.artist} • ${track.title}`;
+    if (opts.radioMode) state.radio.mode = opts.radioMode;
+    shouldTriggerRadio = Boolean(radioEnabled || opts.forceRadio);
+    if (!shouldTriggerRadio) {
+      state.radio.loading = false;
+      state.radio.refilling = false;
+      state.radio.requestSeq += 1;
     }
   }
 
-  state.currentTrack = track;
+  state.currentTrack = state.queue[state.queueIndex] || track;
   state.isBuffering = true;
   state.isPlaying = false;
-  setAmbientFromTrack(track);
+  setAmbientFromTrack(state.currentTrack);
   updatePlayerMetaUI();
   updatePlayPauseUI();
   highlightPlayingRows();
   renderRightPanelIfOpen();
+  renderFsExtraIfOpen();
+
+  // Launch algorithmic "A continuación" in parallel without delaying playback
+  if (shouldTriggerRadio) {
+    loadRadioUpNext(track, { replaceRadio: true, mode: state.radio.mode });
+  } else {
+    maybeRefillRadioQueue();
+  }
 
   try {
-    await API.prepareTrack(track);
+    await API.prepareTrack(state.currentTrack);
     audioEngine.ensureGraph();
-    audio.src = `/api/stream/${encodeURIComponent(track.id)}`;
+    audio.src = `/api/stream/${encodeURIComponent(state.currentTrack.id)}`;
     audio.playbackRate = audioEngine.playbackRate;
     await audio.play();
-    API.recordPlay(track).catch(() => {});
-    loadLyricsForTrack(track);
-    audioEngine.updateMediaSession(track, {
-      play: () => audio.play(),
+    API.recordPlay(state.currentTrack).catch(() => {});
+    loadLyricsForTrack(state.currentTrack);
+    audioEngine.updateMediaSession(state.currentTrack, {
+      play: () => audio.play().catch(() => {}),
       pause: () => audio.pause(),
       prev: playPrevious,
       next: playNext,
@@ -936,14 +1003,126 @@ async function playTrack(track, contextList = null) {
   } catch (err) {
     state.isBuffering = false;
     updatePlayPauseUI();
-    showToast(`No se pudo reproducir "${track.title}": ${err.message}`);
+    showToast(`No se pudo reproducir "${state.currentTrack.title}": ${err.message}`);
+  }
+}
+
+async function loadRadioUpNext(seedTrack, opts = {}) {
+  if (!seedTrack) return;
+  const {
+    replaceRadio = true,
+    append = false,
+    mode = state.radio.mode || "mix",
+    excludeCurrentUpcomingRadio = false,
+    limit = 18,
+  } = opts;
+
+  let reqId;
+  if (replaceRadio) {
+    reqId = ++state.radio.requestSeq;
+    state.radio.loading = true;
+    state.radio.refilling = false;
+    state.radio.seedTrack = seedTrack;
+    state.radio.mode = mode;
+  } else {
+    if (state.radio.refilling || state.radio.loading) return;
+    reqId = state.radio.requestSeq;
+    state.radio.refilling = true;
+  }
+  renderRightPanelIfOpen();
+  renderFsExtraIfOpen();
+
+  // Collect exclusions so radio never repeats already played / manual / queued songs
+  const excludeIds = new Set();
+  const excludeKeys = new Set();
+  state.queue.forEach((t, idx) => {
+    const isPastOrCur = idx <= state.queueIndex;
+    const isManual = t._queueKind === "manual";
+    const isUpcomingRadio = idx > state.queueIndex && t._queueKind === "radio";
+    if (isPastOrCur || isManual || append || (excludeCurrentUpcomingRadio && isUpcomingRadio)) {
+      excludeIds.add(String(t.id));
+      const ck = canonicalTrackKeyJS(t);
+      if (ck && ck !== "::") excludeKeys.add(ck);
+    }
+  });
+
+  try {
+    const res = await API.getRadioUpNext(seedTrack, {
+      exclude_ids: Array.from(excludeIds),
+      exclude_keys: Array.from(excludeKeys),
+      mode,
+      limit,
+    });
+
+    // Discard stale responses if user picked another song meanwhile
+    if (reqId !== state.radio.requestSeq) return;
+
+    const incoming = (res.tracks || []).map((t) => cloneQueueTrack(registerTrack(t), "radio"));
+    state.radio.reason = res.reason || `Basado en ${seedTrack.artist} • ${seedTrack.title}`;
+
+    if (replaceRadio) {
+      const historyAndCurrent = state.queue.slice(0, state.queueIndex + 1);
+      const upcomingManual = state.queue
+        .slice(state.queueIndex + 1)
+        .filter((t) => t._queueKind === "manual");
+      const manualIds = new Set(upcomingManual.map((t) => t.id));
+      const filtered = incoming.filter((t) => !manualIds.has(t.id));
+      state.queue = [...historyAndCurrent, ...upcomingManual, ...filtered];
+      state.queueSource = {
+        type: "radio",
+        label: `Radio de ${seedTrack.title}`,
+        seedTrack,
+      };
+    } else if (append && incoming.length) {
+      const existingIds = new Set(state.queue.map((t) => t.id));
+      const existingKeys = new Set(state.queue.map(canonicalTrackKeyJS));
+      const fresh = incoming.filter(
+        (t) => !existingIds.has(t.id) && !existingKeys.has(canonicalTrackKeyJS(t))
+      );
+      state.queue.push(...fresh);
+      if (state.queueSource.type === "collection") {
+        state.queueSource = {
+          type: "radio",
+          label: `Radio de ${seedTrack.title}`,
+          seedTrack,
+        };
+      }
+    }
+  } catch (err) {
+    if (reqId === state.radio.requestSeq && replaceRadio) {
+      showToast("No se pudo generar la radio automática");
+    }
+  } finally {
+    if (reqId === state.radio.requestSeq) {
+      state.radio.loading = false;
+      state.radio.refilling = false;
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+    }
+  }
+}
+
+function maybeRefillRadioQueue() {
+  if (state.settings.autoplay_radio === false) return;
+  if (!state.currentTrack || state.radio.loading || state.radio.refilling) return;
+  const remaining = state.queue.length - 1 - state.queueIndex;
+
+  if (state.queueSource.type === "radio" && remaining <= 3) {
+    const tailSeed = state.queue[state.queue.length - 1] || state.currentTrack;
+    loadRadioUpNext(tailSeed, { replaceRadio: false, append: true, mode: state.radio.mode });
+  } else if (
+    state.queueSource.type === "collection" &&
+    remaining === 0 &&
+    state.repeatMode === "off"
+  ) {
+    loadRadioUpNext(state.currentTrack, { replaceRadio: false, append: true, mode: state.radio.mode });
   }
 }
 
 function togglePlayPause() {
   if (!state.currentTrack) {
     const first = state.homeData?.trending?.[0] || state.downloadedTracks[0];
-    if (first) playTrack(first, state.homeData?.trending || state.downloadedTracks);
+    if (first) playTrack(first, null, { startRadio: true });
     return;
   }
   audioEngine.ensureGraph();
@@ -963,43 +1142,97 @@ function playNext() {
   }
   let nextIdx;
   if (state.shuffle && state.queue.length > 1) {
-    do {
-      nextIdx = Math.floor(Math.random() * state.queue.length);
-    } while (nextIdx === state.queueIndex);
+    const upcomingCount = state.queue.length - 1 - state.queueIndex;
+    if (upcomingCount > 0) {
+      nextIdx = state.queueIndex + 1 + Math.floor(Math.random() * upcomingCount);
+    } else {
+      do {
+        nextIdx = Math.floor(Math.random() * state.queue.length);
+      } while (nextIdx === state.queueIndex);
+    }
   } else {
     nextIdx = state.queueIndex + 1;
     if (nextIdx >= state.queue.length) {
-      if (state.repeatMode === "all") nextIdx = 0;
-      else return;
+      if (state.repeatMode === "all") {
+        nextIdx = 0;
+      } else if (state.settings.autoplay_radio !== false && state.currentTrack) {
+        loadRadioUpNext(state.currentTrack, { replaceRadio: false, append: true }).then(() => {
+          if (state.queueIndex + 1 < state.queue.length) {
+            state.queueIndex += 1;
+            playTrack(state.queue[state.queueIndex], null, { fromQueueJump: true });
+          }
+        });
+        return;
+      } else {
+        return;
+      }
     }
   }
   state.queueIndex = nextIdx;
-  playTrack(state.queue[nextIdx]);
+  playTrack(state.queue[nextIdx], null, { fromQueueJump: true });
 }
 
 function playPrevious() {
   if (!state.queue.length) return;
   if (audio.currentTime > 3) {
     audio.currentTime = 0;
+    audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
     return;
   }
   let prevIdx = state.queueIndex - 1;
   if (prevIdx < 0) prevIdx = state.repeatMode === "all" ? state.queue.length - 1 : 0;
   state.queueIndex = prevIdx;
-  playTrack(state.queue[prevIdx]);
+  playTrack(state.queue[prevIdx], null, { fromQueueJump: true });
 }
 
 function addToQueue(track, playNextFlag = false) {
   registerTrack(track);
+  const entry = cloneQueueTrack(track, "manual");
+  if (!state.queue.length) {
+    playTrack(track, null, { startRadio: true });
+    return;
+  }
   if (playNextFlag) {
-    state.queue.splice(state.queueIndex + 1, 0, track);
-    showToast(`Siguiente: ${track.title}`);
+    state.queue.splice(state.queueIndex + 1, 0, entry);
+    showToast(`A continuación: ${track.title}`);
   } else {
-    state.queue.push(track);
-    showToast(`Añadido a la cola: ${track.title}`);
+    // Insert right after existing manual items, before auto-generated radio items
+    let insertAt = state.queueIndex + 1;
+    while (insertAt < state.queue.length && state.queue[insertAt]._queueKind === "manual") {
+      insertAt += 1;
+    }
+    state.queue.splice(insertAt, 0, entry);
+    showToast(`Añadido a tu cola: ${track.title}`);
   }
   renderRightPanelIfOpen();
+  renderFsExtraIfOpen();
 }
+
+// Native Android notification / MediaSession action bridge
+window.__dsoundMediaAction = (action, value) => {
+  if (action === "play") {
+    if (state.currentTrack) {
+      audioEngine.ensureGraph();
+      audio.play().catch(() => {});
+    } else {
+      togglePlayPause();
+    }
+  } else if (action === "pause") {
+    audio.pause();
+  } else if (action === "toggle") {
+    togglePlayPause();
+  } else if (action === "next") {
+    playNext();
+  } else if (action === "prev") {
+    playPrevious();
+  } else if (action === "seek") {
+    const ms = Number(value);
+    if (Number.isFinite(ms) && ms >= 0) {
+      audio.currentTime = ms / 1000;
+      audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
+    }
+  }
+};
 
 function bindAudioEvents() {
   audio.addEventListener("playing", () => {
@@ -1007,12 +1240,26 @@ function bindAudioEvents() {
     state.isBuffering = false;
     updatePlayPauseUI();
     highlightPlayingRows();
+    audioEngine.syncPlaybackNotification(state.currentTrack, true);
   });
 
   audio.addEventListener("pause", () => {
     state.isPlaying = false;
     updatePlayPauseUI();
     highlightPlayingRows();
+    audioEngine.syncPlaybackNotification(state.currentTrack, false);
+  });
+
+  audio.addEventListener("loadedmetadata", () => {
+    audioEngine.syncPlaybackNotification(state.currentTrack, !audio.paused);
+  });
+
+  audio.addEventListener("durationchange", () => {
+    audioEngine.syncPlaybackNotification(state.currentTrack, !audio.paused);
+  });
+
+  audio.addEventListener("seeked", () => {
+    audioEngine.syncPlaybackNotification(state.currentTrack, !audio.paused);
   });
 
   audio.addEventListener("waiting", () => {
@@ -1314,43 +1561,136 @@ function renderFsExtraIfOpen() {
 
 function renderQueueInto(container) {
   const cur = state.currentTrack;
-  const upcoming = state.queue.slice(state.queueIndex + 1);
+  const upcomingWithIdx = state.queue
+    .slice(state.queueIndex + 1)
+    .map((t, offset) => ({ track: t, queueIdx: state.queueIndex + 1 + offset }));
+
+  const manualItems = upcomingWithIdx.filter((x) => x.track._queueKind === "manual");
+  const autoItems = upcomingWithIdx.filter((x) => x.track._queueKind !== "manual");
+  const isRadio = state.queueSource.type === "radio";
+  const autoplayOn = state.settings.autoplay_radio !== false;
+
+  const renderQueueItem = ({ track: t, queueIdx }) => `
+    <div class="playlist-mini-item queue-item-row" data-jump-queue="${queueIdx}" data-ctx-track="${esc(t.id)}">
+      <div class="playlist-mini-art"><img src="${esc(t.cover_url || FALLBACK_COVER)}" alt="" loading="lazy" /></div>
+      <div class="playlist-mini-meta" style="flex:1;min-width:0">
+        <span class="playlist-mini-title">${esc(t.title)}</span>
+        <span class="playlist-mini-sub">${esc(t.artist)}${t.duration ? ` • ${fmtTime(t.duration)}` : ""}</span>
+      </div>
+      <button class="icon-btn-sm queue-rm-btn" data-remove-queue="${queueIdx}" title="Quitar de la cola">&times;</button>
+    </div>`;
+
+  const modeChips = [
+    { id: "mix", label: "Mix" },
+    { id: "discover", label: "Descubrir" },
+    { id: "artist", label: "Más del artista" },
+  ];
 
   container.innerHTML = `
     ${
       cur
         ? `
-      <div style="font-size:0.74rem;font-weight:800;color:var(--text-muted);margin-bottom:8px;letter-spacing:0.08em">SONANDO AHORA</div>
+      <div class="queue-section-label">SONANDO AHORA</div>
       <div class="playlist-mini-item active" style="margin-bottom:16px">
         <div class="playlist-mini-art"><img src="${esc(cur.cover_url || FALLBACK_COVER)}" alt="" /></div>
-        <div class="playlist-mini-meta">
+        <div class="playlist-mini-meta" style="flex:1;min-width:0">
           <span class="playlist-mini-title" style="color:var(--accent)">${esc(cur.title)}</span>
           <span class="playlist-mini-sub">${esc(cur.artist)}</span>
         </div>
       </div>`
         : ""
     }
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-      <span style="font-size:0.74rem;font-weight:800;color:var(--text-muted);letter-spacing:0.08em">A CONTINUACIÓN (${upcoming.length})</span>
-      ${upcoming.length ? `<button class="section-link" data-clear-queue="1">Limpiar</button>` : ""}
-    </div>
-    ${
-      upcoming.length
-        ? upcoming
+
+    <div class="radio-control-card">
+      <div class="radio-control-top">
+        <div>
+          <div class="radio-control-title">Reproducción automática</div>
+          <div class="radio-control-sub">${
+            isRadio
+              ? esc(state.radio.reason || "Radio inteligente según tu canción")
+              : esc(state.queueSource.label || "Al terminar, sigue con canciones similares")
+          }</div>
+        </div>
+        <button class="autoplay-switch ${autoplayOn ? "on" : ""}" data-toggle-autoplay="1" role="switch" aria-checked="${autoplayOn}" title="Activar o desactivar radio automática">
+          <span class="autoplay-knob"></span>
+        </button>
+      </div>
+      ${
+        cur && (isRadio || autoplayOn)
+          ? `
+        <div class="radio-chips-row">
+          ${modeChips
             .map(
-              (t, i) => `
-          <div class="playlist-mini-item" data-jump-queue="${state.queueIndex + 1 + i}">
-            <div class="playlist-mini-art"><img src="${esc(t.cover_url || FALLBACK_COVER)}" alt="" /></div>
-            <div class="playlist-mini-meta" style="flex:1">
-              <span class="playlist-mini-title">${esc(t.title)}</span>
-              <span class="playlist-mini-sub">${esc(t.artist)}</span>
-            </div>
-          </div>`
+              (m) =>
+                `<button class="preset-chip ${state.radio.mode === m.id && isRadio ? "active" : ""}" data-radio-mode="${m.id}">${m.label}</button>`
             )
-            .join("")
-        : `<div class="empty-state" style="padding:28px 10px"><p>No hay más canciones en cola.</p></div>`
+            .join("")}
+          <button class="icon-btn-sm" data-refresh-radio="1" title="Regenerar recomendaciones" style="margin-left:auto">↻</button>
+        </div>`
+          : ""
+      }
+    </div>
+
+    ${
+      manualItems.length
+        ? `
+      <div class="queue-header-row">
+        <span class="queue-section-label" style="margin:0">EN TU COLA (${manualItems.length})</span>
+      </div>
+      <div style="margin-bottom:14px">${manualItems.map(renderQueueItem).join("")}</div>`
+        : ""
+    }
+
+    <div class="queue-header-row">
+      <span class="queue-section-label" style="margin:0">
+        ${isRadio ? `A CONTINUACIÓN • RADIO (${autoItems.length})` : `A CONTINUACIÓN (${autoItems.length})`}
+      </span>
+      <div class="queue-header-actions">
+        ${upcomingWithIdx.length && cur ? `<button class="section-link" data-save-queue-pl="1" title="Guardar como Playlist">Guardar</button>` : ""}
+        ${upcomingWithIdx.length ? `<button class="section-link" data-clear-queue="1">Limpiar</button>` : ""}
+      </div>
+    </div>
+
+    ${
+      state.radio.loading
+        ? `<div class="radio-loading-box"><div class="mini-spinner" style="border-top-color:var(--accent);border-color:rgba(255,255,255,0.18)"></div><span>Creando tu lista "A continuación"...</span></div>`
+        : autoItems.length
+        ? `${autoItems.map(renderQueueItem).join("")}${
+            state.radio.refilling
+              ? `<div class="radio-loading-box" style="padding:12px 6px"><div class="mini-spinner" style="border-top-color:var(--accent);border-color:rgba(255,255,255,0.18)"></div><span>Cargando más recomendaciones...</span></div>`
+              : ""
+          }`
+        : `<div class="empty-state" style="padding:24px 10px"><p>${
+            autoplayOn
+              ? "Elige cualquier canción para crear una radio automática \"A continuación\"."
+              : "Autoplay desactivado. Actívalo arriba o añade canciones a tu cola."
+          }</p></div>`
     }
   `;
+}
+
+async function saveCurrentQueueAsPlaylist() {
+  const tracks = state.queue.slice(Math.max(0, state.queueIndex));
+  if (!tracks.length) return;
+  const seed = state.radio.seedTrack || state.currentTrack || tracks[0];
+  const defaultName =
+    state.queueSource.type === "radio"
+      ? `Radio • ${seed.title}`.slice(0, 80)
+      : `Cola • ${seed.title}`.slice(0, 80);
+  try {
+    const created = await API.createPlaylist(
+      defaultName,
+      state.radio.reason || "Generada automáticamente con DSoundPro"
+    );
+    const plId = created.playlist.id;
+    for (const t of tracks.slice(0, 25)) {
+      await API.addTrackToPlaylist(plId, t).catch(() => {});
+    }
+    await refreshSidebarAndMeta();
+    showToast(`✓ Playlist "${defaultName}" guardada (${Math.min(tracks.length, 25)} canciones)`);
+  } catch (err) {
+    showToast(`No se pudo guardar la playlist: ${err.message}`);
+  }
 }
 
 function renderLyricsInto(container) {
@@ -1614,6 +1954,7 @@ function showContextMenu(track, x, y) {
 
   menu.innerHTML = `
     <button class="ctx-item" data-ctx-act="play">▶ Reproducir ahora</button>
+    <button class="ctx-item" data-ctx-act="radio">📻 Iniciar radio desde aquí</button>
     <button class="ctx-item" data-ctx-act="next">⏭ Reproducir a continuación</button>
     <button class="ctx-item" data-ctx-act="queue">➕ Añadir a la cola</button>
     <div class="ctx-divider"></div>
@@ -1636,7 +1977,11 @@ function showContextMenu(track, x, y) {
     if (!btn) return;
     menu.hidden = true;
     const act = btn.dataset.ctxAct;
-    if (act === "play") playTrack(track);
+    if (act === "play") playTrack(track, null, { startRadio: true });
+    else if (act === "radio") {
+      playTrack(track, null, { startRadio: true, forceRadio: true });
+      showToast(`📻 Iniciando radio de "${track.title}"`);
+    }
     else if (act === "next") addToQueue(track, true);
     else if (act === "queue") addToQueue(track, false);
     else if (act === "like") toggleLikeTrack(track);
@@ -1917,8 +2262,19 @@ function bindGlobalEvents() {
     const playEl = e.target.closest("[data-play-track]");
     if (playEl) {
       const t = state.trackMap.get(playEl.dataset.playTrack);
-      const list = getContextListByKey(playEl.dataset.listKey);
-      playTrack(t, list);
+      const listKey = playEl.dataset.listKey || "";
+      if (COLLECTION_LIST_KEYS.has(listKey)) {
+        const list = getContextListByKey(listKey);
+        const labels = {
+          playlist: state._activePlaylistName || "Playlist",
+          likes: "Tus Me Gusta",
+          downloads: "Descargas Offline",
+        };
+        playTrack(t, list, { sourceLabel: labels[listKey] || "Lista" });
+      } else {
+        // Search, Home (Trending/Recent/Quick picks), History -> YouTube Music style "Up Next" Radio
+        playTrack(t, null, { startRadio: true });
+      }
       return;
     }
 
@@ -1956,19 +2312,77 @@ function bindGlobalEvents() {
       return;
     }
 
+    const rmQueueBtn = e.target.closest("[data-remove-queue]");
+    if (rmQueueBtn) {
+      e.stopPropagation();
+      const idx = Number(rmQueueBtn.dataset.removeQueue);
+      if (idx > state.queueIndex && idx < state.queue.length) {
+        state.queue.splice(idx, 1);
+        renderRightPanelIfOpen();
+        renderFsExtraIfOpen();
+        maybeRefillRadioQueue();
+      }
+      return;
+    }
+
     const jumpQ = e.target.closest("[data-jump-queue]");
     if (jumpQ) {
       const idx = Number(jumpQ.dataset.jumpQueue);
       if (state.queue[idx]) {
         state.queueIndex = idx;
-        playTrack(state.queue[idx]);
+        playTrack(state.queue[idx], null, { fromQueueJump: true });
       }
+      return;
+    }
+
+    if (e.target.closest("[data-toggle-autoplay]")) {
+      const nextVal = !(state.settings.autoplay_radio !== false);
+      state.settings.autoplay_radio = nextVal;
+      API.saveSettings({ autoplay_radio: nextVal }).catch(() => {});
+      showToast(nextVal ? "Radio automática activada" : "Radio automática desactivada");
+      if (nextVal && state.currentTrack && state.queue.length - 1 - state.queueIndex === 0) {
+        loadRadioUpNext(state.currentTrack, { replaceRadio: true, mode: state.radio.mode });
+      } else {
+        renderRightPanelIfOpen();
+        renderFsExtraIfOpen();
+      }
+      return;
+    }
+
+    const radioModeBtn = e.target.closest("[data-radio-mode]");
+    if (radioModeBtn) {
+      const mode = radioModeBtn.dataset.radioMode;
+      const seed = state.radio.seedTrack || state.currentTrack;
+      if (seed) {
+        state.radio.mode = mode;
+        loadRadioUpNext(seed, { replaceRadio: true, mode });
+      }
+      return;
+    }
+
+    if (e.target.closest("[data-refresh-radio]")) {
+      const seed = state.radio.seedTrack || state.currentTrack;
+      if (seed) {
+        loadRadioUpNext(seed, {
+          replaceRadio: true,
+          mode: state.radio.mode,
+          excludeCurrentUpcomingRadio: true,
+        });
+      }
+      return;
+    }
+
+    if (e.target.closest("[data-save-queue-pl]")) {
+      saveCurrentQueueAsPlaylist();
       return;
     }
 
     if (e.target.closest("[data-clear-queue]")) {
       state.queue = state.currentTrack ? [state.currentTrack] : [];
       state.queueIndex = state.currentTrack ? 0 : -1;
+      state.radio.requestSeq += 1;
+      state.radio.loading = false;
+      state.radio.refilling = false;
       renderRightPanelIfOpen();
       renderFsExtraIfOpen();
       return;
@@ -1993,6 +2407,7 @@ function bindGlobalEvents() {
     const spdBtn = e.target.closest("[data-speed]");
     if (spdBtn) {
       audioEngine.setPlaybackRate(Number(spdBtn.dataset.speed));
+      audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
       renderRightPanelIfOpen();
       renderFsExtraIfOpen();
       showToast(`Velocidad: ${spdBtn.dataset.speed}x`);

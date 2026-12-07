@@ -37,11 +37,13 @@ from .config import (
 from .database import Database
 from .downloader import DownloadManager
 from .music_engine import MusicEngine
+from .radio_engine import RadioEngine
 
 ensure_directories()
 
 db = Database()
 engine = MusicEngine(db)
+radio = RadioEngine(engine, db)
 downloader = DownloadManager(db)
 
 AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac", ".webm"}
@@ -105,6 +107,15 @@ class SettingsUpdate(BaseModel):
     eq_preset: str | None = None
     eq_gains: list[float] | None = None
     crossfade: bool | None = None
+    autoplay_radio: bool | None = None
+
+
+class RadioRequest(BaseModel):
+    seed: TrackPayload
+    exclude_ids: list[str] = Field(default_factory=list)
+    exclude_keys: list[str] = Field(default_factory=list)
+    mode: str = "mix"
+    limit: int = Field(18, ge=5, le=30)
 
 
 # ------------------------------------------------------------------
@@ -229,6 +240,18 @@ async def api_search(
     limit: int = Query(24, ge=1, le=40),
 ) -> dict[str, Any]:
     return await engine.search(q, mode=mode, limit=limit)
+
+
+@app.post("/api/radio")
+async def api_radio(payload: RadioRequest) -> dict[str, Any]:
+    """Generate a YouTube Music-style algorithmic 'Up Next' radio queue from a seed track."""
+    return await radio.generate_up_next(
+        payload.seed.model_dump(),
+        exclude_ids=payload.exclude_ids,
+        exclude_keys=payload.exclude_keys,
+        mode=payload.mode,
+        limit=payload.limit,
+    )
 
 
 # ------------------------------------------------------------------

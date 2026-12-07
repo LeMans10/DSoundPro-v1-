@@ -12,6 +12,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import random
 import re
 import shutil
 import socket
@@ -19,7 +20,9 @@ import sqlite3
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
 from http import HTTPStatus
@@ -64,6 +67,39 @@ CURATED_MIXES = [
 
 AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac", ".webm"}
 _LRC_RE = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)")
+_PAREN_RE = re.compile(r"[\(\[\{].*?[\)\]\}]")
+_FEAT_RE = re.compile(r"\b(?:feat\.?|ft\.?|featuring|with|con)\b.*$", re.IGNORECASE)
+_NOISE_RE = re.compile(
+    r"\b(?:official\s+(?:music\s+)?video|official\s+audio|lyric\s+video|lyrics|letra|"
+    r"visualizer|audio|video\s+oficial|remastered(?:\s+\d{4})?|hd|4k|hq)\b",
+    re.IGNORECASE,
+)
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_ARTIST_SPLIT_RE = re.compile(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\bx\b)\s*", re.IGNORECASE)
+
+
+def _strip_accents(text: str) -> str:
+    norm = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in norm if not unicodedata.combining(ch))
+
+
+def _norm_artist_key(artist: str) -> str:
+    raw = _strip_accents(artist or "").lower().replace(" - topic", "").strip()
+    primary = _ARTIST_SPLIT_RE.split(raw)[0] if raw else ""
+    primary = re.sub(r"^(?:official\s+)|(?:\s*(?:official|vevo))$", "", primary).strip()
+    return _NON_ALNUM_RE.sub("", primary)
+
+
+def _norm_title_key(title: str) -> str:
+    raw = _strip_accents(title or "").lower()
+    raw = _PAREN_RE.sub(" ", raw)
+    raw = _FEAT_RE.sub(" ", raw)
+    raw = _NOISE_RE.sub(" ", raw)
+    return _NON_ALNUM_RE.sub("", raw)
+
+
+def _canonical_track_key(artist: str, title: str) -> str:
+    return f"{_norm_artist_key(artist)}::{_norm_title_key(title)}"
 
 _SERVER_STARTED = False
 _DB_LOCK = threading.RLock()
@@ -386,8 +422,34 @@ class MobileDB:
         with _DB_LOCK, self._conn() as c:
             c.execute("INSERT OR REPLACE INTO lyrics_cache VALUES (?, ?, ?, ?)", (tid, synced, plain, time.time()))
 
+    def get_taste_profile(self) -> dict[str, Any]:
+        with _DB_LOCK, self._conn() as c:
+            artist_rows = c.execute(
+                """
+                SELECT DISTINCT t.artist FROM tracks t JOIN likes l ON l.track_id = t.id
+                UNION
+                SELECT artist FROM (
+                    SELECT artist FROM tracks WHERE play_count >= 2 ORDER BY play_count DESC LIMIT 30
+                )
+                """
+            ).fetchall()
+            recent_rows = c.execute(
+                "SELECT track_id FROM play_history ORDER BY played_at DESC LIMIT 30"
+            ).fetchall()
+        liked_artists = {k for r in artist_rows if (k := _norm_artist_key(r["artist"] or ""))}
+        return {
+            "liked_artists": liked_artists,
+            "recent_track_ids": {str(r["track_id"]) for r in recent_rows},
+        }
+
     def get_settings(self) -> dict[str, Any]:
-        defaults: dict[str, Any] = {"download_format": "m4a", "download_bitrate": "256", "eq_preset": "Flat", "eq_gains": [0, 0, 0, 0, 0]}
+        defaults: dict[str, Any] = {
+            "download_format": "m4a",
+            "download_bitrate": "256",
+            "eq_preset": "Flat",
+            "eq_gains": [0, 0, 0, 0, 0],
+            "autoplay_radio": True,
+        }
         with _DB_LOCK, self._conn() as c:
             for r in c.execute("SELECT key, value FROM settings").fetchall():
                 try:
@@ -449,6 +511,7 @@ class MobileAppState:
         self.session.headers.update({"User-Agent": USER_AGENT})
         self.home_cache: dict[str, Any] = {}
         self.stream_cache: dict[str, dict[str, Any]] = {}
+        self.radio_cache: dict[str, dict[str, Any]] = {}
         self.jobs: dict[str, dict[str, Any]] = {}
 
     def _norm_dz(self, x: dict[str, Any]) -> dict[str, Any]:
@@ -546,6 +609,287 @@ class MobileAppState:
         if not tracks:
             tracks = self.yt_search(q, 10)
         return {"tracks": self.db.enrich(tracks), "artists": artists, "query": q, "mode": "catalog"}
+
+    def _dz_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        try:
+            r = self.session.get(f"https://api.deezer.com{path}", params=params, timeout=8)
+            if r.status_code == 200:
+                d = r.json()
+                if isinstance(d, dict) and "error" not in d:
+                    return d
+        except Exception:
+            pass
+        return None
+
+    def _fetch_yt_mix(self, yt_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        if not yt_id:
+            return []
+        url = f"https://www.youtube.com/watch?v={yt_id}&list=RD{yt_id}"
+        opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True, "playlistend": limit}
+        out: list[dict[str, Any]] = []
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                for e in (info or {}).get("entries") or []:
+                    if not e or not e.get("id"):
+                        continue
+                    vid = str(e["id"])
+                    if vid == yt_id:
+                        continue
+                    dur = int(e.get("duration") or 0)
+                    if dur > 0 and (dur < 45 or dur > 720):
+                        continue
+                    raw = (e.get("title") or "Sin título").strip()
+                    ch = (e.get("channel") or e.get("uploader") or "YouTube").replace(" - Topic", "").strip()
+                    artist, title = ch, raw
+                    if " - " in raw and len(raw.split(" - ", 1)[0]) < 45:
+                        artist, title = [p.strip() for p in raw.split(" - ", 1)]
+                    out.append({
+                        "id": f"yt_{vid}",
+                        "title": title,
+                        "artist": artist,
+                        "album": "YouTube Mix",
+                        "duration": dur,
+                        "cover_url": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                        "source": "youtube",
+                        "youtube_id": vid,
+                        "preview_url": "",
+                    })
+        except Exception:
+            pass
+        return out
+
+    def _gather_radio_pool(self, seed: dict[str, Any]) -> list[dict[str, Any]]:
+        seed_id = str(seed.get("id") or "")
+        ck = seed_id or _canonical_track_key(seed.get("artist", ""), seed.get("title", ""))
+        now = time.time()
+        cached = self.radio_cache.get(ck)
+        if cached and now < cached.get("exp", 0):
+            return cached["candidates"]
+
+        yt_id = (seed.get("youtube_id") or "").strip()
+        if not yt_id and seed_id.startswith("yt_"):
+            yt_id = seed_id[3:]
+        if not yt_id:
+            saved = self.db.get_track(seed_id)
+            if saved and saved.get("youtube_id"):
+                yt_id = str(saved["youtube_id"]).strip()
+
+        def _resolve_dz() -> dict[str, Any] | None:
+            dz_tid = seed_id[3:] if seed_id.startswith("dz_") else ""
+            if not dz_tid:
+                artist = (seed.get("artist") or "").strip()
+                title = _PAREN_RE.sub("", seed.get("title") or "").strip()
+                q = f"{artist} {title}".strip()
+                if not q:
+                    return None
+                res = self._dz_get("/search/track", {"q": q, "limit": 5})
+                items = (res or {}).get("data") or []
+                if not items:
+                    return None
+                sak = _norm_artist_key(artist)
+                chosen = next((it for it in items if sak and _norm_artist_key((it.get("artist") or {}).get("name") or "") == sak), items[0])
+                dz_tid = str(chosen.get("id") or "")
+            if not dz_tid:
+                return None
+            detail = self._dz_get(f"/track/{dz_tid}")
+            if not detail or not (detail.get("artist") or {}).get("id"):
+                return None
+            aid = str(detail["artist"]["id"])
+            collabs = [str(c.get("id")) for c in (detail.get("contributors") or []) if c.get("id") and str(c["id"]) != aid]
+            return {"artist_id": aid, "contributors": collabs[:2]}
+
+        candidates: list[dict[str, Any]] = []
+        want_yt = bool(yt_id) and (seed.get("source") == "youtube" or seed_id.startswith("yt_") or seed.get("source") == "local")
+
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            f_dz = ex.submit(_resolve_dz)
+            f_yt = ex.submit(self._fetch_yt_mix, yt_id, 20) if want_yt else None
+            dz_seed = f_dz.result()
+            yt_tracks = f_yt.result() if f_yt else []
+
+            for idx, tr in enumerate(yt_tracks):
+                candidates.append({"track": tr, "signal": "yt_mix", "signal_rank": idx, "dz_rank": 0})
+
+            if dz_seed and dz_seed.get("artist_id"):
+                aid = dz_seed["artist_id"]
+                f_rad = ex.submit(self._dz_get, f"/artist/{aid}/radio", {"limit": 25})
+                f_rel = ex.submit(self._dz_get, f"/artist/{aid}/related", {"limit": 10})
+                f_top = ex.submit(self._dz_get, f"/artist/{aid}/top", {"limit": 10})
+                f_cols = [ex.submit(self._dz_get, f"/artist/{cid}/top", {"limit": 6}) for cid in dz_seed.get("contributors") or []]
+
+                for idx, it in enumerate((f_rad.result() or {}).get("data") or []):
+                    candidates.append({"track": self._norm_dz(it), "signal": "dz_radio", "signal_rank": idx, "dz_rank": int(it.get("rank") or 0)})
+                for idx, it in enumerate((f_top.result() or {}).get("data") or []):
+                    candidates.append({"track": self._norm_dz(it), "signal": "same_artist", "signal_rank": idx, "dz_rank": int(it.get("rank") or 0)})
+                for fc in f_cols:
+                    for idx, it in enumerate((fc.result() or {}).get("data") or []):
+                        candidates.append({"track": self._norm_dz(it), "signal": "collab", "signal_rank": idx, "dz_rank": int(it.get("rank") or 0)})
+
+                rel_artists = ((f_rel.result() or {}).get("data") or [])[:6]
+                f_rtops = [(r_idx, ex.submit(self._dz_get, f"/artist/{ra['id']}/top", {"limit": 5})) for r_idx, ra in enumerate(rel_artists) if ra.get("id")]
+                for r_idx, fut in f_rtops:
+                    for t_idx, it in enumerate((fut.result() or {}).get("data") or []):
+                        candidates.append({
+                            "track": self._norm_dz(it),
+                            "signal": "related_artist",
+                            "signal_rank": r_idx * 5 + t_idx,
+                            "rel_artist_rank": r_idx,
+                            "dz_rank": int(it.get("rank") or 0),
+                        })
+
+        if len(candidates) < 12:
+            if not yt_id:
+                found = self.yt_search(f"{seed.get('artist', '')} {seed.get('title', '')}".strip(), 1)
+                if found and found[0].get("youtube_id"):
+                    yt_id = found[0]["youtube_id"]
+            if yt_id and not want_yt:
+                for idx, tr in enumerate(self._fetch_yt_mix(yt_id, 20)):
+                    candidates.append({"track": tr, "signal": "yt_mix", "signal_rank": idx, "dz_rank": 0})
+
+        if len(candidates) < 5:
+            for idx, tr in enumerate(self.db.get_downloads()[:20]):
+                candidates.append({"track": tr, "signal": "local_library", "signal_rank": idx, "dz_rank": 0})
+
+        self.radio_cache[ck] = {"candidates": candidates, "exp": now + 900}
+        if len(self.radio_cache) > 30:
+            oldest = sorted(self.radio_cache.items(), key=lambda kv: kv[1].get("exp", 0))[0][0]
+            self.radio_cache.pop(oldest, None)
+        return candidates
+
+    def generate_radio(
+        self,
+        seed: dict[str, Any],
+        exclude_ids: list[str] | None = None,
+        exclude_keys: list[str] | None = None,
+        mode: str = "mix",
+        limit: int = 18,
+    ) -> dict[str, Any]:
+        mode = mode if mode in ("mix", "discover", "artist") else "mix"
+        limit = max(5, min(30, int(limit or 18)))
+        raw = self._gather_radio_pool(seed)
+
+        seed_id = str(seed.get("id") or "")
+        seed_ak = _norm_artist_key(seed.get("artist") or "")
+        seed_ck = _canonical_track_key(seed.get("artist") or "", seed.get("title") or "")
+        ex_ids = {str(x) for x in (exclude_ids or []) if x}
+        ex_keys = {str(x) for x in (exclude_keys or []) if x}
+        taste = self.db.get_taste_profile()
+        liked_artists: set[str] = taste["liked_artists"]
+        recent_ids: set[str] = taste["recent_track_ids"]
+
+        merged: dict[str, dict[str, Any]] = {}
+        for entry in raw:
+            tr = entry["track"]
+            tid = str(tr.get("id") or "")
+            if not tid or tid == seed_id or tid in ex_ids:
+                continue
+            ck = _canonical_track_key(tr.get("artist") or "", tr.get("title") or "")
+            if not ck or ck == "::" or ck == seed_ck or ck in ex_keys:
+                continue
+            cur = merged.get(ck)
+            if cur is None:
+                merged[ck] = {
+                    "track": dict(tr),
+                    "artist_key": _norm_artist_key(tr.get("artist") or ""),
+                    "signals": {entry["signal"]},
+                    "best_signal_rank": int(entry.get("signal_rank", 10)),
+                    "rel_artist_rank": int(entry.get("rel_artist_rank", 5)),
+                    "dz_rank": int(entry.get("dz_rank", 0)),
+                }
+            else:
+                cur["signals"].add(entry["signal"])
+                cur["best_signal_rank"] = min(cur["best_signal_rank"], int(entry.get("signal_rank", 10)))
+                cur["dz_rank"] = max(cur["dz_rank"], int(entry.get("dz_rank", 0)))
+                if cur["track"].get("source") == "youtube" and tr.get("source") == "deezer":
+                    ytid = cur["track"].get("youtube_id") or ""
+                    cur["track"] = dict(tr)
+                    if ytid:
+                        cur["track"]["youtube_id"] = ytid
+
+        scored: list[dict[str, Any]] = []
+        for item in merged.values():
+            sigs = item["signals"]
+            same = bool(seed_ak and item["artist_key"] == seed_ak)
+            base = 0.0
+            if mode == "mix":
+                if "yt_mix" in sigs: base = max(base, 1.15 - min(0.25, item["best_signal_rank"] * 0.012))
+                if "collab" in sigs: base = max(base, 1.12)
+                if "dz_radio" in sigs: base = max(base, 1.05 - min(0.20, item["best_signal_rank"] * 0.008))
+                if "related_artist" in sigs: base = max(base, 0.98 * max(0.68, 1.0 - item["rel_artist_rank"] * 0.05))
+                if "same_artist" in sigs: base = max(base, 0.84)
+                if base == 0.0: base = 0.55
+            elif mode == "discover":
+                if same:
+                    base = -0.80
+                else:
+                    if "related_artist" in sigs: base = max(base, 1.25 * max(0.72, 1.0 - item["rel_artist_rank"] * 0.04))
+                    if "dz_radio" in sigs: base = max(base, 1.18)
+                    if "collab" in sigs: base = max(base, 1.12)
+                    if "yt_mix" in sigs: base = max(base, 1.05)
+                    if base == 0.0: base = 0.60
+            else:
+                if same or "same_artist" in sigs: base = 1.45 - min(0.25, item["best_signal_rank"] * 0.02)
+                elif "collab" in sigs: base = 1.25
+                elif "dz_radio" in sigs: base = 0.72
+                elif "related_artist" in sigs: base = 0.65
+                else: base = 0.55
+
+            consensus = min(0.55, max(0, len(sigs) - 1) * 0.30)
+            pop = min(0.18, item["dz_rank"] / 4_000_000.0) if item["dz_rank"] > 0 else 0.0
+            taste_b = 0.18 if (item["artist_key"] and item["artist_key"] in liked_artists) else 0.0
+            rec_p = -0.45 if str(item["track"]["id"]) in recent_ids else 0.0
+            item["base_score"] = base + consensus + pop + taste_b + rec_p + random.uniform(0.0, 0.16)
+            item["same"] = same
+            scored.append(item)
+
+        max_per = 1 if mode == "discover" else (8 if mode == "artist" else 2)
+        max_seed = 0 if mode == "discover" else (10 if mode == "artist" else 2)
+        selected: list[dict[str, Any]] = []
+        remaining = list(scored)
+        counts: dict[str, int] = {}
+        recent_aks: list[str] = []
+
+        for pos in range(limit):
+            if not remaining:
+                break
+            best_i = -1
+            for strict in (True, False):
+                best_i = -1
+                best_val = -1e9
+                for i, c in enumerate(remaining):
+                    ak = c["artist_key"]
+                    cnt = counts.get(ak, 0)
+                    cap = max_seed if c["same"] else max_per
+                    if strict and ak and cnt >= cap:
+                        continue
+                    eff = c["base_score"]
+                    if pos == 0 and mode in ("mix", "discover") and c["same"]:
+                        eff -= 0.85
+                    if ak and recent_aks and recent_aks[-1] == ak:
+                        eff -= 0.20 if mode == "artist" else 1.20
+                    elif ak and ak in recent_aks[-2:]:
+                        eff -= 0.10 if mode == "artist" else 0.45
+                    if ak and cnt > 0 and mode != "artist":
+                        eff -= cnt * 0.25
+                    if eff > best_val:
+                        best_val = eff
+                        best_i = i
+                if best_i >= 0:
+                    break
+            if best_i < 0:
+                break
+            ch = remaining.pop(best_i)
+            selected.append(ch["track"])
+            ak = ch["artist_key"]
+            if ak:
+                counts[ak] = counts.get(ak, 0) + 1
+                recent_aks.append(ak)
+
+        seed_title = seed.get("title") or "tu selección"
+        seed_artist = seed.get("artist") or ""
+        reason = f"Basado en {seed_artist} • {seed_title}" if seed_artist else f"Basado en {seed_title}"
+        return {"seed": seed, "mode": mode, "reason": reason, "tracks": self.db.enrich(selected)}
 
     def resolve_stream(self, track: dict[str, Any]) -> dict[str, Any]:
         tid = str(track["id"])
@@ -1003,6 +1347,16 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._handle_upload()
 
         body = self._read_json()
+        if path == "/api/radio":
+            return self._send_json(
+                APP.generate_radio(
+                    body.get("seed") or {},
+                    exclude_ids=body.get("exclude_ids") or [],
+                    exclude_keys=body.get("exclude_keys") or [],
+                    mode=body.get("mode") or "mix",
+                    limit=body.get("limit") or 18,
+                )
+            )
         if path == "/api/tracks/prepare":
             return self._send_json({"track": APP.db.upsert_track(body)})
         if path == "/api/tracks/play":

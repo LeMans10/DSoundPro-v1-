@@ -495,6 +495,42 @@ class Database:
                 (track_id, synced, plain, time.time()),
             )
 
+    # --- Taste Profile (for Radio / Up Next personalization) ---
+
+    def get_taste_profile(self) -> dict[str, Any]:
+        """Return lightweight local taste signals (liked/top artists & recently played track IDs)."""
+        with _DB_LOCK, self._connect() as conn:
+            artist_rows = conn.execute(
+                """
+                SELECT DISTINCT t.artist FROM tracks t
+                INNER JOIN likes l ON l.track_id = t.id
+                UNION
+                SELECT artist FROM (
+                    SELECT artist FROM tracks WHERE play_count >= 2 ORDER BY play_count DESC LIMIT 30
+                )
+                """
+            ).fetchall()
+            recent_rows = conn.execute(
+                "SELECT track_id FROM play_history ORDER BY played_at DESC LIMIT 30"
+            ).fetchall()
+
+        import re
+        import unicodedata
+
+        liked_artists: set[str] = set()
+        for r in artist_rows:
+            raw = unicodedata.normalize("NFKD", (r["artist"] or "").lower())
+            raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
+            primary = re.split(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b)\s*", raw)[0]
+            key = re.sub(r"[^a-z0-9]+", "", primary)
+            if key:
+                liked_artists.add(key)
+
+        return {
+            "liked_artists": liked_artists,
+            "recent_track_ids": {str(r["track_id"]) for r in recent_rows},
+        }
+
     # --- Settings ---
 
     def get_settings(self) -> dict[str, Any]:
@@ -504,6 +540,7 @@ class Database:
             "eq_preset": "Flat",
             "eq_gains": [0, 0, 0, 0, 0],
             "crossfade": False,
+            "autoplay_radio": True,
         }
         with _DB_LOCK, self._connect() as conn:
             rows = conn.execute("SELECT key, value FROM settings").fetchall()
