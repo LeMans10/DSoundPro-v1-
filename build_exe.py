@@ -20,25 +20,28 @@ BUILD_DIR = ROOT / "build"
 
 
 def generate_icons() -> Path:
-    """Create crisp multi-resolution PNG and ICO icons for DSoundPro.exe."""
+    """Create crisp multi-resolution PNG and ICO icons for DSoundPro.exe from official logo.png."""
     ICONS_DIR.mkdir(parents=True, exist_ok=True)
+    logo_src = ICONS_DIR / "logo.png"
 
     def _render(size: int) -> Image.Image:
-        img = Image.new("RGBA", (size, size), (8, 8, 10, 0))
+        img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
         pad = int(size * 0.04)
-        draw.ellipse((pad, pad, size - pad, size - pad), fill=(30, 215, 96, 255))
-        cx, cy = size // 2, size // 2
-        stroke = max(4, int(size * 0.072))
-        for factor, y_shift in ((0.56, -0.05), (0.43, 0.09), (0.31, 0.22)):
-            r = int(size * factor)
-            bbox = (
-                cx - r,
-                int(cy + size * y_shift) - int(r * 0.42),
-                cx + r,
-                int(cy + size * y_shift) + int(r * 0.95),
-            )
-            draw.arc(bbox, start=212, end=328, fill=(8, 8, 10, 255), width=stroke)
+        radius = int(size * 0.22)
+        draw.rounded_rectangle(
+            (pad, pad, size - pad, size - pad),
+            radius=radius,
+            fill=(10, 12, 20, 255),
+            outline=(43, 89, 255, 190),
+            width=max(2, int(size * 0.018)),
+        )
+        if logo_src.is_file():
+            logo = Image.open(logo_src).convert("RGBA")
+            inner = int(size * 0.78)
+            logo = logo.resize((inner, inner), Image.Resampling.LANCZOS)
+            offset = (size - inner) // 2
+            img.paste(logo, (offset, offset), logo)
         return img
 
     img_512 = _render(512)

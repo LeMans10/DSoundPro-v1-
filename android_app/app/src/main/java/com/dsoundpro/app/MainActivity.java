@@ -26,6 +26,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -187,9 +188,16 @@ public class MainActivity extends AppCompatActivity {
         splashView.setBackgroundColor(Color.parseColor("#08080A"));
         splashView.setPadding(64, 64, 64, 64);
 
+        ImageView logoImg = new ImageView(this);
+        logoImg.setImageResource(R.mipmap.ic_launcher);
+        int logoPx = Math.round(96 * getResources().getDisplayMetrics().density);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(logoPx, logoPx);
+        logoLp.bottomMargin = Math.round(16 * getResources().getDisplayMetrics().density);
+        logoImg.setLayoutParams(logoLp);
+
         TextView title = new TextView(this);
         title.setText("DSoundPro");
-        title.setTextColor(Color.parseColor("#1ED760"));
+        title.setTextColor(Color.parseColor("#6088FF"));
         title.setTextSize(34f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setGravity(Gravity.CENTER);
@@ -209,6 +217,7 @@ public class MainActivity extends AppCompatActivity {
         splashStatus.setGravity(Gravity.CENTER);
         splashStatus.setPadding(0, 20, 0, 0);
 
+        splashView.addView(logoImg);
         splashView.addView(title);
         splashView.addView(sub);
         splashView.addView(pb);

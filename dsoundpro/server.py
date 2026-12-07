@@ -937,7 +937,7 @@ async def api_network_qr(request: Request):
     qr = qrcode.QRCode(version=1, box_size=8, border=2)
     qr.add_data(url)
     qr.make(fit=True)
-    img = qr.make_image(fill_color="#467ee0", back_color="#121212")
+    img = qr.make_image(fill_color="#6088ff", back_color="#121212")
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return Response(content=buf.getvalue(), media_type="image/png")

@@ -9,11 +9,11 @@ const THEME_PALETTES = [
     id: "indigo",
     name: "Azul Índigo",
     tag: "Predeterminado",
-    accent: "#1e4fa3",
-    bright: "#467ee0",
-    deep: "#0b2254",
-    rgb: "30, 79, 163",
-    brightRgb: "70, 126, 224",
+    accent: "#2b59ff",
+    bright: "#6088ff",
+    deep: "#12267a",
+    rgb: "43, 89, 255",
+    brightRgb: "96, 136, 255",
     contrast: "#ffffff",
   },
   {
@@ -419,6 +419,9 @@ function bindOfflineEvents() {
 }
 
 async function initApp() {
+  if (typeof window.DSoundAndroid !== "undefined") {
+    document.body.classList.add("is-android-app");
+  }
   // Apply cached theme immediately before network calls for zero color flash
   let initialTheme = DEFAULT_THEME_ID;
   try {

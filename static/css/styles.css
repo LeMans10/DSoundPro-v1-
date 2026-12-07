@@ -15,15 +15,15 @@
   --text-secondary: #a1a1aa;
   --text-muted: #71717a;
 
-  --accent: #1e4fa3;
-  --accent-bright: #467ee0;
-  --accent-deep: #0b2254;
-  --accent-rgb: 30, 79, 163;
-  --accent-bright-rgb: 70, 126, 224;
+  --accent: #2b59ff;
+  --accent-bright: #6088ff;
+  --accent-deep: #12267a;
+  --accent-rgb: 43, 89, 255;
+  --accent-bright-rgb: 96, 136, 255;
   --accent-contrast: #ffffff;
-  --accent-dim: rgba(var(--accent-rgb), 0.16);
+  --accent-dim: rgba(var(--accent-rgb), 0.18);
   --danger: #ef4444;
-  --ambient-rgb: 30, 79, 163;
+  --ambient-rgb: 43, 89, 255;
 
   --sidebar-w: 264px;
   --right-panel-w: 340px;
@@ -158,16 +158,31 @@ img {
 }
 
 .brand-logo {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   flex-shrink: 0;
-  filter: drop-shadow(0 0 12px rgba(var(--accent-rgb), 0.38));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 0 12px rgba(var(--accent-rgb), 0.45));
   transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.35s ease;
 }
 
+.brand-logo img,
+.brand-logo-sm img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
 .brand-logo-sm {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.35s ease;
 }
 
@@ -487,6 +502,7 @@ img {
 .topbar-search-wrap {
   position: relative;
   flex: 1;
+  min-width: 0;
   max-width: 440px;
   display: flex;
   align-items: center;
@@ -503,6 +519,7 @@ img {
 
 .topbar-search-wrap input {
   width: 100%;
+  min-width: 0;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
@@ -2570,6 +2587,13 @@ img {
   }
 }
 
+/* Hide desktop-only QR & topbar Import inside Android App */
+body.is-android-app #btn-open-qr-top,
+body.is-android-app #btn-open-qr,
+body.is-android-app #btn-import-top {
+  display: none !important;
+}
+
 @media (max-width: 768px) {
   .app-shell,
   .app-shell.right-open {
@@ -2583,7 +2607,9 @@ img {
   .right-panel,
   .player-bar,
   .history-btns,
-  .hide-sm {
+  .hide-sm,
+  #btn-open-qr-top,
+  #btn-import-top {
     display: none !important;
   }
 
@@ -2594,17 +2620,37 @@ img {
   }
 
   .topbar {
-    padding: max(10px, env(safe-area-inset-top)) 14px 10px;
+    padding: max(10px, env(safe-area-inset-top)) 12px 10px;
     gap: 8px;
+  }
+
+  .topbar-left {
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .topbar-right {
+    gap: 6px;
   }
 
   .mobile-brand {
     display: flex;
+    gap: 6px;
+    font-size: 0.92rem;
+  }
+
+  .mobile-brand .brand-logo-sm {
+    width: 28px;
+    height: 28px;
+  }
+
+  .profile-pill-btn {
+    padding: 4px;
   }
 
   .topbar-search-wrap input {
-    padding: 8px 30px 8px 34px;
-    font-size: 0.84rem;
+    padding: 8px 28px 8px 34px;
+    font-size: 0.82rem;
   }
 
   .main-content {

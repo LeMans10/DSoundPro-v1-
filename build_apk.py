@@ -48,22 +48,31 @@ def sha256_file(path: Path) -> str:
 
 
 def render_icon(size: int, round_mask: bool = False) -> Image.Image:
-    bg = (8, 8, 10, 0 if round_mask else 255)
-    img = Image.new("RGBA", (size, size), bg)
+    logo_src = STATIC_SRC / "icons" / "logo.png"
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    pad = int(size * (0.04 if round_mask else 0.1))
-    draw.ellipse((pad, pad, size - pad, size - pad), fill=(30, 215, 96, 255))
-    cx, cy = size // 2, size // 2
-    stroke = max(3, int(size * 0.068))
-    for factor, y_shift in ((0.52, -0.05), (0.40, 0.09), (0.29, 0.21)):
-        r = int(size * factor)
-        bbox = (
-            cx - r,
-            int(cy + size * y_shift) - int(r * 0.42),
-            cx + r,
-            int(cy + size * y_shift) + int(r * 0.92),
+    pad = int(size * (0.04 if round_mask else 0.06))
+    if round_mask:
+        draw.ellipse(
+            (pad, pad, size - pad, size - pad),
+            fill=(10, 12, 20, 255),
+            outline=(43, 89, 255, 200),
+            width=max(2, int(size * 0.02)),
         )
-        draw.arc(bbox, start=212, end=328, fill=(8, 8, 10, 255), width=stroke)
+    else:
+        draw.rounded_rectangle(
+            (pad, pad, size - pad, size - pad),
+            radius=int(size * 0.22),
+            fill=(10, 12, 20, 255),
+            outline=(43, 89, 255, 200),
+            width=max(2, int(size * 0.02)),
+        )
+    if logo_src.is_file():
+        logo = Image.open(logo_src).convert("RGBA")
+        inner = int(size * (0.72 if round_mask else 0.76))
+        logo = logo.resize((inner, inner), Image.Resampling.LANCZOS)
+        offset = (size - inner) // 2
+        img.paste(logo, (offset, offset), logo)
     return img
 
 
