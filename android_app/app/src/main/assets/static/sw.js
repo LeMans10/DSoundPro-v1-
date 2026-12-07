@@ -1,4 +1,4 @@
-const CACHE_NAME = "dsoundpro-shell-v2";
+const CACHE_NAME = "dsoundpro-shell-v3";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -6,8 +6,9 @@ const SHELL_ASSETS = [
   "/static/js/api.js",
   "/static/js/audio_engine.js",
   "/static/js/app.js",
-  "/static/icons/icon-192.png",
-  "/static/icons/icon-512.png",
+  "/static/icons/logo.png",
+  "/static/icons/icon-192.png?v=3",
+  "/static/icons/icon-512.png?v=3",
 ];
 
 self.addEventListener("install", (event) => {

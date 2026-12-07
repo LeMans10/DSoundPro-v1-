@@ -948,6 +948,14 @@ async def api_network_qr(request: Request):
 # ------------------------------------------------------------------
 
 
+@app.get("/favicon.ico")
+async def favicon():
+    ico = STATIC_DIR / "icons" / "dsoundpro.ico"
+    if ico.is_file():
+        return FileResponse(str(ico), media_type="image/x-icon")
+    return Response(status_code=404)
+
+
 @app.get("/manifest.json")
 async def pwa_manifest():
     return FileResponse(str(STATIC_DIR / "manifest.json"), media_type="application/manifest+json")
