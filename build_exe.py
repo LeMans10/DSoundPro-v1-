@@ -174,8 +174,6 @@ def main() -> None:
     if not built_exe.is_file():
         raise SystemExit("No se encontró dist/DSoundPro.exe")
 
-    if RELEASE_DIR.exists():
-        shutil.rmtree(RELEASE_DIR)
     RELEASE_DIR.mkdir(parents=True, exist_ok=True)
 
     final_exe = RELEASE_DIR / "DSoundPro.exe"
@@ -186,20 +184,33 @@ def main() -> None:
     write_friend_readme(readme_path, exe_hash)
 
     checksum_path = RELEASE_DIR / "SHA256SUMS.txt"
-    checksum_path.write_text(f"{exe_hash}  DSoundPro.exe\n", encoding="utf-8")
+    other_checksum_lines: list[str] = []
+    if checksum_path.is_file():
+        other_checksum_lines = [
+            ln
+            for ln in checksum_path.read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+            and "DSoundPro.exe" not in ln
+            and "DSoundPro_v1.0_Windows.zip" not in ln
+        ]
+
+    # Temporary single-exe checksum for inside the Windows ZIP
+    zip_checksum_text = f"{exe_hash}  DSoundPro.exe\n"
 
     # Package clean ZIP ready to share safely (contains zero personal data)
     zip_path = RELEASE_DIR / "DSoundPro_v1.0_Windows.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         zf.write(final_exe, "DSoundPro/DSoundPro.exe")
         zf.write(readme_path, "DSoundPro/LEEME.txt")
-        zf.write(checksum_path, "DSoundPro/SHA256SUMS.txt")
+        zf.writestr("DSoundPro/SHA256SUMS.txt", zip_checksum_text)
 
     zip_hash = sha256_file(zip_path)
-    checksum_path.write_text(
-        f"{exe_hash}  DSoundPro.exe\n{zip_hash}  DSoundPro_v1.0_Windows.zip\n",
-        encoding="utf-8",
-    )
+    all_lines = [
+        f"{exe_hash}  DSoundPro.exe",
+        f"{zip_hash}  DSoundPro_v1.0_Windows.zip",
+        *other_checksum_lines,
+    ]
+    checksum_path.write_text("\n".join(all_lines) + "\n", encoding="utf-8")
 
     exe_mb = final_exe.stat().st_size / (1024 * 1024)
     zip_mb = zip_path.stat().st_size / (1024 * 1024)
