@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import shutil
 import subprocess
@@ -211,6 +212,19 @@ def main() -> None:
 
     final_exe = RELEASE_DIR / "DSoundPro.exe"
     shutil.copy2(built_exe, final_exe)
+
+    # Notify Windows Shell to invalidate cached icon for DSoundPro.exe
+    if sys.platform == "win32":
+        try:
+            SHCNE_UPDATEITEM = 0x00002000
+            SHCNE_ASSOCCHANGED = 0x08000000
+            SHCNF_PATHW = 0x0005
+            SHCNF_FLUSH = 0x1000
+            shell32 = ctypes.windll.shell32
+            shell32.SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, str(final_exe), None)
+            shell32.SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_FLUSH, None, None)
+        except Exception:
+            pass
 
     exe_hash = sha256_file(final_exe)
     readme_path = RELEASE_DIR / "LEEME.txt"
