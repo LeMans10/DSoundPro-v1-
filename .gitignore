@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# PyInstaller / Compilación Windows
+build/
+dist/
+
+# Datos locales, base de datos y descargas
+data/
+downloads/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Artefactos pesados y datos de prueba en release/
+release/data/
+release/downloads/
+release/*.exe
+release/*.zip
+release/*.apk
+
+# Android / Gradle / Keystores
+android_app/.gradle/
+android_app/local.properties
+android_app/**/build/
+android_app/.idea/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+
+# Variables de entorno y logs
+.env
+.env.*
+*.log
+
+# Sistema operativo y editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp

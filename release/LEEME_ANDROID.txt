@@ -1,0 +1,31 @@
+============================================================
+       DSoundPro v1.0 para Android (APK Independiente)
+============================================================
+
+Esta app funciona 100% independiente en tu teléfono Android
+(NO necesita ordenador encendido).
+
+CÓMO INSTALAR EN TU CELULAR ANDROID
+------------------------------------------------------------
+1. Copia "DSoundPro_v1.0_Android.apk" a tu celular (por WhatsApp,
+   Telegram, Google Drive o cable USB).
+2. Toca el archivo APK en tu teléfono para instalarlo.
+3. Si Android pregunta por "Instalar apps desconocidas", habilita
+   el permiso para tu navegador / gestor de archivos y continúa.
+4. Abre "DSoundPro" — la primera vez tarda ~2 segundos en iniciar
+   su motor interno de Python y luego abre la interfaz completa.
+
+CARACTERÍSTICAS EN ANDROID
+------------------------------------------------------------
+- Reproducción en segundo plano (sigue sonando con pantalla apagada).
+- Descargas universales guardadas directamente en:
+    Música / DSoundPro
+  con carátula y metadatos incrustados para usarlas en Samsung Music,
+  VLC, Poweramp, Musicolet o cualquier reproductor del teléfono.
+- Ecualizador de 5 bandas, visualizador en vivo, letras sincronizadas,
+  playlists e importación de MP3/M4A locales.
+
+VERIFICACIÓN DE SEGURIDAD (SHA-256)
+------------------------------------------------------------
+SHA-256 de DSoundPro_v1.0_Android.apk:
+3d1e48c932b90d35d935765b0926dd24f29621a995fbf6e4fa5fd7fe5849b420
