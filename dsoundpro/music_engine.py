@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import re
 import time
+import unicodedata
 from typing import Any
 from urllib.parse import quote
 
@@ -66,6 +67,204 @@ CURATED_MIXES = [
 ]
 
 _LRC_LINE_RE = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)")
+
+_YT_PAREN_RE = re.compile(r"[\(\[\{].*?[\)\]\}]")
+_YT_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_YT_STOPWORDS = {
+    "the", "a", "an", "in", "on", "of", "to", "for", "and", "or", "at", "by", "from", "with",
+    "el", "la", "los", "las", "de", "del", "en", "y", "con", "por", "para", "un", "una",
+}
+_YT_UNWANTED_VARIANTS = (
+    "cover", "piano", "guitar", "karaoke", "instrumental", "8d", "slowed", "sped up",
+    "nightcore", "remix", "live", "concert", "reaction", "tutorial", "sheets", "sheet music",
+    "voiceover", "amv", "best part", "1 hour", "10 hours", "loop", "extended", "pitched",
+)
+
+
+def _norm_match_text(text: str) -> str:
+    s = unicodedata.normalize("NFKD", (text or "").lower())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return _YT_NON_ALNUM_RE.sub(" ", s).strip()
+
+
+def _strip_title_noise(title: str) -> str:
+    s = _YT_PAREN_RE.sub(" ", title or "")
+    s = re.sub(
+        r"\b(?:official\s+(?:music\s+)?video|official\s+audio|lyric\s+video|lyrics|letra|"
+        r"visualizer|audio|video\s+oficial|remastered(?:\s+\d{4})?|hd|4k|hq)\b",
+        " ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    return _norm_match_text(s)
+
+
+def score_youtube_candidate(
+    entry: dict[str, Any],
+    target_title: str,
+    target_artist: str,
+    expected_duration: int = 0,
+) -> float:
+    """Score a YouTube search entry against catalog metadata (title, artist, duration, studio master)."""
+    raw_cand_title = str(entry.get("title") or "")
+    raw_channel = str(entry.get("channel") or entry.get("uploader") or "")
+    cand_dur = int(entry.get("duration") or 0)
+
+    t_title_clean = _strip_title_noise(target_title)
+    t_artist_clean = _norm_match_text(
+        re.split(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b)\s*", target_artist or "", flags=re.IGNORECASE)[0]
+    )
+    c_full_norm = _norm_match_text(raw_cand_title)
+    c_title_clean = _strip_title_noise(raw_cand_title)
+    c_after_dash = _strip_title_noise(raw_cand_title.split(" - ", 1)[1]) if " - " in raw_cand_title else c_title_clean
+    c_chan_norm = _norm_match_text(raw_channel)
+    is_topic = raw_channel.strip().lower().endswith("- topic")
+    c_chan_artist = _norm_match_text(raw_channel.replace(" - Topic", "").replace(" - topic", ""))
+
+    score = 0.0
+
+    # 1. Title similarity & distinctive token verification
+    t_tokens = [w for w in t_title_clean.split() if w]
+    c_tokens = set(c_full_norm.split())
+    if t_title_clean:
+        if c_title_clean == t_title_clean or c_after_dash == t_title_clean:
+            score += 6.0
+        elif t_title_clean in c_full_norm:
+            score += 4.0
+        elif t_tokens:
+            overlap = sum(1 for w in t_tokens if w in c_tokens)
+            score += 3.0 * (overlap / len(t_tokens))
+
+        distinctive = [w for w in t_tokens if w not in _YT_STOPWORDS and len(w) >= 2] or t_tokens
+        missing = [w for w in distinctive if w not in c_tokens]
+        if missing:
+            score -= 6.0 * (len(missing) / max(1, len(distinctive)))
+
+    # 2. Artist / Channel authority
+    if t_artist_clean:
+        artist_in_chan = t_artist_clean in c_chan_artist or c_chan_artist == t_artist_clean
+        artist_in_title = t_artist_clean in c_full_norm
+        if is_topic and artist_in_chan:
+            score += 4.5
+        elif artist_in_chan:
+            score += 2.8
+        elif is_topic and not artist_in_chan:
+            score -= 3.5
+        elif artist_in_title:
+            score += 1.6
+        else:
+            score -= 1.2
+
+    # 3. Duration accuracy against catalog duration
+    if expected_duration > 0 and cand_dur > 0:
+        diff = abs(cand_dur - expected_duration)
+        ratio = cand_dur / expected_duration
+        if diff <= 4:
+            score += 4.0
+        elif diff <= 10:
+            score += 2.8
+        elif diff <= 20:
+            score += 1.2
+        elif diff > 45 or ratio > 1.45 or ratio < 0.65:
+            score -= 4.5
+        else:
+            score -= 1.5
+    elif cand_dur > 0 and (cand_dur < 30 or cand_dur > 900):
+        score -= 3.0
+
+    # 4. Penalize unwanted covers / piano / loops / AMVs unless explicitly requested
+    requested_context = f"{_norm_match_text(target_title)} {_norm_match_text(target_artist)}"
+    candidate_context = f"{c_full_norm} {c_chan_norm}"
+    for kw in _YT_UNWANTED_VARIANTS:
+        if kw in candidate_context and kw not in requested_context:
+            score -= 3.5
+
+    if is_topic or "official audio" in c_full_norm:
+        score += 0.8
+
+    return round(score, 3)
+
+
+def is_resolved_audio_mismatched(
+    resolved_title: str,
+    resolved_duration: int,
+    track: dict[str, Any],
+) -> bool:
+    """Detect if a previously cached youtube_id points to a different song (wrong title or duration)."""
+    if (track.get("source") or "") == "youtube" or str(track.get("id") or "").startswith("yt_"):
+        return False
+    expected_dur = int(track.get("duration") or 0)
+    if expected_dur > 0 and resolved_duration > 0:
+        diff = abs(resolved_duration - expected_dur)
+        ratio = resolved_duration / expected_dur
+        if diff > 25 and (ratio > 1.3 or ratio < 0.75):
+            return True
+    t_clean = _strip_title_noise(track.get("title") or "")
+    t_tokens = [w for w in t_clean.split() if w]
+    distinctive = [w for w in t_tokens if w not in _YT_STOPWORDS and len(w) >= 2] or t_tokens
+    if distinctive and resolved_title:
+        c_tokens = set(_norm_match_text(resolved_title).split())
+        missing = [w for w in distinctive if w not in c_tokens]
+        if len(missing) / len(distinctive) >= 0.5:
+            return True
+    return False
+
+
+def find_best_youtube_id_sync(track: dict[str, Any]) -> str:
+    """Find the most accurate YouTube video ID matching a catalog track (title + artist + duration)."""
+    artist = (track.get("artist") or "").strip()
+    title = (track.get("title") or "").strip()
+    expected_dur = int(track.get("duration") or 0)
+    clean_title = _YT_PAREN_RE.sub("", title).strip() or title
+
+    flat_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+    }
+
+    candidates: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _run_flat(query: str, count: int) -> None:
+        try:
+            with yt_dlp.YoutubeDL(flat_opts) as ydl:
+                info = ydl.extract_info(f"ytsearch{count}:{query}", download=False)
+                for e in (info or {}).get("entries") or []:
+                    if not e or not e.get("id"):
+                        continue
+                    vid = str(e["id"])
+                    if vid not in seen_ids:
+                        seen_ids.add(vid)
+                        candidates.append(e)
+        except Exception:
+            pass
+
+    q_topic = f'{artist} "{clean_title}" "Provided to YouTube"'.strip()
+    _run_flat(q_topic, 6)
+
+    best_id = ""
+    best_score = -1e9
+    for e in candidates:
+        sc = score_youtube_candidate(e, title, artist, expected_dur)
+        if sc > best_score:
+            best_score = sc
+            best_id = str(e["id"])
+
+    if best_id and best_score >= 8.5:
+        return best_id
+
+    q_general = f"{artist} - {clean_title} official audio".strip()
+    _run_flat(q_general, 8)
+
+    for e in candidates:
+        sc = score_youtube_candidate(e, title, artist, expected_dur)
+        if sc > best_score:
+            best_score = sc
+            best_id = str(e["id"])
+
+    return best_id
 
 
 def _make_track_id(prefix: str, raw_key: str) -> str:
@@ -345,13 +544,14 @@ class MusicEngine:
                 "url": stream_url,
                 "mime": mime_map.get(ext, "audio/mp4"),
                 "youtube_id": str(info.get("id") or ""),
+                "resolved_title": str(info.get("title") or ""),
                 "duration": int(info.get("duration") or 0),
                 "headers": info.get("http_headers") or {"User-Agent": USER_AGENT},
                 "expires_at": time.time() + 5400,  # 90 min
             }
 
     async def resolve_stream(self, track: dict[str, Any]) -> dict[str, Any]:
-        """Resolve a streamable full-length audio URL for the given track."""
+        """Resolve a streamable full-length audio URL for the given track (with smart YT matching)."""
         track_id = str(track["id"])
         cached = self._stream_cache.get(track_id)
         if cached and time.time() < cached["expires_at"]:
@@ -362,11 +562,24 @@ class MusicEngine:
             youtube_id = track_id[3:]
 
         try:
+            resolved: dict[str, Any] | None = None
             if youtube_id:
                 resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, youtube_id, True)
+                if is_resolved_audio_mismatched(
+                    resolved.get("resolved_title", ""),
+                    int(resolved.get("duration") or 0),
+                    track,
+                ):
+                    better_id = await asyncio.to_thread(find_best_youtube_id_sync, track)
+                    if better_id and better_id != youtube_id:
+                        resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, better_id, True)
             else:
-                search_query = f"{track.get('artist', '')} - {track.get('title', '')} official audio".strip()
-                resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, search_query, False)
+                best_id = await asyncio.to_thread(find_best_youtube_id_sync, track)
+                if best_id:
+                    resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, best_id, True)
+                else:
+                    search_query = f"{track.get('artist', '')} - {track.get('title', '')} official audio".strip()
+                    resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, search_query, False)
 
             if resolved.get("youtube_id"):
                 self.db.set_track_youtube_id(

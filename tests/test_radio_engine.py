@@ -17,7 +17,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from dsoundpro.database import Database
-from dsoundpro.music_engine import MusicEngine
+from dsoundpro.music_engine import (
+    MusicEngine,
+    is_resolved_audio_mismatched,
+    score_youtube_candidate,
+)
 from dsoundpro.radio_engine import (
     RadioEngine,
     canonical_track_key,
@@ -233,6 +237,75 @@ class TestRadioEngine(unittest.TestCase):
             self.assertTrue(s_resp2.json()["settings"]["autoplay_radio"])
             self.assertEqual(s_resp2.json()["settings"]["theme_color"], "indigo")
 
+    def test_implicit_feedback_and_disliked_suppression(self) -> None:
+        # Complete + like Phoenix -> high positive score
+        phx = _mk_track("dz_phx_1", "Phoenix", "1901")
+        self.db.record_feedback(phx, "complete")
+        self.db.toggle_like(phx)
+
+        # Dismiss Gorillaz track and skip MGMT track twice -> suppressed in disliked_track_ids
+        gor = _mk_track("dz_gor_1", "Gorillaz", "Feel Good Inc.")
+        mgmt = _mk_track("dz_mgmt_1", "MGMT", "Little Dark Age")
+        self.db.record_feedback(gor, "dismiss")
+        self.db.record_feedback(mgmt, "skip")
+        self.db.record_feedback(mgmt, "skip")
+
+        taste = self.db.get_taste_profile()
+        self.assertGreater(taste["artist_scores"]["phoenix"], 3.0)
+        self.assertLess(taste["artist_scores"]["mgmt"], 0.0)
+        self.assertIn("dz_gor_1", taste["disliked_track_ids"])
+        self.assertIn("dz_mgmt_1", taste["disliked_track_ids"])
+        self.assertEqual(taste["top_artists"][0]["artist_key"], "phoenix")
+
+        # Radio scoring should push dismissed/skipped tracks far below liked Phoenix
+        ranked = self.radio.score_and_sequence(
+            _sample_candidates(),
+            self.seed,
+            exclude_ids=set(),
+            exclude_keys=set(),
+            mode="mix",
+            limit=12,
+            taste_profile=taste,
+            rng=random.Random(10),
+        )
+        ranked_ids = [t["id"] for t in ranked]
+        self.assertIn("dz_phx_1", ranked_ids[:6])
+        self.assertNotIn("dz_gor_1", ranked_ids[:6])
+
+        # Reset taste profile clears learned affinity while preserving playlists/likes
+        self.db.reset_taste_profile()
+        after_reset = self.db.get_taste_profile()
+        self.assertEqual(after_reset["stats"]["completes"], 0)
+        self.assertEqual(after_reset["stats"]["skips"], 0)
+        self.assertEqual(after_reset["disliked_track_ids"], set())
+
+    def test_multi_profile_isolation_and_json_backup(self) -> None:
+        # Populate Principal profile
+        t1 = _mk_track("dz_phx_1", "Phoenix", "1901")
+        self.db.toggle_like(t1)
+        self.db.save_settings({"theme_color": "royal-purple"})
+        pl = self.db.create_playlist("Indie Favs", "Mi lista")
+        self.db.add_track_to_playlist(pl["id"], t1)
+        snap = self.db.export_profile_snapshot()
+
+        # Create & switch to isolated profile "Invitado"
+        guest = self.db.create_profile("Invitado", "#f9a8d4")
+        self.db.switch_profile(guest["id"])
+        self.assertEqual(len(self.db.get_liked_tracks()), 0)
+        self.assertEqual(self.db.get_settings()["theme_color"], "indigo")
+
+        # Import Principal's snapshot into Invitado
+        imp = self.db.import_profile_snapshot(snap)
+        self.assertEqual(imp["likes_imported"], 1)
+        self.assertGreaterEqual(imp["playlists_imported"], 1)
+        self.assertEqual(self.db.get_settings()["theme_color"], "royal-purple")
+        self.assertEqual(len(self.db.get_liked_tracks()), 1)
+
+        # Delete Invitado -> safely falls back to Principal
+        self.assertTrue(self.db.delete_profile(guest["id"]))
+        self.assertEqual(self.db.active_profile_id, "default")
+        self.assertFalse(self.db.delete_profile("default"))
+
     def test_mobile_backend_radio_parity(self) -> None:
         mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
         if str(mobile_dir) not in sys.path:
@@ -242,6 +315,21 @@ class TestRadioEngine(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             app_state = mobile_backend.MobileAppState(Path(tmpdir), Path(tmpdir), None)
             self.assertTrue(app_state.db.get_settings()["autoplay_radio"])
+            self.assertEqual(app_state.db.get_settings()["theme_color"], "indigo")
+            app_state.db.record_feedback(_mk_track("dz_phx_1", "Phoenix", "1901"), "complete")
+            app_state.db.record_feedback(_mk_track("dz_gor_1", "Gorillaz", "Feel Good Inc."), "dismiss")
+            tp = app_state.db.get_taste_profile()
+            self.assertIn("dz_gor_1", tp["disliked_track_ids"])
+            self.assertEqual(tp["top_artists"][0]["artist_key"], "phoenix")
+
+            # Profile export / switch / import parity on mobile
+            snap = app_state.db.export_profile_snapshot()
+            p2 = app_state.db.create_profile("Amigo", "#1ed760")
+            app_state.db.switch_profile(p2["id"])
+            self.assertEqual(len(app_state.db.get_taste_profile()["top_artists"]), 0)
+            app_state.db.import_profile_snapshot(snap)
+            self.assertEqual(app_state.db.get_taste_profile()["top_artists"][0]["artist_key"], "phoenix")
+
             with patch.object(app_state, "_gather_radio_pool", return_value=_sample_candidates()):
                 res = app_state.generate_radio(self.seed, exclude_ids=["dz_gor_1"], mode="mix", limit=10)
                 self.assertEqual(len(res["tracks"]), 10)
@@ -249,6 +337,56 @@ class TestRadioEngine(unittest.TestCase):
                 self.assertNotIn("yt_seed", [t["id"] for t in res["tracks"]])
             app_state = None
             gc.collect()
+
+    def test_youtube_smart_matching_avoids_wrong_song(self) -> None:
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        target_title = "in the pool"
+        target_artist = "kensuke ushio"
+        expected_dur = 245
+
+        official = {"id": "Y3UH_9ZV1-A", "title": "in the pool", "channel": "kensuke ushio - Topic", "duration": 246}
+        wrong_song = {"id": "KwOdIVN-BYE", "title": "in the sea", "channel": "kensuke ushio - Topic", "duration": 67}
+        piano_cover = {"id": "rJgNgZRCi6s", "title": "in the pool", "channel": "The Dreamer Piano", "duration": 246}
+        long_ost = {"id": "Pzkm1EmgmMI", "title": "Chainsaw Man The Movie: Reze Arc | OST - 09 - in the pool", "channel": "Chainsaw Man Music Collection", "duration": 488}
+        other_topic = {"id": "lPnJPz02i-4", "title": "in the pool", "channel": "J. Bluems - Topic", "duration": 156}
+
+        s_off = score_youtube_candidate(official, target_title, target_artist, expected_dur)
+        s_sea = score_youtube_candidate(wrong_song, target_title, target_artist, expected_dur)
+        s_cov = score_youtube_candidate(piano_cover, target_title, target_artist, expected_dur)
+        s_long = score_youtube_candidate(long_ost, target_title, target_artist, expected_dur)
+        s_oth = score_youtube_candidate(other_topic, target_title, target_artist, expected_dur)
+
+        self.assertGreaterEqual(s_off, 12.0)
+        self.assertLess(s_sea, 0.0)
+        self.assertGreater(s_off, s_cov)
+        self.assertGreater(s_off, s_long)
+        self.assertGreater(s_off, s_oth)
+
+        # Verify mobile_backend parity
+        self.assertEqual(
+            mobile_backend._score_yt_candidate(official, target_title, target_artist, expected_dur),
+            s_off,
+        )
+        self.assertEqual(
+            mobile_backend._score_yt_candidate(wrong_song, target_title, target_artist, expected_dur),
+            s_sea,
+        )
+
+        # Verify self-healing mismatch detection
+        track = {"id": "dz_pool", "title": "in the pool", "artist": "kensuke ushio", "duration": 245, "source": "deezer"}
+        self.assertTrue(is_resolved_audio_mismatched("in the sea", 67, track))
+        self.assertFalse(is_resolved_audio_mismatched("in the pool", 246, track))
+        self.assertTrue(mobile_backend._is_yt_mismatched("in the sea", 67, track))
+        self.assertFalse(mobile_backend._is_yt_mismatched("in the pool", 246, track))
+
+        # Native YouTube tracks must never trigger mismatch self-healing
+        yt_track = {"id": "yt_KwOdIVN-BYE", "title": "in the pool", "artist": "kensuke ushio", "duration": 245, "source": "youtube"}
+        self.assertFalse(is_resolved_audio_mismatched("in the sea", 67, yt_track))
+        self.assertFalse(mobile_backend._is_yt_mismatched("in the sea", 67, yt_track))
 
 
 if __name__ == "__main__":

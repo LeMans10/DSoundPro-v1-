@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import mimetypes
 import os
 import subprocess
@@ -118,6 +119,22 @@ class RadioRequest(BaseModel):
     exclude_keys: list[str] = Field(default_factory=list)
     mode: str = "mix"
     limit: int = Field(18, ge=5, le=30)
+
+
+class FeedbackRequest(BaseModel):
+    track: TrackPayload
+    event: str = Field(..., min_length=2, max_length=24)
+
+
+class ProfileCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=40)
+    avatar_color: str = "#1e4fa3"
+    switch: bool = True
+
+
+class ProfileUpdate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=40)
+    avatar_color: str = ""
 
 
 # ------------------------------------------------------------------
@@ -254,6 +271,39 @@ async def api_radio(payload: RadioRequest) -> dict[str, Any]:
         mode=payload.mode,
         limit=payload.limit,
     )
+
+
+@app.get("/api/for-you")
+async def api_for_you(limit: int = Query(12, ge=4, le=24)) -> dict[str, Any]:
+    """Generate personalized 'Recomendado para ti' tracks from the active profile's tastes."""
+    return await radio.generate_for_you(limit=limit)
+
+
+@app.post("/api/tracks/feedback")
+async def api_track_feedback(payload: FeedbackRequest) -> dict[str, Any]:
+    """Record implicit/explicit feedback (complete, skip, dismiss) to refine taste learning."""
+    res = db.record_feedback(payload.track.model_dump(), payload.event)
+    if payload.event in ("complete", "dismiss"):
+        radio._for_you_cache.pop(getattr(db, "active_profile_id", "default"), None)
+    return res
+
+
+@app.get("/api/taste")
+async def api_taste_summary() -> dict[str, Any]:
+    """Return a clean summary of learned artist affinities and listening stats for the active profile."""
+    profile = db.get_taste_profile()
+    return {
+        "top_artists": profile["top_artists"],
+        "stats": profile["stats"],
+    }
+
+
+@app.post("/api/taste/reset")
+async def api_taste_reset() -> dict[str, Any]:
+    """Reset learned taste scores & skip/dismiss feedback for the active profile."""
+    db.reset_taste_profile()
+    radio.invalidate_caches()
+    return {"reset": True}
 
 
 # ------------------------------------------------------------------
@@ -588,6 +638,86 @@ async def api_get_settings() -> dict[str, Any]:
 async def api_save_settings(payload: SettingsUpdate) -> dict[str, Any]:
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     return {"settings": db.save_settings(updates)}
+
+
+# ------------------------------------------------------------------
+# Multi-Profile Management & Portable JSON Backup (PC <-> Android)
+# ------------------------------------------------------------------
+
+
+@app.get("/api/profiles")
+async def api_list_profiles() -> dict[str, Any]:
+    return db.list_profiles()
+
+
+@app.post("/api/profiles")
+async def api_create_profile(payload: ProfileCreate) -> dict[str, Any]:
+    created = db.create_profile(payload.name, payload.avatar_color)
+    if payload.switch:
+        db.switch_profile(created["id"])
+        radio.invalidate_caches()
+    return {
+        "profile": created,
+        "profiles": db.list_profiles(),
+        "settings": db.get_settings(),
+    }
+
+
+@app.get("/api/profiles/export")
+async def api_export_profile():
+    snap = db.export_profile_snapshot()
+    pname = sanitize_filename(snap.get("profile", {}).get("name") or "perfil", max_length=40)
+    raw = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
+    return Response(
+        content=raw,
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="dsoundpro_perfil_{pname}.json"'
+        },
+    )
+
+
+@app.post("/api/profiles/import")
+async def api_import_profile(request: Request) -> dict[str, Any]:
+    try:
+        payload = await request.json()
+        summary = db.import_profile_snapshot(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Archivo de perfil inválido: {exc}") from exc
+    radio.invalidate_caches()
+    return {**summary, "settings": db.get_settings()}
+
+
+@app.post("/api/profiles/{profile_id}/switch")
+async def api_switch_profile(profile_id: str) -> dict[str, Any]:
+    active = db.switch_profile(profile_id)
+    if not active:
+        raise HTTPException(status_code=404, detail="Perfil no encontrado.")
+    radio.invalidate_caches()
+    return {
+        "active_profile": active,
+        "profiles": db.list_profiles(),
+        "settings": db.get_settings(),
+    }
+
+
+@app.put("/api/profiles/{profile_id}")
+async def api_update_profile(profile_id: str, payload: ProfileUpdate) -> dict[str, Any]:
+    updated = db.update_profile(profile_id, payload.name, payload.avatar_color)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Perfil no encontrado.")
+    return {"profile": updated, "profiles": db.list_profiles()}
+
+
+@app.delete("/api/profiles/{profile_id}")
+async def api_delete_profile(profile_id: str) -> dict[str, Any]:
+    if profile_id == "default":
+        raise HTTPException(status_code=400, detail="No se puede eliminar el perfil Principal.")
+    ok = db.delete_profile(profile_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Perfil no encontrado.")
+    radio.invalidate_caches()
+    return {"deleted": True, "profiles": db.list_profiles(), "settings": db.get_settings()}
 
 
 @app.get("/api/network/info")

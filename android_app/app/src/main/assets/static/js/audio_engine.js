@@ -34,8 +34,8 @@ class AudioEngine {
 
     this.visualizerRaf = null;
     this.visualizerCanvases = new Set();
-    this.themeRgb = "99, 102, 241";
-    this.themeBrightRgb = "129, 140, 248";
+    this.themeRgb = "30, 79, 163";
+    this.themeBrightRgb = "70, 126, 224";
   }
 
   setThemeColors(rgb, brightRgb) {

@@ -36,6 +36,10 @@ const API = {
     return this.request("/api/home");
   },
 
+  getForYou(limit = 12) {
+    return this.request(`/api/for-you?limit=${encodeURIComponent(limit)}`);
+  },
+
   search(q, mode = "all") {
     return this.request(`/api/search?q=${encodeURIComponent(q)}&mode=${encodeURIComponent(mode)}`);
   },
@@ -50,6 +54,55 @@ const API = {
         mode,
         limit,
       }),
+    });
+  },
+
+  sendTrackFeedback(track, event) {
+    return this.request("/api/tracks/feedback", {
+      method: "POST",
+      body: JSON.stringify({ track: this.cleanTrack(track), event }),
+    });
+  },
+
+  getTasteSummary() {
+    return this.request("/api/taste");
+  },
+
+  resetTaste() {
+    return this.request("/api/taste/reset", { method: "POST" });
+  },
+
+  // Multi-Profile & Backup
+  getProfiles() {
+    return this.request("/api/profiles");
+  },
+
+  createProfile(name, avatar_color = "#1e4fa3", switchNow = true) {
+    return this.request("/api/profiles", {
+      method: "POST",
+      body: JSON.stringify({ name, avatar_color, switch: switchNow }),
+    });
+  },
+
+  switchProfile(id) {
+    return this.request(`/api/profiles/${encodeURIComponent(id)}/switch`, { method: "POST" });
+  },
+
+  updateProfile(id, name, avatar_color = "") {
+    return this.request(`/api/profiles/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ name, avatar_color }),
+    });
+  },
+
+  deleteProfile(id) {
+    return this.request(`/api/profiles/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  importProfileJson(payload) {
+    return this.request("/api/profiles/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
     });
   },
 

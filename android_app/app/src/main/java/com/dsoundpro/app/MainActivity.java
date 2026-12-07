@@ -2,6 +2,8 @@ package com.dsoundpro.app;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
@@ -10,8 +12,10 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.JavascriptInterface;
@@ -145,16 +149,35 @@ public class MainActivity extends AppCompatActivity {
                 fileUploadCallback = filePathCallback;
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("audio/*");
-                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                boolean wantsJson = false;
+                if (fileChooserParams != null && fileChooserParams.getAcceptTypes() != null) {
+                    for (String t : fileChooserParams.getAcceptTypes()) {
+                        if (t != null && t.toLowerCase().contains("json")) {
+                            wantsJson = true;
+                            break;
+                        }
+                    }
+                }
+                if (wantsJson) {
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
+                } else {
+                    intent.setType("audio/*");
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
                 filePickerLauncher.launch(intent);
                 return true;
             }
         });
 
-        // Handle direct file export taps from the web UI -> export straight to public Music/DSoundPro
+        // Handle direct file export taps from the web UI -> export music or JSON profile backup
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
-            new Thread(() -> exportUrlToMusicFolder(url, contentDisposition, mimetype)).start();
+            if ((url != null && url.contains("/api/profiles/export"))
+                    || (mimetype != null && mimetype.toLowerCase().contains("json"))) {
+                new Thread(() -> exportJsonProfileToDownloads(url, contentDisposition)).start();
+            } else {
+                new Thread(() -> exportUrlToMusicFolder(url, contentDisposition, mimetype)).start();
+            }
         });
 
         // Sleek dark splash overlay while embedded Python initializes
@@ -295,6 +318,57 @@ public class MainActivity extends AppCompatActivity {
             for (String entry : entries) {
                 copyAssetsFolder(assetPath + "/" + entry, new File(destDir, entry));
             }
+        }
+    }
+
+    private void exportJsonProfileToDownloads(String fileUrl, String contentDisposition) {
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(fileUrl).openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(15000);
+            String filename = "dsoundpro_perfil.json";
+            String cd = conn.getHeaderField("Content-Disposition");
+            if (cd == null) cd = contentDisposition;
+            if (cd != null && cd.contains("filename=\"")) {
+                int s = cd.indexOf("filename=\"") + 10;
+                int e = cd.indexOf("\"", s);
+                if (e > s) filename = cd.substring(s, e);
+            }
+            byte[] data;
+            try (InputStream in = conn.getInputStream();
+                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                data = bos.toByteArray();
+            }
+            conn.disconnect();
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+                values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/DSoundPro");
+                Uri itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (itemUri != null) {
+                    try (java.io.OutputStream out = resolver.openOutputStream(itemUri)) {
+                        if (out != null) out.write(data);
+                    }
+                }
+            } else {
+                File dlDir = new File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "DSoundPro"
+                );
+                if (!dlDir.exists()) dlDir.mkdirs();
+                try (FileOutputStream out = new FileOutputStream(new File(dlDir, filename))) {
+                    out.write(data);
+                }
+            }
+            bridge.showToast("Perfil guardado en Descargas/DSoundPro: " + filename);
+        } catch (Exception e) {
+            bridge.showToast("No se pudo exportar el perfil");
         }
     }
 

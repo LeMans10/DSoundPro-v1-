@@ -15,15 +15,15 @@
   --text-secondary: #a1a1aa;
   --text-muted: #71717a;
 
-  --accent: #6366f1;
-  --accent-bright: #818cf8;
-  --accent-deep: #3730a3;
-  --accent-rgb: 99, 102, 241;
-  --accent-bright-rgb: 129, 140, 248;
+  --accent: #1e4fa3;
+  --accent-bright: #467ee0;
+  --accent-deep: #0b2254;
+  --accent-rgb: 30, 79, 163;
+  --accent-bright-rgb: 70, 126, 224;
   --accent-contrast: #ffffff;
   --accent-dim: rgba(var(--accent-rgb), 0.16);
   --danger: #ef4444;
-  --ambient-rgb: 99, 102, 241;
+  --ambient-rgb: 30, 79, 163;
 
   --sidebar-w: 264px;
   --right-panel-w: 340px;
@@ -229,7 +229,7 @@ img {
 }
 
 .accent {
-  color: var(--accent);
+  color: var(--accent-bright);
 }
 
 .brand-tag {
@@ -275,7 +275,7 @@ img {
 }
 
 .nav-item.active svg {
-  color: var(--accent);
+  color: var(--accent-bright);
 }
 
 .nav-badge {
@@ -993,7 +993,7 @@ img {
 }
 
 .track-row.playing .track-row-title {
-  color: var(--accent);
+  color: var(--accent-bright);
 }
 
 .track-num {
@@ -1251,7 +1251,7 @@ img {
 }
 
 .icon-btn.active {
-  color: var(--accent);
+  color: var(--accent-bright);
 }
 
 .icon-btn.liked {
@@ -1305,7 +1305,7 @@ img {
 
 .rp-tab.active {
   background: var(--bg-hover);
-  color: var(--accent);
+  color: var(--accent-bright);
 }
 
 .rp-close {
@@ -1729,7 +1729,7 @@ img {
 }
 
 .mini-play-btn.is-playing {
-  color: var(--accent);
+  color: var(--accent-bright);
 }
 
 .mini-play-btn .buffer-spinner {
@@ -2354,6 +2354,160 @@ img {
   margin-top: 2px;
 }
 
+/* Topbar Profile Pill & Profiles Manager */
+.profile-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px 4px 5px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  transition: background 0.16s, border-color 0.16s;
+  white-space: nowrap;
+}
+
+.profile-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.profile-avatar-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+
+.profiles-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.profile-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1.5px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s, transform 0.16s;
+}
+
+.profile-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+  transform: translateY(-1px);
+}
+
+.profile-card.active {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.12);
+}
+
+.profile-card-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-weight: 900;
+  font-size: 0.95rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+
+.profile-card-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.profile-card-name {
+  font-size: 0.88rem;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile-card-sub {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.taste-summary-box {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  margin-top: 12px;
+}
+
+.taste-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 10px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.taste-stats-row strong {
+  color: var(--text-primary);
+}
+
+.taste-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.taste-chip {
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: rgba(var(--accent-rgb), 0.15);
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
+  color: var(--accent-bright);
+}
+
+.avatar-color-picks {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.avatar-color-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.14s, border-color 0.14s;
+}
+
+.avatar-color-dot.active {
+  border-color: #ffffff;
+  transform: scale(1.12);
+}
+
 @keyframes toastIn {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
@@ -2618,7 +2772,7 @@ img {
   }
 
   .mnav-item.active {
-    color: var(--accent);
+    color: var(--accent-bright);
   }
 
   .toast-container {

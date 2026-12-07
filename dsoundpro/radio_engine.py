@@ -15,6 +15,7 @@ artist-diversity sequencing to build fresh, endless "A continuación" queues.
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import re
 import time
@@ -73,6 +74,12 @@ class RadioEngine:
         self.engine = engine
         self.db = db
         self._pool_cache: dict[str, dict[str, Any]] = {}
+        self._for_you_cache: dict[str, Any] = {}
+
+    def invalidate_caches(self) -> None:
+        """Clear cached pools and 'For You' recommendations (e.g., on profile switch or taste reset)."""
+        self._pool_cache.clear()
+        self._for_you_cache.clear()
 
     def _evict_cache_if_needed(self) -> None:
         now = time.time()
@@ -376,6 +383,8 @@ class RadioEngine:
 
         taste = taste_profile if taste_profile is not None else self.db.get_taste_profile()
         liked_artists: set[str] = set(taste.get("liked_artists") or ())
+        artist_scores: dict[str, float] = dict(taste.get("artist_scores") or {})
+        disliked_ids: set[str] = set(taste.get("disliked_track_ids") or ())
         recent_ids: set[str] = set(taste.get("recent_track_ids") or ())
 
         # 1. Deduplicate and merge provenance across channels
@@ -477,14 +486,27 @@ class RadioEngine:
             # Subtle popularity boost (studio tracks rank higher than filler)
             pop_boost = min(0.18, item["dz_rank"] / 4_000_000.0) if item["dz_rank"] > 0 else 0.0
 
-            # User local taste affinity & recency freshness penalty
-            taste_boost = 0.18 if (item["artist_key"] and item["artist_key"] in liked_artists) else 0.0
-            recency_penalty = -0.45 if str(item["track"]["id"]) in recent_ids else 0.0
+            # User local taste affinity (implicit + explicit), disliked suppression & recency penalty
+            ak = item["artist_key"]
+            if ak and ak in artist_scores:
+                raw_aff = float(artist_scores[ak])
+                # Smoothly map affinity score into [-0.55, +0.42]
+                taste_boost = (0.42 if raw_aff >= 0 else 0.55) * math.tanh(raw_aff / 4.5)
+            elif ak and ak in liked_artists:
+                taste_boost = 0.20
+            else:
+                taste_boost = 0.0
+
+            tid_str = str(item["track"]["id"])
+            dislike_penalty = -1.10 if tid_str in disliked_ids else 0.0
+            recency_penalty = -0.45 if tid_str in recent_ids else 0.0
 
             # Controlled jitter for fresh radio sessions
             jitter = rand.uniform(0.0, 0.16)
 
-            item["base_score"] = base + consensus + pop_boost + taste_boost + recency_penalty + jitter
+            item["base_score"] = (
+                base + consensus + pop_boost + taste_boost + dislike_penalty + recency_penalty + jitter
+            )
             item["is_same_artist"] = is_same_artist
             scored_pool.append(item)
 
@@ -584,4 +606,81 @@ class RadioEngine:
             "mode": mode if mode in ("mix", "discover", "artist") else "mix",
             "reason": reason,
             "tracks": enriched,
+        }
+
+    async def generate_for_you(self, limit: int = 12) -> dict[str, Any]:
+        """Build a personalized 'Recomendado para ti' Home section from the active profile's tastes."""
+        now = time.time()
+        active_pid = getattr(self.db, "active_profile_id", "default")
+        cached = self._for_you_cache.get(active_pid)
+        if cached and now < cached.get("expires_at", 0):
+            return {
+                "tracks": self.db.enrich_tracks_with_flags(cached["tracks"]),
+                "subtitle": cached["subtitle"],
+                "based_on": cached["based_on"],
+            }
+
+        taste = self.db.get_taste_profile()
+        top_artists = taste.get("top_artists") or []
+        liked_tracks = self.db.get_liked_tracks()[:6]
+        recent_tracks = self.db.get_recently_played(6)
+
+        # Pick up to 3 seed tracks/artists reflecting the user's top tastes
+        seed_artists: list[str] = [a["artist_name"] for a in top_artists[:3]]
+        seed_tracks: list[dict[str, Any]] = []
+        seen_aks: set[str] = set()
+
+        for tr in liked_tracks + recent_tracks:
+            ak = normalize_artist_key(tr.get("artist") or "")
+            if not ak or ak in seen_aks:
+                continue
+            seen_aks.add(ak)
+            seed_tracks.append(tr)
+            if len(seed_tracks) >= 3:
+                break
+
+        # If we have affinity artists that weren't in likes/recent tracks, synthesize search seeds
+        for name in seed_artists:
+            ak = normalize_artist_key(name)
+            if ak and ak not in seen_aks and len(seed_tracks) < 3:
+                seen_aks.add(ak)
+                seed_tracks.append({"id": f"seed_{ak}", "title": name, "artist": name, "source": "online"})
+
+        if not seed_tracks:
+            return {"tracks": [], "subtitle": "", "based_on": []}
+
+        pools = await asyncio.gather(*(self._gather_candidate_pool(s) for s in seed_tracks))
+        combined: list[dict[str, Any]] = []
+        for p in pools:
+            combined.extend(p)
+
+        if not combined:
+            return {"tracks": [], "subtitle": "", "based_on": []}
+
+        selected = self.score_and_sequence(
+            combined,
+            seed_tracks[0],
+            exclude_ids=set(),
+            exclude_keys=set(),
+            mode="mix",
+            limit=limit,
+            taste_profile=taste,
+        )
+        based_on = seed_artists[:3] or [t.get("artist", "") for t in seed_tracks[:3] if t.get("artist")]
+        subtitle = (
+            f"Porque escuchas {', '.join(based_on[:3])}"
+            if based_on
+            else "Selección personalizada según tu historial"
+        )
+
+        self._for_you_cache[active_pid] = {
+            "tracks": selected,
+            "subtitle": subtitle,
+            "based_on": based_on,
+            "expires_at": now + 600,  # 10 min cache
+        }
+        return {
+            "tracks": self.db.enrich_tracks_with_flags(selected),
+            "subtitle": subtitle,
+            "based_on": based_on,
         }

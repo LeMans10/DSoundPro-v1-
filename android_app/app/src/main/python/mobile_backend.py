@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import mimetypes
 import os
 import random
@@ -101,6 +102,158 @@ def _norm_title_key(title: str) -> str:
 def _canonical_track_key(artist: str, title: str) -> str:
     return f"{_norm_artist_key(artist)}::{_norm_title_key(title)}"
 
+
+_YT_STOPWORDS = {
+    "the", "a", "an", "in", "on", "of", "to", "for", "and", "or", "at", "by", "from", "with",
+    "el", "la", "los", "las", "de", "del", "en", "y", "con", "por", "para", "un", "una",
+}
+_YT_UNWANTED_VARIANTS = (
+    "cover", "piano", "guitar", "karaoke", "instrumental", "8d", "slowed", "sped up",
+    "nightcore", "remix", "live", "concert", "reaction", "tutorial", "sheets", "sheet music",
+    "voiceover", "amv", "best part", "1 hour", "10 hours", "loop", "extended", "pitched",
+)
+
+
+def _norm_match_text(text: str) -> str:
+    return _NON_ALNUM_RE.sub(" ", _strip_accents(text).lower()).strip()
+
+
+def _strip_title_noise(title: str) -> str:
+    s = _PAREN_RE.sub(" ", title or "")
+    s = _NOISE_RE.sub(" ", s)
+    return _norm_match_text(s)
+
+
+def _score_yt_candidate(entry: dict[str, Any], target_title: str, target_artist: str, expected_duration: int = 0) -> float:
+    raw_cand_title = str(entry.get("title") or "")
+    raw_channel = str(entry.get("channel") or entry.get("uploader") or "")
+    cand_dur = int(entry.get("duration") or 0)
+
+    t_title_clean = _strip_title_noise(target_title)
+    t_artist_clean = _norm_match_text(
+        re.split(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b)\s*", target_artist or "", flags=re.IGNORECASE)[0]
+    )
+    c_full_norm = _norm_match_text(raw_cand_title)
+    c_title_clean = _strip_title_noise(raw_cand_title)
+    c_after_dash = _strip_title_noise(raw_cand_title.split(" - ", 1)[1]) if " - " in raw_cand_title else c_title_clean
+    c_chan_norm = _norm_match_text(raw_channel)
+    is_topic = raw_channel.strip().lower().endswith("- topic")
+    c_chan_artist = _norm_match_text(raw_channel.replace(" - Topic", "").replace(" - topic", ""))
+
+    score = 0.0
+    t_tokens = [w for w in t_title_clean.split() if w]
+    c_tokens = set(c_full_norm.split())
+    if t_title_clean:
+        if c_title_clean == t_title_clean or c_after_dash == t_title_clean:
+            score += 6.0
+        elif t_title_clean in c_full_norm:
+            score += 4.0
+        elif t_tokens:
+            score += 3.0 * (sum(1 for w in t_tokens if w in c_tokens) / len(t_tokens))
+
+        distinctive = [w for w in t_tokens if w not in _YT_STOPWORDS and len(w) >= 2] or t_tokens
+        missing = [w for w in distinctive if w not in c_tokens]
+        if missing:
+            score -= 6.0 * (len(missing) / max(1, len(distinctive)))
+
+    if t_artist_clean:
+        artist_in_chan = t_artist_clean in c_chan_artist or c_chan_artist == t_artist_clean
+        artist_in_title = t_artist_clean in c_full_norm
+        if is_topic and artist_in_chan:
+            score += 4.5
+        elif artist_in_chan:
+            score += 2.8
+        elif is_topic and not artist_in_chan:
+            score -= 3.5
+        elif artist_in_title:
+            score += 1.6
+        else:
+            score -= 1.2
+
+    if expected_duration > 0 and cand_dur > 0:
+        diff = abs(cand_dur - expected_duration)
+        ratio = cand_dur / expected_duration
+        if diff <= 4:
+            score += 4.0
+        elif diff <= 10:
+            score += 2.8
+        elif diff <= 20:
+            score += 1.2
+        elif diff > 45 or ratio > 1.45 or ratio < 0.65:
+            score -= 4.5
+        else:
+            score -= 1.5
+    elif cand_dur > 0 and (cand_dur < 30 or cand_dur > 900):
+        score -= 3.0
+
+    req_ctx = f"{_norm_match_text(target_title)} {_norm_match_text(target_artist)}"
+    cand_ctx = f"{c_full_norm} {c_chan_norm}"
+    for kw in _YT_UNWANTED_VARIANTS:
+        if kw in cand_ctx and kw not in req_ctx:
+            score -= 3.5
+
+    if is_topic or "official audio" in c_full_norm:
+        score += 0.8
+
+    return round(score, 3)
+
+
+def _is_yt_mismatched(resolved_title: str, resolved_duration: int, track: dict[str, Any]) -> bool:
+    if (track.get("source") or "") == "youtube" or str(track.get("id") or "").startswith("yt_"):
+        return False
+    expected_dur = int(track.get("duration") or 0)
+    if expected_dur > 0 and resolved_duration > 0:
+        diff = abs(resolved_duration - expected_dur)
+        ratio = resolved_duration / expected_dur
+        if diff > 25 and (ratio > 1.3 or ratio < 0.75):
+            return True
+    t_clean = _strip_title_noise(track.get("title") or "")
+    t_tokens = [w for w in t_clean.split() if w]
+    distinctive = [w for w in t_tokens if w not in _YT_STOPWORDS and len(w) >= 2] or t_tokens
+    if distinctive and resolved_title:
+        c_tokens = set(_norm_match_text(resolved_title).split())
+        missing = [w for w in distinctive if w not in c_tokens]
+        if len(missing) / len(distinctive) >= 0.5:
+            return True
+    return False
+
+
+def _find_best_yt_id(track: dict[str, Any]) -> str:
+    artist = (track.get("artist") or "").strip()
+    title = (track.get("title") or "").strip()
+    expected_dur = int(track.get("duration") or 0)
+    clean_title = _PAREN_RE.sub("", title).strip() or title
+    flat_opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
+    candidates: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _run_flat(query: str, count: int) -> None:
+        try:
+            with yt_dlp.YoutubeDL(flat_opts) as ydl:
+                info = ydl.extract_info(f"ytsearch{count}:{query}", download=False)
+                for e in (info or {}).get("entries") or []:
+                    if e and e.get("id") and str(e["id"]) not in seen_ids:
+                        seen_ids.add(str(e["id"]))
+                        candidates.append(e)
+        except Exception:
+            pass
+
+    _run_flat(f'{artist} "{clean_title}" "Provided to YouTube"'.strip(), 6)
+    best_id, best_score = "", -1e9
+    for e in candidates:
+        sc = _score_yt_candidate(e, title, artist, expected_dur)
+        if sc > best_score:
+            best_score, best_id = sc, str(e["id"])
+    if best_id and best_score >= 8.5:
+        return best_id
+
+    _run_flat(f"{artist} - {clean_title} official audio".strip(), 8)
+    for e in candidates:
+        sc = _score_yt_candidate(e, title, artist, expected_dur)
+        if sc > best_score:
+            best_score, best_id = sc, str(e["id"])
+    return best_id
+
 _SERVER_STARTED = False
 _DB_LOCK = threading.RLock()
 
@@ -124,8 +277,130 @@ def get_local_ip() -> str:
 
 class MobileDB:
     def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
+        self.default_db_path = Path(db_path)
+        self.base_dir = self.default_db_path.parent
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        self.profiles_dir = self.base_dir / "profiles"
+        self.profiles_file = self.base_dir / "profiles.json"
+        self.db_path = self.default_db_path
+        self.active_profile_id = "default"
+        self._load_or_init_profiles()
         self._init_schema()
+
+    def _read_profiles(self) -> dict[str, Any]:
+        default_entry = {
+            "id": "default",
+            "name": "Principal",
+            "avatar_color": "#1e4fa3",
+            "db_file": self.default_db_path.name,
+            "created_at": time.time(),
+        }
+        if self.profiles_file.is_file():
+            try:
+                data = json.loads(self.profiles_file.read_text(encoding="utf-8"))
+                profs = data.get("profiles") or []
+                if isinstance(profs, list) and profs:
+                    if not any(p.get("id") == "default" for p in profs):
+                        profs.insert(0, default_entry)
+                    aid = str(data.get("active_id") or "default")
+                    if not any(p.get("id") == aid for p in profs):
+                        aid = "default"
+                    return {"active_id": aid, "profiles": profs}
+            except Exception:
+                pass
+        return {"active_id": "default", "profiles": [default_entry]}
+
+    def _write_profiles(self, reg: dict[str, Any]) -> None:
+        self.profiles_file.write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _profile_db(self, prof: dict[str, Any]) -> Path:
+        if prof.get("id") == "default":
+            return self.default_db_path
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
+        return self.profiles_dir / Path(prof.get("db_file") or f"{prof['id']}.db").name
+
+    def _load_or_init_profiles(self) -> None:
+        with _DB_LOCK:
+            reg = self._read_profiles()
+            if not self.profiles_file.is_file():
+                self._write_profiles(reg)
+            act = next((p for p in reg["profiles"] if p["id"] == reg["active_id"]), reg["profiles"][0])
+            self.active_profile_id = act["id"]
+            self.db_path = self._profile_db(act)
+
+    def list_profiles(self) -> dict[str, Any]:
+        with _DB_LOCK:
+            reg = self._read_profiles()
+            return {"active_id": self.active_profile_id, "profiles": reg["profiles"]}
+
+    def get_active_profile(self) -> dict[str, Any]:
+        with _DB_LOCK:
+            reg = self._read_profiles()
+            return next((p for p in reg["profiles"] if p["id"] == self.active_profile_id), reg["profiles"][0])
+
+    def create_profile(self, name: str, avatar_color: str = "#1e4fa3") -> dict[str, Any]:
+        pid = f"prof_{uuid.uuid4().hex[:8]}"
+        entry = {
+            "id": pid,
+            "name": (name or "").strip()[:40] or "Nuevo Perfil",
+            "avatar_color": (avatar_color or "#1e4fa3").strip()[:20],
+            "db_file": f"{pid}.db",
+            "created_at": time.time(),
+        }
+        with _DB_LOCK:
+            reg = self._read_profiles()
+            reg["profiles"].append(entry)
+            self._write_profiles(reg)
+        return entry
+
+    def update_profile(self, pid: str, name: str, avatar_color: str = "") -> dict[str, Any] | None:
+        with _DB_LOCK:
+            reg = self._read_profiles()
+            for p in reg["profiles"]:
+                if p["id"] == pid:
+                    if (name or "").strip():
+                        p["name"] = name.strip()[:40]
+                    if (avatar_color or "").strip():
+                        p["avatar_color"] = avatar_color.strip()[:20]
+                    self._write_profiles(reg)
+                    return p
+        return None
+
+    def switch_profile(self, pid: str) -> dict[str, Any] | None:
+        with _DB_LOCK:
+            reg = self._read_profiles()
+            target = next((p for p in reg["profiles"] if p["id"] == pid), None)
+            if not target:
+                return None
+            reg["active_id"] = target["id"]
+            self._write_profiles(reg)
+            self.active_profile_id = target["id"]
+            self.db_path = self._profile_db(target)
+            self._init_schema()
+            return target
+
+    def delete_profile(self, pid: str) -> bool:
+        if pid == "default":
+            return False
+        with _DB_LOCK:
+            reg = self._read_profiles()
+            target = next((p for p in reg["profiles"] if p["id"] == pid), None)
+            if not target:
+                return False
+            reg["profiles"] = [p for p in reg["profiles"] if p["id"] != pid]
+            if self.active_profile_id == pid:
+                reg["active_id"] = "default"
+                self.active_profile_id = "default"
+                self.db_path = self.default_db_path
+                self._init_schema()
+            self._write_profiles(reg)
+            dbf = self._profile_db(target)
+            for sfx in ("", "-wal", "-shm"):
+                try:
+                    Path(str(dbf) + sfx).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return True
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(str(self.db_path), check_same_thread=False)
@@ -194,6 +469,22 @@ class MobileDB:
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS artist_affinity (
+                    artist_key TEXT PRIMARY KEY,
+                    artist_name TEXT NOT NULL,
+                    score REAL DEFAULT 0.0,
+                    plays INTEGER DEFAULT 0,
+                    completes INTEGER DEFAULT 0,
+                    skips INTEGER DEFAULT 0,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS track_feedback (
+                    track_id TEXT PRIMARY KEY,
+                    completes INTEGER DEFAULT 0,
+                    skips INTEGER DEFAULT 0,
+                    dismissed INTEGER DEFAULT 0,
+                    last_event_at REAL NOT NULL
                 );
                 """
             )
@@ -287,6 +578,9 @@ class MobileDB:
                 "UPDATE tracks SET local_path=?, file_format=?, file_size=?, is_downloaded=1, updated_at=? WHERE id=?",
                 (path, fmt, size, time.time(), tid),
             )
+        tr = self.get_track(tid)
+        if tr:
+            self.record_feedback(tr, "download")
 
     def remove_download(self, tid: str) -> None:
         with _DB_LOCK, self._conn() as c:
@@ -308,9 +602,12 @@ class MobileDB:
         with _DB_LOCK, self._conn() as c:
             if c.execute("SELECT 1 FROM likes WHERE track_id=?", (tid,)).fetchone():
                 c.execute("DELETE FROM likes WHERE track_id=?", (tid,))
-                return False
-            c.execute("INSERT INTO likes VALUES (?, ?)", (tid, time.time()))
-            return True
+                liked = False
+            else:
+                c.execute("INSERT INTO likes VALUES (?, ?)", (tid, time.time()))
+                liked = True
+        self.record_feedback(saved, "like" if liked else "unlike")
+        return liked
 
     def get_likes(self) -> list[dict[str, Any]]:
         with _DB_LOCK, self._conn() as c:
@@ -406,6 +703,7 @@ class MobileDB:
         with _DB_LOCK, self._conn() as c:
             pos = c.execute("SELECT COALESCE(MAX(position),0)+1 FROM playlist_tracks WHERE playlist_id=?", (pid,)).fetchone()[0]
             c.execute("INSERT OR IGNORE INTO playlist_tracks VALUES (?, ?, ?, ?)", (pid, saved["id"], pos, now))
+        self.record_feedback(saved, "add_playlist")
         return self.get_playlist(pid)
 
     def remove_playlist_track(self, pid: str, tid: str) -> dict[str, Any] | None:
@@ -422,8 +720,75 @@ class MobileDB:
         with _DB_LOCK, self._conn() as c:
             c.execute("INSERT OR REPLACE INTO lyrics_cache VALUES (?, ?, ?, ?)", (tid, synced, plain, time.time()))
 
+    def record_feedback(self, track: dict[str, Any], event: str) -> dict[str, Any]:
+        weights = {
+            "like": 2.5,
+            "unlike": -1.5,
+            "complete": 1.5,
+            "download": 1.8,
+            "add_playlist": 1.8,
+            "skip": -0.8,
+            "dismiss": -1.0,
+        }
+        delta = weights.get(event)
+        if delta is None:
+            return {"recorded": False}
+        now = time.time()
+        tid = str(track.get("id") or "")
+        aname = (track.get("artist") or "").strip()
+        ak = _norm_artist_key(aname)
+        with _DB_LOCK, self._conn() as c:
+            if ak and aname.lower() not in ("youtube", "música local", "artista desconocido", "artista"):
+                row = c.execute("SELECT score, plays, completes, skips FROM artist_affinity WHERE artist_key=?", (ak,)).fetchone()
+                if row:
+                    ns = max(-8.0, min(25.0, float(row["score"]) + delta))
+                    c.execute(
+                        "UPDATE artist_affinity SET artist_name=?, score=?, plays=?, completes=?, skips=?, updated_at=? WHERE artist_key=?",
+                        (
+                            aname,
+                            ns,
+                            int(row["plays"]) + (1 if event in ("complete", "skip") else 0),
+                            int(row["completes"]) + (1 if event == "complete" else 0),
+                            int(row["skips"]) + (1 if event == "skip" else 0),
+                            now,
+                            ak,
+                        ),
+                    )
+                else:
+                    c.execute(
+                        "INSERT INTO artist_affinity VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            ak,
+                            aname,
+                            max(-8.0, min(25.0, delta)),
+                            1 if event in ("complete", "skip") else 0,
+                            1 if event == "complete" else 0,
+                            1 if event == "skip" else 0,
+                            now,
+                        ),
+                    )
+            if tid and event in ("complete", "skip", "dismiss"):
+                fr = c.execute("SELECT completes, skips, dismissed FROM track_feedback WHERE track_id=?", (tid,)).fetchone()
+                ci = 1 if event == "complete" else 0
+                si = 1 if event == "skip" else 0
+                di = 1 if event == "dismiss" else 0
+                if fr:
+                    c.execute(
+                        "UPDATE track_feedback SET completes=?, skips=?, dismissed=?, last_event_at=? WHERE track_id=?",
+                        (int(fr["completes"]) + ci, int(fr["skips"]) + si, int(fr["dismissed"]) + di, now, tid),
+                    )
+                else:
+                    c.execute("INSERT INTO track_feedback VALUES (?, ?, ?, ?, ?)", (tid, ci, si, di, now))
+        return {"recorded": True, "event": event, "artist_key": ak}
+
+    def reset_taste_profile(self) -> None:
+        with _DB_LOCK, self._conn() as c:
+            c.execute("DELETE FROM artist_affinity")
+            c.execute("DELETE FROM track_feedback")
+
     def get_taste_profile(self) -> dict[str, Any]:
         with _DB_LOCK, self._conn() as c:
+            aff_rows = c.execute("SELECT artist_key, artist_name, score, completes, skips FROM artist_affinity ORDER BY score DESC").fetchall()
             artist_rows = c.execute(
                 """
                 SELECT DISTINCT t.artist FROM tracks t JOIN likes l ON l.track_id = t.id
@@ -433,14 +798,142 @@ class MobileDB:
                 )
                 """
             ).fetchall()
-            recent_rows = c.execute(
-                "SELECT track_id FROM play_history ORDER BY played_at DESC LIMIT 30"
-            ).fetchall()
-        liked_artists = {k for r in artist_rows if (k := _norm_artist_key(r["artist"] or ""))}
+            recent_rows = c.execute("SELECT track_id FROM play_history ORDER BY played_at DESC LIMIT 30").fetchall()
+            fb_rows = c.execute("SELECT track_id, completes, skips, dismissed FROM track_feedback").fetchall()
+            likes_cnt = c.execute("SELECT COUNT(*) FROM likes").fetchone()[0]
+            plays_cnt = c.execute("SELECT COUNT(*) FROM play_history").fetchone()[0]
+
+        artist_scores: dict[str, float] = {}
+        artist_names: dict[str, str] = {}
+        tot_c, tot_s = 0, 0
+        for r in aff_rows:
+            ak = str(r["artist_key"])
+            artist_scores[ak] = float(r["score"])
+            artist_names[ak] = str(r["artist_name"])
+            tot_c += int(r["completes"] or 0)
+            tot_s += int(r["skips"] or 0)
+
+        liked_artists: set[str] = set()
+        for r in artist_rows:
+            nm = (r["artist"] or "").strip()
+            ak = _norm_artist_key(nm)
+            if ak:
+                liked_artists.add(ak)
+                if ak not in artist_scores:
+                    artist_scores[ak] = 2.0
+                    artist_names[ak] = nm
+        for ak, sc in artist_scores.items():
+            if sc >= 1.5:
+                liked_artists.add(ak)
+
+        disliked = {
+            str(r["track_id"])
+            for r in fb_rows
+            if int(r["dismissed"] or 0) >= 1 or (int(r["skips"] or 0) >= 2 and int(r["completes"] or 0) == 0)
+        }
+        top_artists = [
+            {"artist_key": ak, "artist_name": artist_names.get(ak, ak), "score": round(sc, 2)}
+            for ak, sc in sorted(artist_scores.items(), key=lambda kv: kv[1], reverse=True)
+            if sc > 0.4
+        ][:10]
+
         return {
             "liked_artists": liked_artists,
+            "artist_scores": artist_scores,
+            "disliked_track_ids": disliked,
             "recent_track_ids": {str(r["track_id"]) for r in recent_rows},
+            "top_artists": top_artists,
+            "stats": {
+                "likes_count": int(likes_cnt),
+                "total_plays": int(plays_cnt),
+                "learned_artists": len(top_artists),
+                "completes": tot_c,
+                "skips": tot_s,
+            },
         }
+
+    def export_profile_snapshot(self) -> dict[str, Any]:
+        prof = self.get_active_profile()
+        pls = [p for x in self.list_playlists() if (p := self.get_playlist(x["id"]))]
+        with _DB_LOCK, self._conn() as c:
+            aff = [dict(r) for r in c.execute("SELECT * FROM artist_affinity").fetchall()]
+            fb = [dict(r) for r in c.execute("SELECT * FROM track_feedback").fetchall()]
+
+        def _clean(t: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "id": t.get("id", ""), "title": t.get("title", ""), "artist": t.get("artist", ""),
+                "album": t.get("album", ""), "duration": int(t.get("duration") or 0),
+                "cover_url": t.get("cover_url", ""), "source": t.get("source", "online"),
+                "youtube_id": t.get("youtube_id", ""), "preview_url": t.get("preview_url", ""),
+            }
+
+        return {
+            "app": "DSoundPro", "schema_version": 1, "exported_at": time.time(),
+            "profile": {"name": prof.get("name", "Principal"), "avatar_color": prof.get("avatar_color", "#1e4fa3")},
+            "settings": self.get_settings(),
+            "likes": [_clean(t) for t in self.get_likes()],
+            "playlists": [{"name": p["name"], "description": p.get("description", ""), "cover_gradient": p.get("cover_gradient", ""), "tracks": [_clean(t) for t in (p.get("tracks") or [])]} for p in pls],
+            "history": [_clean(t) for t in self.get_recent(50)],
+            "artist_affinity": aff,
+            "track_feedback": fb,
+        }
+
+    def import_profile_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Archivo inválido")
+        st = payload.get("settings")
+        if isinstance(st, dict) and st:
+            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "crossfade", "autoplay_radio", "theme_color", "dynamic_ambient"}
+            flt = {k: v for k, v in st.items() if k in allowed}
+            if flt:
+                self.save_settings(flt)
+        likes_n = 0
+        for tr in payload.get("likes") or []:
+            if isinstance(tr, dict) and tr.get("id"):
+                s = self.upsert_track(tr)
+                with _DB_LOCK, self._conn() as c:
+                    c.execute("INSERT OR IGNORE INTO likes VALUES (?, ?)", (s["id"], time.time()))
+                likes_n += 1
+        by_name = {p["name"].strip().lower(): p["id"] for p in self.list_playlists()}
+        pls_n = 0
+        for pl in payload.get("playlists") or []:
+            if not isinstance(pl, dict) or not pl.get("name"):
+                continue
+            nm = str(pl["name"]).strip()
+            pid = by_name.get(nm.lower())
+            if not pid:
+                pid = self.create_playlist(nm, str(pl.get("description") or ""))["id"]
+                by_name[nm.lower()] = pid
+            for tr in pl.get("tracks") or []:
+                if isinstance(tr, dict) and tr.get("id"):
+                    self.add_playlist_track(pid, tr)
+            pls_n += 1
+        art_n = 0
+        now = time.time()
+        with _DB_LOCK, self._conn() as c:
+            for a in payload.get("artist_affinity") or []:
+                ak, an = str(a.get("artist_key") or "").strip(), str(a.get("artist_name") or "").strip()
+                if not ak or not an:
+                    continue
+                sc = max(-8.0, min(25.0, float(a.get("score") or 0.0)))
+                c.execute(
+                    """
+                    INSERT INTO artist_affinity VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(artist_key) DO UPDATE SET
+                        score=MAX(-8.0, MIN(25.0, (artist_affinity.score + excluded.score)/2.0)),
+                        plays=artist_affinity.plays+excluded.plays,
+                        completes=artist_affinity.completes+excluded.completes,
+                        skips=artist_affinity.skips+excluded.skips,
+                        updated_at=excluded.updated_at
+                    """,
+                    (ak, an, sc, int(a.get("plays") or 0), int(a.get("completes") or 0), int(a.get("skips") or 0), now),
+                )
+                art_n += 1
+            for fb in payload.get("track_feedback") or []:
+                tid = str(fb.get("track_id") or "").strip()
+                if tid:
+                    c.execute("INSERT OR REPLACE INTO track_feedback VALUES (?, ?, ?, ?, ?)", (tid, int(fb.get("completes") or 0), int(fb.get("skips") or 0), int(fb.get("dismissed") or 0), now))
+        return {"imported": True, "likes_imported": likes_n, "playlists_imported": pls_n, "artists_imported": art_n}
 
     def get_settings(self) -> dict[str, Any]:
         defaults: dict[str, Any] = {
@@ -514,7 +1007,12 @@ class MobileAppState:
         self.home_cache: dict[str, Any] = {}
         self.stream_cache: dict[str, dict[str, Any]] = {}
         self.radio_cache: dict[str, dict[str, Any]] = {}
+        self.for_you_cache: dict[str, Any] = {}
         self.jobs: dict[str, dict[str, Any]] = {}
+
+    def invalidate_radio_caches(self) -> None:
+        self.radio_cache.clear()
+        self.for_you_cache.clear()
 
     def _norm_dz(self, x: dict[str, Any]) -> dict[str, Any]:
         alb = x.get("album") or {}
@@ -778,6 +1276,8 @@ class MobileAppState:
         ex_keys = {str(x) for x in (exclude_keys or []) if x}
         taste = self.db.get_taste_profile()
         liked_artists: set[str] = taste["liked_artists"]
+        artist_scores: dict[str, float] = taste.get("artist_scores") or {}
+        disliked_ids: set[str] = taste.get("disliked_track_ids") or set()
         recent_ids: set[str] = taste["recent_track_ids"]
 
         merged: dict[str, dict[str, Any]] = {}
@@ -839,9 +1339,18 @@ class MobileAppState:
 
             consensus = min(0.55, max(0, len(sigs) - 1) * 0.30)
             pop = min(0.18, item["dz_rank"] / 4_000_000.0) if item["dz_rank"] > 0 else 0.0
-            taste_b = 0.18 if (item["artist_key"] and item["artist_key"] in liked_artists) else 0.0
-            rec_p = -0.45 if str(item["track"]["id"]) in recent_ids else 0.0
-            item["base_score"] = base + consensus + pop + taste_b + rec_p + random.uniform(0.0, 0.16)
+            ak = item["artist_key"]
+            if ak and ak in artist_scores:
+                ra = float(artist_scores[ak])
+                taste_b = (0.42 if ra >= 0 else 0.55) * math.tanh(ra / 4.5)
+            elif ak and ak in liked_artists:
+                taste_b = 0.20
+            else:
+                taste_b = 0.0
+            tid_s = str(item["track"]["id"])
+            dis_p = -1.10 if tid_s in disliked_ids else 0.0
+            rec_p = -0.45 if tid_s in recent_ids else 0.0
+            item["base_score"] = base + consensus + pop + taste_b + dis_p + rec_p + random.uniform(0.0, 0.16)
             item["same"] = same
             scored.append(item)
 
@@ -893,6 +1402,37 @@ class MobileAppState:
         reason = f"Basado en {seed_artist} • {seed_title}" if seed_artist else f"Basado en {seed_title}"
         return {"seed": seed, "mode": mode, "reason": reason, "tracks": self.db.enrich(selected)}
 
+    def generate_for_you(self, limit: int = 12) -> dict[str, Any]:
+        now = time.time()
+        pid = self.db.active_profile_id
+        cached = self.for_you_cache.get(pid)
+        if cached and now < cached.get("exp", 0):
+            return {"tracks": self.db.enrich(cached["tracks"]), "subtitle": cached["subtitle"], "based_on": cached["based_on"]}
+        taste = self.db.get_taste_profile()
+        top_artists = taste.get("top_artists") or []
+        seed_artists = [a["artist_name"] for a in top_artists[:3]]
+        seeds: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for tr in self.db.get_likes()[:6] + self.db.get_recent(6):
+            ak = _norm_artist_key(tr.get("artist") or "")
+            if ak and ak not in seen:
+                seen.add(ak)
+                seeds.append(tr)
+                if len(seeds) >= 3:
+                    break
+        for nm in seed_artists:
+            ak = _norm_artist_key(nm)
+            if ak and ak not in seen and len(seeds) < 3:
+                seen.add(ak)
+                seeds.append({"id": f"seed_{ak}", "title": nm, "artist": nm, "source": "online"})
+        if not seeds:
+            return {"tracks": [], "subtitle": "", "based_on": []}
+        res = self.generate_radio(seeds[0], mode="mix", limit=limit)
+        based = seed_artists[:3] or [s.get("artist", "") for s in seeds[:3] if s.get("artist")]
+        sub = f"Porque escuchas {', '.join(based[:3])}" if based else "Selección personalizada según tu historial"
+        self.for_you_cache[pid] = {"tracks": res["tracks"], "subtitle": sub, "based_on": based, "exp": now + 600}
+        return {"tracks": res["tracks"], "subtitle": sub, "based_on": based}
+
     def resolve_stream(self, track: dict[str, Any]) -> dict[str, Any]:
         tid = str(track["id"])
         cached = self.stream_cache.get(tid)
@@ -901,6 +1441,8 @@ class MobileAppState:
         ytid = (track.get("youtube_id") or "").strip()
         if not ytid and tid.startswith("yt_"):
             ytid = tid[3:]
+        if not ytid:
+            ytid = _find_best_yt_id(track)
         target = f"https://www.youtube.com/watch?v={ytid}" if ytid else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} official audio"
         opts = {"format": "bestaudio[ext=m4a]/bestaudio/best", "quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True, "geo_bypass": True}
         try:
@@ -911,6 +1453,12 @@ class MobileAppState:
                     info = entries[0] if entries else None
                 if not info:
                     raise RuntimeError("Sin fuente de audio")
+                if ytid and _is_yt_mismatched(str(info.get("title") or ""), int(info.get("duration") or 0), track):
+                    better_id = _find_best_yt_id(track)
+                    if better_id and better_id != ytid:
+                        info2 = ydl.extract_info(f"https://www.youtube.com/watch?v={better_id}", download=False)
+                        if info2:
+                            info = info2
                 url = info.get("url")
                 ext = (info.get("ext") or "m4a").lower()
                 if not url:
@@ -999,6 +1547,18 @@ class MobileAppState:
             ytid = (track.get("youtube_id") or "").strip()
             if not ytid and tid.startswith("yt_"):
                 ytid = tid[3:]
+            if not ytid:
+                ytid = _find_best_yt_id(track)
+            elif (track.get("source") or "") != "youtube" and not tid.startswith("yt_"):
+                try:
+                    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as chk:
+                        probe = chk.extract_info(f"https://www.youtube.com/watch?v={ytid}", download=False)
+                        if probe and _is_yt_mismatched(str(probe.get("title") or ""), int(probe.get("duration") or 0), track):
+                            better_id = _find_best_yt_id(track)
+                            if better_id:
+                                ytid = better_id
+                except Exception:
+                    pass
             target = f"https://www.youtube.com/watch?v={ytid}" if ytid else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} official audio"
             safe = sanitize_filename(f"{track.get('artist', 'Artista')} - {track.get('title', 'Cancion')}")
 
@@ -1234,6 +1794,19 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_json({"status": "ok", "app": "DSoundPro Android"})
         if path == "/api/home":
             return self._send_json(APP.get_home())
+        if path == "/api/for-you":
+            lim = int((qs.get("limit") or ["12"])[0])
+            return self._send_json(APP.generate_for_you(limit=max(4, min(24, lim))))
+        if path == "/api/taste":
+            tp = APP.db.get_taste_profile()
+            return self._send_json({"top_artists": tp["top_artists"], "stats": tp["stats"]})
+        if path == "/api/profiles":
+            return self._send_json(APP.db.list_profiles())
+        if path == "/api/profiles/export":
+            snap = APP.db.export_profile_snapshot()
+            pname = sanitize_filename(snap.get("profile", {}).get("name") or "perfil", max_len=40)
+            raw = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
+            return self._send_bytes(raw, "application/json; charset=utf-8", 200, {"Content-Disposition": f'attachment; filename="dsoundpro_perfil_{pname}.json"'})
         if path == "/api/search":
             q = (qs.get("q") or [""])[0]
             mode = (qs.get("mode") or ["all"])[0]
@@ -1363,6 +1936,35 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_json({"track": APP.db.upsert_track(body)})
         if path == "/api/tracks/play":
             return self._send_json({"track": APP.db.record_play(body)})
+        if path == "/api/tracks/feedback":
+            res = APP.db.record_feedback(body.get("track") or {}, str(body.get("event") or ""))
+            if body.get("event") in ("complete", "dismiss"):
+                APP.for_you_cache.pop(APP.db.active_profile_id, None)
+            return self._send_json(res)
+        if path == "/api/taste/reset":
+            APP.db.reset_taste_profile()
+            APP.invalidate_radio_caches()
+            return self._send_json({"reset": True})
+        if path == "/api/profiles":
+            created = APP.db.create_profile(body.get("name", "Nuevo Perfil"), body.get("avatar_color", "#1e4fa3"))
+            if body.get("switch", True):
+                APP.db.switch_profile(created["id"])
+                APP.invalidate_radio_caches()
+            return self._send_json({"profile": created, "profiles": APP.db.list_profiles(), "settings": APP.db.get_settings()})
+        if path == "/api/profiles/import":
+            try:
+                summary = APP.db.import_profile_snapshot(body)
+                APP.invalidate_radio_caches()
+                return self._send_json({**summary, "settings": APP.db.get_settings()})
+            except Exception as exc:
+                return self._send_json({"detail": str(exc)}, 400)
+        if path.startswith("/api/profiles/") and path.endswith("/switch"):
+            pid = unquote(path[len("/api/profiles/"):-len("/switch")])
+            act = APP.db.switch_profile(pid)
+            if not act:
+                return self._send_json({"detail": "Perfil no encontrado"}, 404)
+            APP.invalidate_radio_caches()
+            return self._send_json({"active_profile": act, "profiles": APP.db.list_profiles(), "settings": APP.db.get_settings()})
         if path == "/api/likes/toggle":
             return self._send_json({"track_id": body.get("id"), "is_liked": APP.db.toggle_like(body)})
         if path == "/api/playlists":
@@ -1410,6 +2012,10 @@ class DSoundHandler(BaseHTTPRequestHandler):
             pid = unquote(path[len("/api/playlists/"):])
             pl = APP.db.update_playlist(pid, body.get("name", ""), body.get("description", ""))
             return self._send_json({"playlist": pl}) if pl else self._send_json({"detail": "No encontrada"}, 404)
+        if path.startswith("/api/profiles/"):
+            pid = unquote(path[len("/api/profiles/"):])
+            up = APP.db.update_profile(pid, body.get("name", ""), body.get("avatar_color", ""))
+            return self._send_json({"profile": up, "profiles": APP.db.list_profiles()}) if up else self._send_json({"detail": "No encontrado"}, 404)
         self._send_json({"detail": "Not found"}, 404)
 
     def do_DELETE(self) -> None:
@@ -1424,6 +2030,15 @@ class DSoundHandler(BaseHTTPRequestHandler):
             pid = unquote(path[len("/api/playlists/"):])
             APP.db.delete_playlist(pid)
             return self._send_json({"deleted": True})
+        if path.startswith("/api/profiles/"):
+            pid = unquote(path[len("/api/profiles/"):])
+            if pid == "default":
+                return self._send_json({"detail": "No se puede eliminar Principal"}, 400)
+            ok = APP.db.delete_profile(pid)
+            if not ok:
+                return self._send_json({"detail": "No encontrado"}, 404)
+            APP.invalidate_radio_caches()
+            return self._send_json({"deleted": True, "profiles": APP.db.list_profiles(), "settings": APP.db.get_settings()})
         if path.startswith("/api/downloads/"):
             tid = unquote(path[len("/api/downloads/"):])
             t = APP.db.get_track(tid)

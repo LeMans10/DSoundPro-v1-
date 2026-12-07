@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
@@ -14,14 +16,169 @@ from .config import DB_PATH, ensure_directories
 
 _DB_LOCK = threading.RLock()
 
+_ARTIST_SPLIT_RE = re.compile(
+    r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\bx\b)\s*",
+    re.IGNORECASE,
+)
+
+
+def _normalize_artist_key(artist: str) -> str:
+    raw = unicodedata.normalize("NFKD", (artist or "").lower())
+    raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    raw = raw.replace(" - topic", "").strip()
+    primary = _ARTIST_SPLIT_RE.split(raw)[0] if raw else ""
+    primary = re.sub(r"^(?:official\s+)|(?:\s*(?:official|vevo))$", "", primary).strip()
+    return re.sub(r"[^a-z0-9]+", "", primary)
+
 
 class Database:
-    """Thread-safe SQLite database for tracks, playlists, likes, history, downloads, and settings."""
+    """Thread-safe SQLite database with multi-profile isolation, taste learning, and backup."""
 
     def __init__(self, db_path: Path = DB_PATH) -> None:
         ensure_directories()
-        self.db_path = db_path
+        self.default_db_path = Path(db_path)
+        self.base_dir = self.default_db_path.parent
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        self.profiles_dir = self.base_dir / "profiles"
+        self.profiles_file = self.base_dir / "profiles.json"
+        self.db_path = self.default_db_path
+        self._load_or_init_profiles()
         self._init_schema()
+
+    # --- Multi-Profile Registry (isolated SQLite file per profile) ---
+
+    def _read_profiles_registry(self) -> dict[str, Any]:
+        default_entry = {
+            "id": "default",
+            "name": "Principal",
+            "avatar_color": "#1e4fa3",
+            "db_file": self.default_db_path.name,
+            "created_at": time.time(),
+        }
+        if self.profiles_file.is_file():
+            try:
+                data = json.loads(self.profiles_file.read_text(encoding="utf-8"))
+                profiles = data.get("profiles") or []
+                if isinstance(profiles, list) and profiles:
+                    if not any(p.get("id") == "default" for p in profiles):
+                        profiles.insert(0, default_entry)
+                    active_id = str(data.get("active_id") or "default")
+                    if not any(p.get("id") == active_id for p in profiles):
+                        active_id = "default"
+                    return {"active_id": active_id, "profiles": profiles}
+            except Exception:
+                pass
+        return {"active_id": "default", "profiles": [default_entry]}
+
+    def _write_profiles_registry(self, registry: dict[str, Any]) -> None:
+        self.profiles_file.write_text(
+            json.dumps(registry, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def _profile_db_path(self, profile: dict[str, Any]) -> Path:
+        if profile.get("id") == "default":
+            return self.default_db_path
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
+        fname = profile.get("db_file") or f"{profile['id']}.db"
+        return self.profiles_dir / Path(fname).name
+
+    def _load_or_init_profiles(self) -> None:
+        with _DB_LOCK:
+            reg = self._read_profiles_registry()
+            if not self.profiles_file.is_file():
+                self._write_profiles_registry(reg)
+            active = next(
+                (p for p in reg["profiles"] if p["id"] == reg["active_id"]),
+                reg["profiles"][0],
+            )
+            self.active_profile_id = active["id"]
+            self.db_path = self._profile_db_path(active)
+
+    def list_profiles(self) -> dict[str, Any]:
+        with _DB_LOCK:
+            reg = self._read_profiles_registry()
+            return {
+                "active_id": self.active_profile_id,
+                "profiles": reg["profiles"],
+            }
+
+    def get_active_profile(self) -> dict[str, Any]:
+        with _DB_LOCK:
+            reg = self._read_profiles_registry()
+            return next(
+                (p for p in reg["profiles"] if p["id"] == self.active_profile_id),
+                reg["profiles"][0],
+            )
+
+    def create_profile(self, name: str, avatar_color: str = "#1e4fa3") -> dict[str, Any]:
+        clean_name = (name or "").strip()[:40] or "Nuevo Perfil"
+        pid = f"prof_{uuid.uuid4().hex[:8]}"
+        entry = {
+            "id": pid,
+            "name": clean_name,
+            "avatar_color": (avatar_color or "#1e4fa3").strip()[:20],
+            "db_file": f"{pid}.db",
+            "created_at": time.time(),
+        }
+        with _DB_LOCK:
+            reg = self._read_profiles_registry()
+            reg["profiles"].append(entry)
+            self._write_profiles_registry(reg)
+        return entry
+
+    def update_profile(
+        self, profile_id: str, name: str, avatar_color: str = ""
+    ) -> dict[str, Any] | None:
+        with _DB_LOCK:
+            reg = self._read_profiles_registry()
+            for p in reg["profiles"]:
+                if p["id"] == profile_id:
+                    if (name or "").strip():
+                        p["name"] = name.strip()[:40]
+                    if (avatar_color or "").strip():
+                        p["avatar_color"] = avatar_color.strip()[:20]
+                    self._write_profiles_registry(reg)
+                    return p
+        return None
+
+    def switch_profile(self, profile_id: str) -> dict[str, Any] | None:
+        with _DB_LOCK:
+            reg = self._read_profiles_registry()
+            target = next((p for p in reg["profiles"] if p["id"] == profile_id), None)
+            if not target:
+                return None
+            reg["active_id"] = target["id"]
+            self._write_profiles_registry(reg)
+            self.active_profile_id = target["id"]
+            self.db_path = self._profile_db_path(target)
+            self._init_schema()
+            return target
+
+    def delete_profile(self, profile_id: str) -> bool:
+        if profile_id == "default":
+            return False
+        with _DB_LOCK:
+            reg = self._read_profiles_registry()
+            target = next((p for p in reg["profiles"] if p["id"] == profile_id), None)
+            if not target:
+                return False
+            reg["profiles"] = [p for p in reg["profiles"] if p["id"] != profile_id]
+            if self.active_profile_id == profile_id:
+                reg["active_id"] = "default"
+                self.active_profile_id = "default"
+                self.db_path = self.default_db_path
+                self._init_schema()
+            self._write_profiles_registry(reg)
+            db_file = self._profile_db_path(target)
+            for suffix in ("", "-wal", "-shm"):
+                p = Path(str(db_file) + suffix)
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
+            return True
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
@@ -98,9 +255,28 @@ class Database:
                     value TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS artist_affinity (
+                    artist_key TEXT PRIMARY KEY,
+                    artist_name TEXT NOT NULL,
+                    score REAL DEFAULT 0.0,
+                    plays INTEGER DEFAULT 0,
+                    completes INTEGER DEFAULT 0,
+                    skips INTEGER DEFAULT 0,
+                    updated_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS track_feedback (
+                    track_id TEXT PRIMARY KEY,
+                    completes INTEGER DEFAULT 0,
+                    skips INTEGER DEFAULT 0,
+                    dismissed INTEGER DEFAULT 0,
+                    last_event_at REAL NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_history_played_at ON play_history(played_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_tracks_downloaded ON tracks(is_downloaded);
                 CREATE INDEX IF NOT EXISTS idx_playlist_pos ON playlist_tracks(playlist_id, position);
+                CREATE INDEX IF NOT EXISTS idx_affinity_score ON artist_affinity(score DESC);
                 """
             )
             # Default starter playlists if none exist
@@ -249,7 +425,10 @@ class Database:
                 (local_path, file_format, file_size, now, track_id),
             )
             row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
-            return self._row_to_track(row, self.get_liked_ids()) if row else None
+            track_dict = self._row_to_track(row, self.get_liked_ids()) if row else None
+        if track_dict:
+            self.record_feedback(track_dict, "download")
+        return track_dict
 
     def remove_download_flag(self, track_id: str) -> None:
         now = time.time()
@@ -292,12 +471,15 @@ class Database:
             existing = conn.execute("SELECT 1 FROM likes WHERE track_id = ?", (track_id,)).fetchone()
             if existing:
                 conn.execute("DELETE FROM likes WHERE track_id = ?", (track_id,))
-                return False
-            conn.execute(
-                "INSERT INTO likes (track_id, liked_at) VALUES (?, ?)",
-                (track_id, time.time()),
-            )
-            return True
+                liked = False
+            else:
+                conn.execute(
+                    "INSERT INTO likes (track_id, liked_at) VALUES (?, ?)",
+                    (track_id, time.time()),
+                )
+                liked = True
+        self.record_feedback(saved, "like" if liked else "unlike")
+        return liked
 
     def get_liked_tracks(self) -> list[dict[str, Any]]:
         with _DB_LOCK, self._connect() as conn:
@@ -464,6 +646,7 @@ class Database:
                 (playlist_id, saved["id"], pos, now),
             )
             conn.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", (now, playlist_id))
+        self.record_feedback(saved, "add_playlist")
         return self.get_playlist(playlist_id)
 
     def remove_track_from_playlist(self, playlist_id: str, track_id: str) -> dict[str, Any] | None:
@@ -495,12 +678,117 @@ class Database:
                 (track_id, synced, plain, time.time()),
             )
 
-    # --- Taste Profile (for Radio / Up Next personalization) ---
+    # --- Implicit & Explicit Taste Learning + Profile Backup ---
+
+    def record_feedback(self, track: dict[str, Any], event: str) -> dict[str, Any]:
+        """Update per-artist affinity and per-track feedback from implicit/explicit user signals."""
+        weights = {
+            "like": 2.5,
+            "unlike": -1.5,
+            "complete": 1.5,
+            "download": 1.8,
+            "add_playlist": 1.8,
+            "skip": -0.8,
+            "dismiss": -1.0,
+        }
+        delta = weights.get(event)
+        if delta is None:
+            return {"recorded": False}
+
+        now = time.time()
+        tid = str(track.get("id") or "")
+        artist_name = (track.get("artist") or "").strip()
+        artist_key = _normalize_artist_key(artist_name)
+
+        with _DB_LOCK, self._connect() as conn:
+            if artist_key and artist_name.lower() not in (
+                "youtube",
+                "música local",
+                "artista desconocido",
+                "artista",
+            ):
+                row = conn.execute(
+                    "SELECT score, plays, completes, skips FROM artist_affinity WHERE artist_key = ?",
+                    (artist_key,),
+                ).fetchone()
+                if row:
+                    new_score = max(-8.0, min(25.0, float(row["score"]) + delta))
+                    completes = int(row["completes"]) + (1 if event == "complete" else 0)
+                    skips = int(row["skips"]) + (1 if event == "skip" else 0)
+                    plays = int(row["plays"]) + (1 if event in ("complete", "skip") else 0)
+                    conn.execute(
+                        """
+                        UPDATE artist_affinity
+                        SET artist_name = ?, score = ?, plays = ?, completes = ?, skips = ?, updated_at = ?
+                        WHERE artist_key = ?
+                        """,
+                        (artist_name, new_score, plays, completes, skips, now, artist_key),
+                    )
+                else:
+                    init_score = max(-8.0, min(25.0, delta))
+                    conn.execute(
+                        """
+                        INSERT INTO artist_affinity (artist_key, artist_name, score, plays, completes, skips, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            artist_key,
+                            artist_name,
+                            init_score,
+                            1 if event in ("complete", "skip") else 0,
+                            1 if event == "complete" else 0,
+                            1 if event == "skip" else 0,
+                            now,
+                        ),
+                    )
+
+            if tid and event in ("complete", "skip", "dismiss"):
+                frow = conn.execute(
+                    "SELECT completes, skips, dismissed FROM track_feedback WHERE track_id = ?",
+                    (tid,),
+                ).fetchone()
+                c_inc = 1 if event == "complete" else 0
+                s_inc = 1 if event == "skip" else 0
+                d_inc = 1 if event == "dismiss" else 0
+                if frow:
+                    conn.execute(
+                        """
+                        UPDATE track_feedback
+                        SET completes = ?, skips = ?, dismissed = ?, last_event_at = ?
+                        WHERE track_id = ?
+                        """,
+                        (
+                            int(frow["completes"]) + c_inc,
+                            int(frow["skips"]) + s_inc,
+                            int(frow["dismissed"]) + d_inc,
+                            now,
+                            tid,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO track_feedback (track_id, completes, skips, dismissed, last_event_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (tid, c_inc, s_inc, d_inc, now),
+                    )
+
+        return {"recorded": True, "event": event, "artist_key": artist_key}
+
+    def reset_taste_profile(self) -> None:
+        """Clear learned affinity and track feedback while keeping playlists, likes, and downloads."""
+        with _DB_LOCK, self._connect() as conn:
+            conn.execute("DELETE FROM artist_affinity")
+            conn.execute("DELETE FROM track_feedback")
 
     def get_taste_profile(self) -> dict[str, Any]:
-        """Return lightweight local taste signals (liked/top artists & recently played track IDs)."""
+        """Return rich local taste profile: artist affinity scores, disliked tracks, recent plays, and summary stats."""
         with _DB_LOCK, self._connect() as conn:
-            artist_rows = conn.execute(
+            aff_rows = conn.execute(
+                "SELECT artist_key, artist_name, score, completes, skips FROM artist_affinity ORDER BY score DESC"
+            ).fetchall()
+            like_artist_rows = conn.execute(
                 """
                 SELECT DISTINCT t.artist FROM tracks t
                 INNER JOIN likes l ON l.track_id = t.id
@@ -513,22 +801,222 @@ class Database:
             recent_rows = conn.execute(
                 "SELECT track_id FROM play_history ORDER BY played_at DESC LIMIT 30"
             ).fetchall()
+            fb_rows = conn.execute(
+                "SELECT track_id, completes, skips, dismissed FROM track_feedback"
+            ).fetchall()
+            likes_cnt = conn.execute("SELECT COUNT(*) FROM likes").fetchone()[0]
+            plays_cnt = conn.execute("SELECT COUNT(*) FROM play_history").fetchone()[0]
 
-        import re
-        import unicodedata
+        artist_scores: dict[str, float] = {}
+        artist_names: dict[str, str] = {}
+        total_completes = 0
+        total_skips = 0
+        for r in aff_rows:
+            ak = str(r["artist_key"])
+            artist_scores[ak] = float(r["score"])
+            artist_names[ak] = str(r["artist_name"])
+            total_completes += int(r["completes"] or 0)
+            total_skips += int(r["skips"] or 0)
 
         liked_artists: set[str] = set()
-        for r in artist_rows:
-            raw = unicodedata.normalize("NFKD", (r["artist"] or "").lower())
-            raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
-            primary = re.split(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b)\s*", raw)[0]
-            key = re.sub(r"[^a-z0-9]+", "", primary)
-            if key:
-                liked_artists.add(key)
+        for r in like_artist_rows:
+            name = (r["artist"] or "").strip()
+            ak = _normalize_artist_key(name)
+            if ak:
+                liked_artists.add(ak)
+                if ak not in artist_scores:
+                    artist_scores[ak] = 2.0
+                    artist_names[ak] = name
+
+        for ak, sc in artist_scores.items():
+            if sc >= 1.5:
+                liked_artists.add(ak)
+
+        disliked_track_ids: set[str] = set()
+        for r in fb_rows:
+            if int(r["dismissed"] or 0) >= 1 or (
+                int(r["skips"] or 0) >= 2 and int(r["completes"] or 0) == 0
+            ):
+                disliked_track_ids.add(str(r["track_id"]))
+
+        top_artists = [
+            {"artist_key": ak, "artist_name": artist_names.get(ak, ak), "score": round(sc, 2)}
+            for ak, sc in sorted(artist_scores.items(), key=lambda kv: kv[1], reverse=True)
+            if sc > 0.4
+        ][:10]
 
         return {
             "liked_artists": liked_artists,
+            "artist_scores": artist_scores,
+            "disliked_track_ids": disliked_track_ids,
             "recent_track_ids": {str(r["track_id"]) for r in recent_rows},
+            "top_artists": top_artists,
+            "stats": {
+                "likes_count": int(likes_cnt),
+                "total_plays": int(plays_cnt),
+                "learned_artists": len(top_artists),
+                "completes": total_completes,
+                "skips": total_skips,
+            },
+        }
+
+    def export_profile_snapshot(self) -> dict[str, Any]:
+        """Export active profile's likes, playlists, tastes, history, and settings as portable JSON."""
+        profile = self.get_active_profile()
+        playlists_full = []
+        for pl in self.list_playlists():
+            full = self.get_playlist(pl["id"])
+            if full:
+                playlists_full.append(full)
+
+        with _DB_LOCK, self._connect() as conn:
+            aff = [dict(r) for r in conn.execute("SELECT * FROM artist_affinity").fetchall()]
+            fb = [dict(r) for r in conn.execute("SELECT * FROM track_feedback").fetchall()]
+
+        def _strip_local(tr: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "id": tr.get("id", ""),
+                "title": tr.get("title", ""),
+                "artist": tr.get("artist", ""),
+                "album": tr.get("album", ""),
+                "duration": int(tr.get("duration") or 0),
+                "cover_url": tr.get("cover_url", ""),
+                "source": tr.get("source", "online"),
+                "youtube_id": tr.get("youtube_id", ""),
+                "preview_url": tr.get("preview_url", ""),
+            }
+
+        return {
+            "app": "DSoundPro",
+            "schema_version": 1,
+            "exported_at": time.time(),
+            "profile": {
+                "name": profile.get("name", "Principal"),
+                "avatar_color": profile.get("avatar_color", "#1e4fa3"),
+            },
+            "settings": self.get_settings(),
+            "likes": [_strip_local(t) for t in self.get_liked_tracks()],
+            "playlists": [
+                {
+                    "name": pl.get("name", "Playlist"),
+                    "description": pl.get("description", ""),
+                    "cover_gradient": pl.get("cover_gradient", ""),
+                    "tracks": [_strip_local(t) for t in (pl.get("tracks") or [])],
+                }
+                for pl in playlists_full
+            ],
+            "history": [_strip_local(t) for t in self.get_recently_played(50)],
+            "artist_affinity": aff,
+            "track_feedback": fb,
+        }
+
+    def import_profile_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Merge a portable DSoundPro profile snapshot JSON into the currently active profile."""
+        if not isinstance(payload, dict):
+            raise ValueError("Archivo de perfil inválido.")
+
+        settings = payload.get("settings")
+        if isinstance(settings, dict) and settings:
+            allowed_keys = {
+                "download_format",
+                "download_bitrate",
+                "eq_preset",
+                "eq_gains",
+                "crossfade",
+                "autoplay_radio",
+                "theme_color",
+                "dynamic_ambient",
+            }
+            filtered = {k: v for k, v in settings.items() if k in allowed_keys}
+            if filtered:
+                self.save_settings(filtered)
+
+        likes_imported = 0
+        for tr in payload.get("likes") or []:
+            if isinstance(tr, dict) and tr.get("id"):
+                saved = self.upsert_track(tr)
+                with _DB_LOCK, self._connect() as conn:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO likes (track_id, liked_at) VALUES (?, ?)",
+                        (saved["id"], time.time()),
+                    )
+                likes_imported += 1
+
+        existing_pl_by_name = {p["name"].strip().lower(): p["id"] for p in self.list_playlists()}
+        playlists_imported = 0
+        for pl in payload.get("playlists") or []:
+            if not isinstance(pl, dict) or not pl.get("name"):
+                continue
+            pname = str(pl["name"]).strip()
+            pid = existing_pl_by_name.get(pname.lower())
+            if not pid:
+                created = self.create_playlist(
+                    pname,
+                    str(pl.get("description") or ""),
+                    str(pl.get("cover_gradient") or ""),
+                )
+                pid = created["id"]
+                existing_pl_by_name[pname.lower()] = pid
+            for tr in pl.get("tracks") or []:
+                if isinstance(tr, dict) and tr.get("id"):
+                    self.add_track_to_playlist(pid, tr)
+            playlists_imported += 1
+
+        artists_imported = 0
+        now = time.time()
+        with _DB_LOCK, self._connect() as conn:
+            for a in payload.get("artist_affinity") or []:
+                ak = str(a.get("artist_key") or "").strip()
+                aname = str(a.get("artist_name") or "").strip()
+                if not ak or not aname:
+                    continue
+                sc = max(-8.0, min(25.0, float(a.get("score") or 0.0)))
+                conn.execute(
+                    """
+                    INSERT INTO artist_affinity (artist_key, artist_name, score, plays, completes, skips, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(artist_key) DO UPDATE SET
+                        score = MAX(-8.0, MIN(25.0, (artist_affinity.score + excluded.score) / 2.0)),
+                        plays = artist_affinity.plays + excluded.plays,
+                        completes = artist_affinity.completes + excluded.completes,
+                        skips = artist_affinity.skips + excluded.skips,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        ak,
+                        aname,
+                        sc,
+                        int(a.get("plays") or 0),
+                        int(a.get("completes") or 0),
+                        int(a.get("skips") or 0),
+                        now,
+                    ),
+                )
+                artists_imported += 1
+
+            for fb in payload.get("track_feedback") or []:
+                tid = str(fb.get("track_id") or "").strip()
+                if not tid:
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO track_feedback (track_id, completes, skips, dismissed, last_event_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        tid,
+                        int(fb.get("completes") or 0),
+                        int(fb.get("skips") or 0),
+                        int(fb.get("dismissed") or 0),
+                        now,
+                    ),
+                )
+
+        return {
+            "imported": True,
+            "likes_imported": likes_imported,
+            "playlists_imported": playlists_imported,
+            "artists_imported": artists_imported,
         }
 
     # --- Settings ---

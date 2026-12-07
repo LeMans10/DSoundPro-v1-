@@ -9,11 +9,11 @@ const THEME_PALETTES = [
     id: "indigo",
     name: "Azul Índigo",
     tag: "Predeterminado",
-    accent: "#6366f1",
-    bright: "#818cf8",
-    deep: "#3730a3",
-    rgb: "99, 102, 241",
-    brightRgb: "129, 140, 248",
+    accent: "#1e4fa3",
+    bright: "#467ee0",
+    deep: "#0b2254",
+    rgb: "30, 79, 163",
+    brightRgb: "70, 126, 224",
     contrast: "#ffffff",
   },
   {
@@ -74,6 +74,10 @@ const state = {
   searchMode: "all", // "all" | "youtube"
   searchResults: null,
   homeData: null,
+  forYouData: null,
+  tasteSummary: null,
+  profiles: [],
+  activeProfileId: "default",
   playlists: [],
   likedIds: new Set(),
   likedTracks: [],
@@ -121,6 +125,7 @@ const state = {
 
   // Track registry for clean DOM click delegation
   trackMap: new Map(),
+  _playTracker: { trackId: null, completedSent: false },
 };
 
 const audioEngine = new AudioEngine();
@@ -264,6 +269,83 @@ function setAmbientFromTrack(track) {
 // Initialization & Data Sync
 // --------------------------------------------------------------------------
 
+async function syncAllAppData(opts = {}) {
+  const [homeData, likesRes, dlRes, settingsRes, profRes] = await Promise.all([
+    API.getHome(),
+    API.getLikes(),
+    API.getDownloads(),
+    API.getSettings(),
+    API.getProfiles().catch(() => ({ active_id: "default", profiles: [{ id: "default", name: "Principal", avatar_color: "#1e4fa3" }] })),
+  ]);
+  state.homeData = homeData;
+  state.playlists = homeData.playlists || [];
+  state.likedTracks = likesRes.tracks || [];
+  state.likedIds = new Set(state.likedTracks.map((t) => t.id));
+  state.downloadedTracks = dlRes.tracks || [];
+  state.downloadJobs = dlRes.jobs || [];
+  state.profiles = profRes.profiles || [];
+  state.activeProfileId = profRes.active_id || "default";
+  state.settings = {
+    download_format: "mp3",
+    download_bitrate: "320",
+    eq_preset: "Flat",
+    eq_gains: [0, 0, 0, 0, 0],
+    autoplay_radio: true,
+    theme_color: DEFAULT_THEME_ID,
+    dynamic_ambient: false,
+    ...(settingsRes.settings || {}),
+  };
+  applyThemeColor(state.settings.theme_color || DEFAULT_THEME_ID);
+
+  // Apply saved EQ settings
+  if (state.settings.eq_preset && EQ_PRESETS[state.settings.eq_preset]) {
+    audioEngine.applyPreset(state.settings.eq_preset);
+  } else if (Array.isArray(state.settings.eq_gains)) {
+    state.settings.eq_gains.forEach((g, i) => audioEngine.setBandGain(i, g));
+  }
+
+  updateTopbarProfileUI();
+  renderSidebarPlaylists();
+  updateDownloadBadge();
+  renderCurrentView();
+  maybeStartDownloadPolling();
+
+  // Load personalized "Recomendado para ti" & taste summary in parallel (non-blocking)
+  if (!opts.skipForYou) {
+    loadForYouAsync();
+  }
+}
+
+async function loadForYouAsync() {
+  try {
+    const data = await API.getForYou(12);
+    state.forYouData = data;
+    if (state.view === "home") {
+      renderHomeView($("#main-content"));
+    }
+  } catch (_) {}
+}
+
+function getActiveProfileObj() {
+  return (
+    state.profiles.find((p) => p.id === state.activeProfileId) ||
+    state.profiles[0] || { id: "default", name: "Principal", avatar_color: "#1e4fa3" }
+  );
+}
+
+function updateTopbarProfileUI() {
+  const prof = getActiveProfileObj();
+  const av = $("#topbar-profile-avatar");
+  const nm = $("#topbar-profile-name");
+  if (av) {
+    av.textContent = (prof.name || "P").trim().charAt(0).toUpperCase() || "P";
+    av.style.background = prof.avatar_color || "var(--accent)";
+  }
+  if (nm) {
+    nm.textContent = prof.name || "Principal";
+  }
+}
+
 async function initApp() {
   // Apply cached theme immediately before network calls for zero color flash
   let initialTheme = DEFAULT_THEME_ID;
@@ -278,32 +360,7 @@ async function initApp() {
   audioEngine.registerVisualizer($("#fs-visualizer"));
 
   try {
-    const [homeData, likesRes, dlRes, settingsRes] = await Promise.all([
-      API.getHome(),
-      API.getLikes(),
-      API.getDownloads(),
-      API.getSettings(),
-    ]);
-    state.homeData = homeData;
-    state.playlists = homeData.playlists || [];
-    state.likedTracks = likesRes.tracks || [];
-    state.likedIds = new Set(state.likedTracks.map((t) => t.id));
-    state.downloadedTracks = dlRes.tracks || [];
-    state.downloadJobs = dlRes.jobs || [];
-    state.settings = { ...state.settings, ...(settingsRes.settings || {}) };
-    applyThemeColor(state.settings.theme_color || DEFAULT_THEME_ID);
-
-    // Apply saved EQ settings
-    if (state.settings.eq_preset && EQ_PRESETS[state.settings.eq_preset]) {
-      audioEngine.applyPreset(state.settings.eq_preset);
-    } else if (Array.isArray(state.settings.eq_gains)) {
-      state.settings.eq_gains.forEach((g, i) => audioEngine.setBandGain(i, g));
-    }
-
-    renderSidebarPlaylists();
-    updateDownloadBadge();
-    renderCurrentView();
-    maybeStartDownloadPolling();
+    await syncAllAppData();
   } catch (err) {
     $("#main-content").innerHTML = `
       <div class="empty-state">
@@ -408,7 +465,7 @@ async function renderCurrentView() {
   } else if (state.view === "playlist") {
     await renderPlaylistView(main, state.activePlaylistId);
   } else if (state.view === "settings") {
-    renderSettingsView(main);
+    await renderSettingsView(main);
   }
 }
 
@@ -421,9 +478,12 @@ function renderHomeView(container) {
   const trending = data.trending || [];
   const artists = data.top_artists || [];
   const mixes = data.curated_mixes || [];
+  const forYouTracks = state.forYouData?.tracks || [];
+  const forYouSub = state.forYouData?.subtitle || "";
 
   recent.forEach(registerTrack);
   trending.forEach(registerTrack);
+  forYouTracks.forEach(registerTrack);
 
   // Quick picks: liked + playlists + recent tracks (up to 6)
   const quickCards = [
@@ -486,6 +546,24 @@ function renderHomeView(container) {
         : ""
     }
 
+    ${
+      forYouTracks.length
+        ? `
+      <section class="section-block">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">Recomendado para ti</h2>
+            ${forYouSub ? `<p class="greeting-sub" style="margin-top:2px">${esc(forYouSub)}</p>` : ""}
+          </div>
+          <button class="section-link" id="btn-play-for-you">Reproducir mix</button>
+        </div>
+        <div class="cards-grid">
+          ${forYouTracks.slice(0, 8).map((t) => renderTrackCard(t, "foryou")).join("")}
+        </div>
+      </section>`
+        : ""
+    }
+
     <section class="section-block">
       <div class="section-head">
         <h2 class="section-title">Mixes hechos para ti</h2>
@@ -541,6 +619,12 @@ function renderHomeView(container) {
     }
   `;
 
+  const playForYouBtn = $("#btn-play-for-you", container);
+  if (playForYouBtn) {
+    playForYouBtn.onclick = () => {
+      if (forYouTracks.length) playTrack(forYouTracks[0], forYouTracks, { sourceLabel: "Recomendado para ti" });
+    };
+  }
   const playTrendingBtn = $("#btn-play-all-trending", container);
   if (playTrendingBtn) {
     playTrendingBtn.onclick = () => {
@@ -956,8 +1040,8 @@ async function renderDownloadsView(container) {
   };
 }
 
-// --- SETTINGS & CUSTOMIZATION VIEW ---
-function renderSettingsView(container) {
+// --- SETTINGS, PROFILES, TASTE LEARNING & BACKUP VIEW ---
+async function renderSettingsView(container) {
   const currentTheme = state.settings.theme_color || DEFAULT_THEME_ID;
   const autoplayOn = state.settings.autoplay_radio !== false;
   const dynamicAmbient = Boolean(state.settings.dynamic_ambient);
@@ -967,11 +1051,25 @@ function renderSettingsView(container) {
     { id: "artist", label: "Más del artista" },
   ];
 
+  // Fetch fresh taste summary + profiles
+  const [tasteRes, profRes] = await Promise.all([
+    API.getTasteSummary().catch(() => ({ top_artists: [], stats: {} })),
+    API.getProfiles().catch(() => ({ active_id: state.activeProfileId, profiles: state.profiles })),
+  ]);
+  state.tasteSummary = tasteRes;
+  state.profiles = profRes.profiles || state.profiles;
+  state.activeProfileId = profRes.active_id || state.activeProfileId;
+  updateTopbarProfileUI();
+
+  const topArtists = tasteRes.top_artists || [];
+  const stats = tasteRes.stats || {};
+  const activeProf = getActiveProfileObj();
+
   container.innerHTML = `
     <div class="greeting-header">
       <div>
         <h1 class="greeting-title">Configuración y Personalización</h1>
-        <p class="greeting-sub">Personaliza el color de DSoundPro, el comportamiento de la radio y tus descargas.</p>
+        <p class="greeting-sub">Personaliza colores, administra perfiles locales independientes y respalda tus gustos.</p>
       </div>
     </div>
 
@@ -1010,6 +1108,69 @@ function renderSettingsView(container) {
           <button class="autoplay-switch ${dynamicAmbient ? "on" : ""}" id="btn-set-dynamic-ambient" role="switch" aria-checked="${dynamicAmbient}">
             <span class="autoplay-knob"></span>
           </button>
+        </div>
+      </section>
+
+      <section class="settings-card">
+        <div class="settings-card-head" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div>
+            <h2>Perfiles Locales y Algoritmo de Gustos</h2>
+            <p>Cada perfil guarda sus propios gustos, playlists, Me Gusta, historial y color de tema (100% privados en tu dispositivo).</p>
+          </div>
+          <button class="pill-btn accent-pill" id="btn-set-new-profile">+ Nuevo Perfil</button>
+        </div>
+
+        <div class="profiles-grid">
+          ${state.profiles
+            .map((p) => {
+              const isAct = p.id === state.activeProfileId;
+              const initial = (p.name || "P").trim().charAt(0).toUpperCase() || "P";
+              return `
+                <div class="profile-card ${isAct ? "active" : ""}" data-switch-profile="${esc(p.id)}">
+                  <div class="profile-card-avatar" style="background:${esc(p.avatar_color || "#1e4fa3")}">${esc(initial)}</div>
+                  <div class="profile-card-meta">
+                    <div class="profile-card-name">${esc(p.name)}</div>
+                    <div class="profile-card-sub">${isAct ? "Activo ahora" : "Tocar para cambiar"}</div>
+                  </div>
+                  ${
+                    p.id !== "default"
+                      ? `<button class="icon-btn-sm" data-del-profile="${esc(p.id)}" title="Eliminar perfil">&times;</button>`
+                      : ""
+                  }
+                </div>`;
+            })
+            .join("")}
+        </div>
+
+        <div class="taste-summary-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap">
+            <strong style="font-size:0.86rem">Perfil musical aprendido de "${esc(activeProf.name)}"</strong>
+            <button class="section-link" id="btn-reset-taste">Reiniciar algoritmo de gustos</button>
+          </div>
+          <div class="taste-stats-row">
+            <span>Me Gusta: <strong>${stats.likes_count || 0}</strong></span>
+            <span>Reproducciones: <strong>${stats.total_plays || 0}</strong></span>
+            <span>Escuchas completas: <strong>${stats.completes || 0}</strong></span>
+            <span>Skips evitados: <strong>${stats.skips || 0}</strong></span>
+          </div>
+          ${
+            topArtists.length
+              ? `<div class="taste-chips">${topArtists
+                  .map((a) => `<span class="taste-chip">${esc(a.artist_name)}</span>`)
+                  .join("")}</div>`
+              : `<p style="font-size:0.78rem;color:var(--text-muted)">Aún estamos conociendo tus gustos. Escucha canciones completas o dale ♥ y verás aquí tus artistas favoritos.</p>`
+          }
+        </div>
+
+        <div class="settings-row" style="margin-top:14px">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Respaldo y Sincronización (PC ↔ Android)</div>
+            <div class="settings-row-sub">Exporta tus gustos, Me Gusta, playlists y tema en un archivo <code>.json</code> para llevarlo a otro dispositivo.</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="pill-btn ghost-pill" id="btn-export-profile">⬇ Exportar (.json)</button>
+            <button class="pill-btn ghost-pill" id="btn-import-profile">⬆ Importar (.json)</button>
+          </div>
         </div>
       </section>
 
@@ -1096,6 +1257,49 @@ function renderSettingsView(container) {
     };
   });
 
+  $("#btn-set-new-profile", container).onclick = openCreateProfileModal;
+
+  $$("[data-switch-profile]", container).forEach((card) => {
+    card.onclick = async (e) => {
+      if (e.target.closest("[data-del-profile]")) return;
+      const pid = card.dataset.switchProfile;
+      if (pid === state.activeProfileId) return;
+      await performProfileSwitch(pid);
+    };
+  });
+
+  $$("[data-del-profile]", container).forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      const pid = btn.dataset.delProfile;
+      const target = state.profiles.find((p) => p.id === pid);
+      if (!confirm(`¿Eliminar el perfil "${target?.name || pid}" y sus gustos/playlists?`)) return;
+      await API.deleteProfile(pid);
+      showToast("Perfil eliminado");
+      await syncAllAppData();
+    };
+  });
+
+  $("#btn-reset-taste", container).onclick = async () => {
+    if (!confirm("¿Reiniciar el algoritmo de gustos de este perfil? (Tus playlists y descargas se conservan)")) return;
+    await API.resetTaste();
+    state.forYouData = null;
+    showToast("Algoritmo de gustos reiniciado");
+    await renderSettingsView(container);
+  };
+
+  $("#btn-export-profile", container).onclick = () => {
+    const a = document.createElement("a");
+    a.href = "/api/profiles/export";
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast("Exportando perfil (.json)...");
+  };
+
+  $("#btn-import-profile", container).onclick = () => $("#profile-import-input").click();
+
   $("#btn-set-dynamic-ambient", container).onclick = async () => {
     const nextVal = !Boolean(state.settings.dynamic_ambient);
     state.settings.dynamic_ambient = nextVal;
@@ -1150,6 +1354,119 @@ function renderSettingsView(container) {
     state.settings.download_bitrate = e.target.value;
     await API.saveSettings({ download_bitrate: e.target.value });
     showToast(`Calidad de descarga: ${e.target.value} kbps`);
+  };
+}
+
+async function performProfileSwitch(profileId) {
+  try {
+    const res = await API.switchProfile(profileId);
+    state.forYouData = null;
+    state.radio.requestSeq += 1;
+    showToast(`Perfil activo: ${res.active_profile?.name || "Perfil"}`);
+    await syncAllAppData();
+  } catch (err) {
+    showToast(`No se pudo cambiar de perfil: ${err.message}`);
+  }
+}
+
+function openCreateProfileModal() {
+  const colors = ["#1e4fa3", "#1ed760", "#f9a8d4", "#9333ea", "#ff0033", "#06b6d4", "#f97316"];
+  let pickedColor = colors[0];
+  openModal(`
+    <div class="modal-header">
+      <h3>Nuevo Perfil Local</h3>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:14px">
+      Tendrá su propio algoritmo de gustos, Me Gusta, playlists y color de tema separados.
+    </p>
+    <form id="form-new-profile">
+      <div class="form-field">
+        <label>Nombre del perfil</label>
+        <input type="text" id="prof-name-in" required placeholder="Ej. Invitado, Trabajo, Gym..." maxlength="40" />
+      </div>
+      <div class="form-field">
+        <label>Color de avatar</label>
+        <div class="avatar-color-picks">
+          ${colors
+            .map(
+              (c, i) =>
+                `<button type="button" class="avatar-color-dot ${i === 0 ? "active" : ""}" data-prof-color="${c}" style="background:${c}"></button>`
+            )
+            .join("")}
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px">
+        <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="pill-btn accent-pill">Crear y activar</button>
+      </div>
+    </form>
+  `);
+  $("#prof-name-in").focus();
+  $$("[data-prof-color]", $("#modal-card")).forEach((dot) => {
+    dot.onclick = () => {
+      pickedColor = dot.dataset.profColor;
+      $$("[data-prof-color]", $("#modal-card")).forEach((d) => d.classList.toggle("active", d === dot));
+    };
+  });
+  $("#form-new-profile").onsubmit = async (e) => {
+    e.preventDefault();
+    const name = $("#prof-name-in").value.trim();
+    if (!name) return;
+    await API.createProfile(name, pickedColor, true);
+    closeModal();
+    state.forYouData = null;
+    showToast(`Perfil "${name}" creado y activado`);
+    await syncAllAppData();
+  };
+}
+
+function openProfileSwitcherModal() {
+  openModal(`
+    <div class="modal-header">
+      <h3>Cambiar Perfil</h3>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <p style="font-size:0.8rem;color:var(--text-secondary);margin-bottom:12px">
+      Cada perfil mantiene sus gustos, playlists y apariencia por separado.
+    </p>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+      ${state.profiles
+        .map((p) => {
+          const isAct = p.id === state.activeProfileId;
+          const initial = (p.name || "P").trim().charAt(0).toUpperCase() || "P";
+          return `
+            <button class="profile-card ${isAct ? "active" : ""}" data-modal-switch-prof="${esc(p.id)}" style="width:100%;text-align:left">
+              <div class="profile-card-avatar" style="background:${esc(p.avatar_color || "#1e4fa3")}">${esc(initial)}</div>
+              <div class="profile-card-meta">
+                <div class="profile-card-name">${esc(p.name)}</div>
+                <div class="profile-card-sub">${isAct ? "Activo ahora" : "Cambiar a este perfil"}</div>
+              </div>
+            </button>`;
+        })
+        .join("")}
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="pill-btn accent-pill" style="flex:1;justify-content:center" id="btn-modal-new-prof">+ Nuevo perfil</button>
+      <button class="pill-btn ghost-pill" id="btn-modal-go-settings">Gestionar</button>
+    </div>
+  `);
+  $$("[data-modal-switch-prof]", $("#modal-card")).forEach((btn) => {
+    btn.onclick = async () => {
+      const pid = btn.dataset.modalSwitchProf;
+      closeModal();
+      if (pid !== state.activeProfileId) {
+        await performProfileSwitch(pid);
+      }
+    };
+  });
+  $("#btn-modal-new-prof").onclick = () => {
+    closeModal();
+    openCreateProfileModal();
+  };
+  $("#btn-modal-go-settings").onclick = () => {
+    closeModal();
+    navigate("settings");
   };
 }
 
@@ -1218,8 +1535,22 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
 // Playback Engine, Queue Controller & Algorithmic "Up Next" Radio
 // --------------------------------------------------------------------------
 
+function evaluateSkipBeforeSwitch(nextTrackId) {
+  const prev = state.currentTrack;
+  if (!prev || prev.id === nextTrackId) return;
+  if (state._playTracker.trackId === prev.id && state._playTracker.completedSent) return;
+  const cur = audio.currentTime || 0;
+  const dur = Number.isFinite(audio.duration) ? audio.duration : prev.duration || 0;
+  if (cur >= 2.0 && cur <= 22.0 && (!dur || cur / dur < 0.3)) {
+    API.sendTrackFeedback(prev, "skip").catch(() => {});
+  }
+}
+
 async function playTrack(track, contextList = null, opts = {}) {
   if (!track) return;
+  if (!opts.skipCheckBypass) {
+    evaluateSkipBeforeSwitch(track.id);
+  }
   registerTrack(track);
 
   let shouldTriggerRadio = false;
@@ -1264,6 +1595,7 @@ async function playTrack(track, contextList = null, opts = {}) {
   }
 
   state.currentTrack = state.queue[state.queueIndex] || track;
+  state._playTracker = { trackId: state.currentTrack.id, completedSent: false };
   state.isBuffering = true;
   state.isPlaying = false;
   setAmbientFromTrack(state.currentTrack);
@@ -1585,9 +1917,29 @@ function bindAudioEvents() {
     $("#mini-progress-fill").style.width = `${pct}%`;
 
     syncActiveLyric(cur);
+
+    // Implicit positive taste learning: listened >= 70% or >= 90s
+    if (
+      state.currentTrack &&
+      state._playTracker.trackId === state.currentTrack.id &&
+      !state._playTracker.completedSent &&
+      (cur >= 90 || (dur > 30 && cur / dur >= 0.7))
+    ) {
+      state._playTracker.completedSent = true;
+      API.sendTrackFeedback(state.currentTrack, "complete").catch(() => {});
+    }
   });
 
   audio.addEventListener("ended", () => {
+    if (
+      state.currentTrack &&
+      state._playTracker.trackId === state.currentTrack.id &&
+      !state._playTracker.completedSent &&
+      (audio.currentTime || 0) > 10
+    ) {
+      state._playTracker.completedSent = true;
+      API.sendTrackFeedback(state.currentTrack, "complete").catch(() => {});
+    }
     if (audioEngine.sleepEndOfTrack) {
       audioEngine.sleepEndOfTrack = false;
       audioEngine.sleepLabel = "Apagado";
@@ -1902,7 +2254,7 @@ function renderQueueInto(container) {
       <div class="playlist-mini-item active" style="margin-bottom:16px">
         <div class="playlist-mini-art"><img src="${esc(cur.cover_url || FALLBACK_COVER)}" alt="" /></div>
         <div class="playlist-mini-meta" style="flex:1;min-width:0">
-          <span class="playlist-mini-title" style="color:var(--accent)">${esc(cur.title)}</span>
+          <span class="playlist-mini-title" style="color:var(--accent-bright)">${esc(cur.title)}</span>
           <span class="playlist-mini-sub">${esc(cur.artist)}</span>
         </div>
       </div>`
@@ -2355,6 +2707,31 @@ function bindGlobalEvents() {
   $("#btn-import-top").onclick = () => $("#local-file-input").click();
   const openSettingsBtn = $("#btn-open-settings");
   if (openSettingsBtn) openSettingsBtn.onclick = () => navigate("settings");
+  const profPill = $("#btn-profile-pill");
+  if (profPill) profPill.onclick = openProfileSwitcherModal;
+
+  // Profile JSON Backup Import
+  const profImportIn = $("#profile-import-input");
+  if (profImportIn) {
+    profImportIn.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const json = JSON.parse(text);
+        const res = await API.importProfileJson(json);
+        showToast(
+          `✓ Perfil importado (${res.likes_imported || 0} Me Gusta, ${res.playlists_imported || 0} playlists, ${res.artists_imported || 0} artistas)`
+        );
+        state.forYouData = null;
+        await syncAllAppData();
+      } catch (err) {
+        showToast(`Error importando perfil: ${err.message}`);
+      } finally {
+        e.target.value = "";
+      }
+    });
+  }
 
   // Local file upload
   $("#local-file-input").addEventListener("change", async (e) => {
@@ -2627,7 +3004,10 @@ function bindGlobalEvents() {
       e.stopPropagation();
       const idx = Number(rmQueueBtn.dataset.removeQueue);
       if (idx > state.queueIndex && idx < state.queue.length) {
-        state.queue.splice(idx, 1);
+        const [removed] = state.queue.splice(idx, 1);
+        if (removed && removed._queueKind === "radio") {
+          API.sendTrackFeedback(removed, "dismiss").catch(() => {});
+        }
         renderRightPanelIfOpen();
         renderFsExtraIfOpen();
         maybeRefillRadioQueue();

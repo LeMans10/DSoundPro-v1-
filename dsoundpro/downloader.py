@@ -20,7 +20,7 @@ from PIL import Image
 
 from .config import DOWNLOADS_DIR, ensure_directories, get_ffmpeg_path, sanitize_filename
 from .database import Database
-from .music_engine import USER_AGENT
+from .music_engine import USER_AGENT, find_best_youtube_id_sync, is_resolved_audio_mismatched
 
 
 class DownloadManager:
@@ -170,6 +170,23 @@ class DownloadManager:
         youtube_id = (track.get("youtube_id") or "").strip()
         if not youtube_id and track_id.startswith("yt_"):
             youtube_id = track_id[3:]
+
+        if not youtube_id:
+            youtube_id = find_best_youtube_id_sync(track)
+        elif (track.get("source") or "") != "youtube" and not track_id.startswith("yt_"):
+            try:
+                with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as chk:
+                    probe = chk.extract_info(f"https://www.youtube.com/watch?v={youtube_id}", download=False)
+                    if probe and is_resolved_audio_mismatched(
+                        str(probe.get("title") or ""),
+                        int(probe.get("duration") or 0),
+                        track,
+                    ):
+                        better_id = find_best_youtube_id_sync(track)
+                        if better_id:
+                            youtube_id = better_id
+            except Exception:
+                pass
 
         target = (
             f"https://www.youtube.com/watch?v={youtube_id}"
