@@ -158,6 +158,58 @@ img {
   height: 36px;
   flex-shrink: 0;
   filter: drop-shadow(0 0 12px rgba(30, 215, 96, 0.35));
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.35s ease;
+}
+
+.brand-logo-sm {
+  width: 28px;
+  height: 28px;
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.35s ease;
+}
+
+.logo-wave {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.app-shell.is-playing .brand-logo,
+.app-shell.is-playing .brand-logo-sm {
+  animation: brandGlowPulse 2s ease-in-out infinite;
+}
+
+.app-shell.is-playing .logo-wave {
+  animation: logoWavePulse 1.15s ease-in-out infinite;
+}
+
+.app-shell.is-playing .logo-wave.wave-2 {
+  animation-delay: 0.16s;
+}
+
+.app-shell.is-playing .logo-wave.wave-3 {
+  animation-delay: 0.32s;
+}
+
+@keyframes brandGlowPulse {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 10px rgba(30, 215, 96, 0.42));
+  }
+  50% {
+    transform: scale(1.06);
+    filter: drop-shadow(0 0 18px rgba(46, 242, 114, 0.78));
+  }
+}
+
+@keyframes logoWavePulse {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scaleX(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleX(1.06);
+  }
 }
 
 .brand-text {
@@ -1043,6 +1095,13 @@ img {
 .eq-bars span:nth-child(2) { animation-delay: 0.2s; }
 .eq-bars span:nth-child(3) { animation-delay: 0.45s; }
 
+.eq-bars.paused span {
+  animation-play-state: paused;
+  height: 5px !important;
+  opacity: 0.5;
+  transition: height 0.22s ease, opacity 0.22s ease;
+}
+
 @keyframes eqBounce {
   0% { height: 4px; }
   100% { height: 15px; }
@@ -1598,7 +1657,7 @@ img {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.14s, background 0.14s;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.24s ease, border-radius 0.32s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.28s ease;
 }
 
 .play-circle-btn svg {
@@ -1609,6 +1668,90 @@ img {
 .play-circle-btn:hover {
   transform: scale(1.07);
   background: var(--accent-bright);
+}
+
+/* Animated Play / Pause / Buffering Morph across Desktop, Mini & Fullscreen */
+.play-toggle-btn {
+  position: relative;
+}
+
+.play-toggle-btn:active {
+  transform: scale(0.91);
+}
+
+.play-toggle-btn .play-svg,
+.play-toggle-btn .pause-svg,
+.play-toggle-btn .buffer-spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.22s ease;
+}
+
+/* Default (Paused): show Play triangle */
+.play-toggle-btn .play-svg {
+  opacity: 1;
+  transform: scale(1) rotate(0deg) translateX(1px);
+}
+
+.play-toggle-btn .pause-svg {
+  opacity: 0;
+  transform: scale(0.38) rotate(90deg);
+}
+
+.play-toggle-btn .buffer-spinner {
+  opacity: 0;
+  animation-play-state: paused;
+}
+
+/* Playing state: morph Play -> Pause + living emerald aura & squircle shape */
+.play-toggle-btn.is-playing .play-svg {
+  opacity: 0;
+  transform: scale(0.38) rotate(-90deg);
+}
+
+.play-toggle-btn.is-playing .pause-svg {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.play-circle-btn.is-playing,
+.fs-play-btn.is-playing {
+  border-radius: 34%;
+  background: var(--accent);
+  color: #060907;
+  animation: playAuraPulse 2.2s ease-in-out infinite;
+}
+
+.mini-play-btn.is-playing {
+  color: var(--accent);
+}
+
+.mini-play-btn .buffer-spinner {
+  border-color: rgba(255, 255, 255, 0.2);
+  border-top-color: var(--accent);
+}
+
+/* Buffering state */
+.play-toggle-btn.is-buffering .play-svg,
+.play-toggle-btn.is-buffering .pause-svg {
+  opacity: 0;
+  transform: scale(0.35);
+}
+
+.play-toggle-btn.is-buffering .buffer-spinner {
+  opacity: 1;
+  animation-play-state: running;
+}
+
+@keyframes playAuraPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(30, 215, 96, 0.45), 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(30, 215, 96, 0), 0 10px 28px rgba(30, 215, 96, 0.35);
+  }
 }
 
 .repeat-one-dot {
@@ -1803,7 +1946,14 @@ img {
   margin: auto;
   border-radius: 18px;
   overflow: hidden;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  transform: scale(0.93);
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.42s ease;
+}
+
+.fullscreen-player.is-playing .fs-art-wrap {
+  transform: scale(1);
+  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.72), 0 0 36px rgba(var(--ambient-rgb), 0.22);
 }
 
 .fs-art-wrap img {
@@ -1889,11 +2039,17 @@ img {
   align-items: center;
   justify-content: center;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.24s ease, border-radius 0.32s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.28s ease;
 }
 
 .fs-play-btn svg {
   width: 30px;
   height: 30px;
+}
+
+.fs-play-btn .buffer-spinner {
+  width: 26px;
+  height: 26px;
 }
 
 /* ==========================================================================

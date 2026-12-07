@@ -867,10 +867,9 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
     (j) => j.track_id === track.id && ["queued", "downloading", "converting", "tagging"].includes(j.status)
   );
 
-  const numCell =
-    isCurrent && state.isPlaying
-      ? `<div class="eq-bars"><span></span><span></span><span></span></div>`
-      : `<span>${idx + 1}</span>`;
+  const numCell = isCurrent
+    ? `<div class="eq-bars ${state.isPlaying ? "" : "paused"}"><span></span><span></span><span></span></div>`
+    : `<span>${idx + 1}</span>`;
 
   const downloadBtn = isLocal
     ? `<button class="icon-btn active" data-save-file="${esc(track.id)}" title="Guardar archivo ${esc((track.file_format || "MP3").toUpperCase())} en este dispositivo para otros reproductores">
@@ -894,7 +893,7 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
     : "";
 
   return `
-    <div class="track-row ${isCurrent ? "playing" : ""}" data-ctx-track="${esc(track.id)}">
+    <div class="track-row ${isCurrent ? "playing" : ""}" data-ctx-track="${esc(track.id)}" data-row-idx="${idx + 1}">
       <div class="track-num">${numCell}</div>
       <div class="track-row-main" data-play-track="${esc(track.id)}" data-list-key="${esc(listKey)}">
         <img class="track-thumb" src="${esc(track.cover_url || FALLBACK_COVER)}" alt="" loading="lazy" />
@@ -1336,15 +1335,21 @@ function updatePlayerMetaUI() {
 }
 
 function updatePlayPauseUI() {
-  $("#icon-play").hidden = state.isPlaying || state.isBuffering;
-  $("#icon-pause").hidden = !state.isPlaying || state.isBuffering;
-  $("#icon-buffering").hidden = !state.isBuffering;
+  const playing = Boolean(state.isPlaying && !state.isBuffering);
+  const buffering = Boolean(state.isBuffering);
+  const label = buffering ? "Cargando..." : playing ? "Pausar" : "Reproducir";
 
-  $("#mini-icon-play").hidden = state.isPlaying;
-  $("#mini-icon-pause").hidden = !state.isPlaying;
+  ["#btn-play-pause", "#btn-mini-play", "#btn-fs-play"].forEach((sel) => {
+    const btn = $(sel);
+    if (!btn) return;
+    btn.classList.toggle("is-playing", playing);
+    btn.classList.toggle("is-buffering", buffering);
+    btn.setAttribute("aria-label", label);
+    btn.title = sel === "#btn-play-pause" ? `${label} (Espacio)` : label;
+  });
 
-  $("#fs-icon-play").hidden = state.isPlaying;
-  $("#fs-icon-pause").hidden = !state.isPlaying;
+  $("#app")?.classList.toggle("is-playing", playing);
+  $("#fullscreen-player")?.classList.toggle("is-playing", playing);
 }
 
 function updateTransportUI() {
@@ -1358,8 +1363,16 @@ function updateTransportUI() {
 function highlightPlayingRows() {
   $$(".track-row").forEach((row) => {
     const tid = row.dataset.ctxTrack;
-    const isCur = state.currentTrack && tid === state.currentTrack.id;
-    row.classList.toggle("playing", Boolean(isCur));
+    const isCur = Boolean(state.currentTrack && tid === state.currentTrack.id);
+    row.classList.toggle("playing", isCur);
+    const numEl = row.querySelector(".track-num");
+    if (numEl) {
+      if (isCur) {
+        numEl.innerHTML = `<div class="eq-bars ${state.isPlaying ? "" : "paused"}"><span></span><span></span><span></span></div>`;
+      } else if (row.dataset.rowIdx) {
+        numEl.innerHTML = `<span>${esc(row.dataset.rowIdx)}</span>`;
+      }
+    }
   });
 }
 

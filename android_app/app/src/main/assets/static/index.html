@@ -28,9 +28,9 @@
           <div class="brand-logo">
             <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
               <circle cx="18" cy="18" r="18" fill="url(#dspGrad)"/>
-              <path d="M10.5 14.5C15.2 12.6 21.3 12.9 25.8 15.6" stroke="#08080a" stroke-width="2.6" stroke-linecap="round"/>
-              <path d="M12 19.2C15.9 17.7 20.8 18 24.4 20.2" stroke="#08080a" stroke-width="2.3" stroke-linecap="round"/>
-              <path d="M13.6 23.6C16.7 22.4 20.3 22.7 23 24.4" stroke="#08080a" stroke-width="2" stroke-linecap="round"/>
+              <path class="logo-wave wave-3" d="M10.5 14.5C15.2 12.6 21.3 12.9 25.8 15.6" stroke="#08080a" stroke-width="2.6" stroke-linecap="round"/>
+              <path class="logo-wave wave-2" d="M12 19.2C15.9 17.7 20.8 18 24.4 20.2" stroke="#08080a" stroke-width="2.3" stroke-linecap="round"/>
+              <path class="logo-wave wave-1" d="M13.6 23.6C16.7 22.4 20.3 22.7 23 24.4" stroke="#08080a" stroke-width="2" stroke-linecap="round"/>
               <defs>
                 <linearGradient id="dspGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
                   <stop stop-color="#22f06b"/>
@@ -102,7 +102,12 @@
         <div class="topbar-left">
           <div class="mobile-brand">
             <div class="brand-logo-sm">
-              <svg viewBox="0 0 36 36" fill="none"><circle cx="18" cy="18" r="18" fill="#1ed760"/><path d="M10.5 14.5C15.2 12.6 21.3 12.9 25.8 15.6M12 19.2C15.9 17.7 20.8 18 24.4 20.2M13.6 23.6C16.7 22.4 20.3 22.7 23 24.4" stroke="#08080a" stroke-width="2.4" stroke-linecap="round"/></svg>
+              <svg viewBox="0 0 36 36" fill="none">
+                <circle cx="18" cy="18" r="18" fill="#1ed760"/>
+                <path class="logo-wave wave-3" d="M10.5 14.5C15.2 12.6 21.3 12.9 25.8 15.6" stroke="#08080a" stroke-width="2.4" stroke-linecap="round"/>
+                <path class="logo-wave wave-2" d="M12 19.2C15.9 17.7 20.8 18 24.4 20.2" stroke="#08080a" stroke-width="2.4" stroke-linecap="round"/>
+                <path class="logo-wave wave-1" d="M13.6 23.6C16.7 22.4 20.3 22.7 23 24.4" stroke="#08080a" stroke-width="2.4" stroke-linecap="round"/>
+              </svg>
             </div>
             <span>DSound<strong class="accent">Pro</strong></span>
           </div>
@@ -183,10 +188,10 @@
           <button class="icon-btn" id="btn-prev" title="Anterior">
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
           </button>
-          <button class="play-circle-btn" id="btn-play-pause" title="Reproducir / Pausar (Espacio)">
-            <svg id="icon-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
-            <svg id="icon-pause" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
-            <div id="icon-buffering" class="mini-spinner" hidden></div>
+          <button class="play-circle-btn play-toggle-btn" id="btn-play-pause" title="Reproducir / Pausar (Espacio)">
+            <svg id="icon-play" class="play-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+            <svg id="icon-pause" class="pause-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+            <div id="icon-buffering" class="mini-spinner buffer-spinner"></div>
           </button>
           <button class="icon-btn" id="btn-next" title="Siguiente">
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zm-10 0l8.5 6L6 18z"/></svg>
@@ -241,9 +246,10 @@
         <button class="icon-btn" id="btn-mini-like" title="Me gusta">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>
         </button>
-        <button class="icon-btn mini-play-btn" id="btn-mini-play" title="Reproducir / Pausar">
-          <svg id="mini-icon-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
-          <svg id="mini-icon-pause" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+        <button class="icon-btn mini-play-btn play-toggle-btn" id="btn-mini-play" title="Reproducir / Pausar">
+          <svg id="mini-icon-play" class="play-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+          <svg id="mini-icon-pause" class="pause-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+          <div id="mini-icon-buffering" class="mini-spinner buffer-spinner"></div>
         </button>
       </div>
       <div class="mini-progress-track">
@@ -334,9 +340,10 @@
           <button class="icon-btn fs-skip" id="btn-fs-prev" title="Anterior">
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
           </button>
-          <button class="fs-play-btn" id="btn-fs-play" title="Reproducir / Pausar">
-            <svg id="fs-icon-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
-            <svg id="fs-icon-pause" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+          <button class="fs-play-btn play-toggle-btn" id="btn-fs-play" title="Reproducir / Pausar">
+            <svg id="fs-icon-play" class="play-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+            <svg id="fs-icon-pause" class="pause-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+            <div id="fs-icon-buffering" class="mini-spinner buffer-spinner"></div>
           </button>
           <button class="icon-btn fs-skip" id="btn-fs-next" title="Siguiente">
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zm-10 0l8.5 6L6 18z"/></svg>
