@@ -43,4 +43,4 @@ puedes verificar su huella SHA-256 en PowerShell con:
     Get-FileHash DSoundPro.exe -Algorithm SHA256
 
 SHA-256 esperado de DSoundPro.exe:
-7afdc4141af302bd78c090ff0657d3f2c3525adba4291a0bdb9fdb0980dcdea7
+ffbf9c8e0a6c4908bf06c32febe43370bac816873e254f66ff4dd43febcdf249
