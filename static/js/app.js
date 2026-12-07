@@ -60,6 +60,17 @@ const THEME_PALETTES = [
     brightRgb: "255, 77, 109",
     contrast: "#ffffff",
   },
+  {
+    id: "sun-yellow",
+    name: "Amarillo Sol",
+    tag: "Luminoso & cálido",
+    accent: "#facc15",
+    bright: "#fde047",
+    deep: "#a16207",
+    rgb: "250, 204, 21",
+    brightRgb: "253, 224, 71",
+    contrast: "#141105",
+  },
 ];
 
 const THEME_MAP = Object.fromEntries(THEME_PALETTES.map((t) => [t.id, t]));
@@ -495,6 +506,13 @@ function renderSidebarPlaylists() {
 // Navigation & View Rendering
 // --------------------------------------------------------------------------
 
+function triggerTabAnimation(el, cls = "view-tab-enter") {
+  if (!el) return;
+  el.classList.remove("view-tab-enter", "subtab-enter");
+  void el.offsetWidth;
+  el.classList.add(cls);
+}
+
 function navigate(view, opts = {}) {
   const changed =
     state.view !== view ||
@@ -520,11 +538,11 @@ function navigate(view, opts = {}) {
     el.classList.toggle("active", match);
   });
   renderSidebarPlaylists();
-  renderCurrentView();
+  renderCurrentView({ animate: true });
   $("#main-content").scrollTo({ top: 0, behavior: "instant" });
 }
 
-async function renderCurrentView() {
+async function renderCurrentView(opts = {}) {
   const main = $("#main-content");
   if (state.view === "home") {
     renderHomeView(main);
@@ -544,6 +562,9 @@ async function renderCurrentView() {
     await renderAlbumView(main, state.activeAlbumId);
   } else if (state.view === "settings") {
     await renderSettingsView(main);
+  }
+  if (opts.animate) {
+    triggerTabAnimation(main, opts.animClass || "view-tab-enter");
   }
 }
 
@@ -3324,6 +3345,7 @@ function bindGlobalEvents() {
       state.rightTab = b.dataset.rp;
       $$(".rp-tab").forEach((x) => x.classList.toggle("active", x === b));
       renderRightPanelIfOpen();
+      triggerTabAnimation($("#right-panel-body"), "subtab-enter");
     };
   });
 
@@ -3353,6 +3375,7 @@ function bindGlobalEvents() {
       $("#fs-stage-player").hidden = !isPlayer;
       $("#fs-stage-extra").hidden = isPlayer;
       renderFsExtraIfOpen();
+      triggerTabAnimation(isPlayer ? $("#fs-stage-player") : $("#fs-stage-extra"), "subtab-enter");
     };
   });
 
@@ -3505,14 +3528,14 @@ function bindGlobalEvents() {
       const newMode = searchModeBtn.dataset.searchMode;
       state.searchMode = newMode;
       if (state.searchQuery) performSearch(state.searchQuery, newMode);
-      else renderCurrentView();
+      else renderCurrentView({ animate: true, animClass: "subtab-enter" });
       return;
     }
 
     const libTab = e.target.closest("[data-lib-tab]");
     if (libTab) {
       state.libraryTab = libTab.dataset.libTab;
-      renderCurrentView();
+      renderCurrentView({ animate: true, animClass: "subtab-enter" });
       return;
     }
 

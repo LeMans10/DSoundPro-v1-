@@ -2839,3 +2839,59 @@ img {
   text-decoration: underline;
   color: var(--text-primary);
 }
+
+/* Smooth Tab & View Switch Animations */
+@keyframes viewTabEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.994);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes subTabEnter {
+  0% {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.view-tab-enter {
+  animation: viewTabEnter 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.subtab-enter {
+  animation: subTabEnter 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.nav-item,
+.mnav-item,
+.sub-tab,
+.rp-tab,
+.fs-mode-btn {
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-item:active,
+.mnav-item:active,
+.sub-tab:active,
+.rp-tab:active,
+.fs-mode-btn:active {
+  transform: scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-tab-enter,
+  .subtab-enter {
+    animation: none !important;
+  }
+}
