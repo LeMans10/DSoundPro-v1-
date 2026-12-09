@@ -268,4 +268,19 @@ const API = {
       body: JSON.stringify({ server_url: serverUrl, token }),
     });
   },
+
+  syncPullDownloads(serverUrl, token = "") {
+    return this.request("/api/sync/pull-downloads", {
+      method: "POST",
+      body: JSON.stringify({ server_url: serverUrl, token }),
+    });
+  },
+
+  scanDeviceMusic() {
+    return this.request("/api/local/scan-device", { method: "POST" });
+  },
+
+  getDiagnostics(runProbe = false) {
+    return this.request(`/api/diagnostics${runProbe ? "?test=1" : ""}`);
+  },
 };

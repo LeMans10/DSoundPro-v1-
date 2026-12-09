@@ -20,12 +20,25 @@ class AudioEngine {
     this.audio.preload = "auto";
     this.audio.volume = 0.85;
 
+    // Secondary deck for true overlapping dual-deck crossfade
+    this.fadeDeck = new Audio();
+    this.fadeDeck.crossOrigin = "anonymous";
+    this.fadeDeck.preload = "auto";
+    this.fadeDeck.volume = 0.85;
+    this._fadeCleanupTimer = null;
+
     this.ctx = null;
     this.source = null;
+    this.fadeSource = null;
+    this.primaryGain = null;
+    this.fadeDeckGain = null;
     this.filters = [];
+    this.compressor = null;
+    this.normGain = null;
     this.analyser = null;
     this.masterGain = null;
     this.crossfade = false;
+    this.normalizeVolume = false;
     this.isDucked = false;
     this._preDuckVolume = 0.85;
     this.eqGains = [0, 0, 0, 0, 0];
@@ -67,6 +80,12 @@ class AudioEngine {
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.source = this.ctx.createMediaElementSource(this.audio);
+      this.fadeSource = this.ctx.createMediaElementSource(this.fadeDeck);
+      this.primaryGain = this.ctx.createGain();
+      this.primaryGain.gain.value = 1.0;
+      this.fadeDeckGain = this.ctx.createGain();
+      this.fadeDeckGain.gain.value = 0.0;
+
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 128;
       this.analyser.smoothingTimeConstant = 0.82;
@@ -80,54 +99,148 @@ class AudioEngine {
         return f;
       });
 
-      let node = this.source;
-      for (const filter of this.filters) {
-        node.connect(filter);
-        node = filter;
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.normGain = this.ctx.createGain();
+      this._applyNormalizationParams();
+
+      this.source.connect(this.primaryGain);
+      this.fadeSource.connect(this.fadeDeckGain);
+      this.primaryGain.connect(this.filters[0]);
+      this.fadeDeckGain.connect(this.filters[0]);
+
+      let node = this.filters[0];
+      for (let i = 1; i < this.filters.length; i++) {
+        node.connect(this.filters[i]);
+        node = this.filters[i];
       }
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 1.0;
-      node.connect(this.analyser);
+      this.masterGain.gain.value = this.isDucked ? 0.25 : 1.0;
+      node.connect(this.compressor);
+      this.compressor.connect(this.normGain);
+      this.normGain.connect(this.analyser);
       this.analyser.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
-      this._startVisualizerLoop();
+      this._syncVisualizerState();
     } catch (err) {
       console.warn("Web Audio EQ no disponible:", err);
     }
   }
 
+  _applyNormalizationParams() {
+    if (!this.compressor || !this.normGain || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    try {
+      if (this.normalizeVolume) {
+        this.compressor.threshold.setTargetAtTime(-20, now, 0.05);
+        this.compressor.knee.setTargetAtTime(18, now, 0.05);
+        this.compressor.ratio.setTargetAtTime(4.5, now, 0.05);
+        this.compressor.attack.setTargetAtTime(0.005, now, 0.05);
+        this.compressor.release.setTargetAtTime(0.2, now, 0.05);
+        this.normGain.gain.setTargetAtTime(1.22, now, 0.08);
+      } else {
+        this.compressor.threshold.setTargetAtTime(0, now, 0.05);
+        this.compressor.knee.setTargetAtTime(0, now, 0.05);
+        this.compressor.ratio.setTargetAtTime(1, now, 0.05);
+        this.normGain.gain.setTargetAtTime(1.0, now, 0.08);
+      }
+    } catch (_) {}
+  }
+
+  setNormalizeVolume(enabled) {
+    this.normalizeVolume = Boolean(enabled);
+    this._applyNormalizationParams();
+  }
+
   setCrossfade(enabled) {
     this.crossfade = Boolean(enabled);
-    if (!this.crossfade && this.masterGain && this.ctx) {
+    if (!this.crossfade) {
+      this.stopFadeDeck();
+      this.resetGain();
+    }
+  }
+
+  stopFadeDeck() {
+    if (this._fadeCleanupTimer) {
+      clearTimeout(this._fadeCleanupTimer);
+      this._fadeCleanupTimer = null;
+    }
+    try {
+      this.fadeDeck.pause();
+      this.fadeDeck.removeAttribute("src");
+      this.fadeDeck.load();
+    } catch (_) {}
+    if (this.fadeDeckGain && this.ctx) {
       try {
-        this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
-        this.masterGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+        const now = this.ctx.currentTime;
+        this.fadeDeckGain.gain.cancelScheduledValues(now);
+        this.fadeDeckGain.gain.setValueAtTime(0.0, now);
       } catch (_) {}
     }
   }
 
-  fadeIn(durationSec = 1.2) {
-    if (!this.crossfade || !this.masterGain || !this.ctx) return;
+  /**
+   * Hand off the currently playing audio onto the secondary fadeDeck so it smoothly
+   * overlaps & fades out while the primary deck loads and fades in the next track.
+   */
+  handoffToFadeDeck(durationSec = 2.6) {
+    if (!this.crossfade || !this.ctx || !this.fadeDeckGain || !this.audio.src || this.audio.paused) {
+      return false;
+    }
+    try {
+      this.stopFadeDeck();
+      this.fadeDeck.src = this.audio.src;
+      this.fadeDeck.volume = this.audio.volume;
+      this.fadeDeck.playbackRate = this.audio.playbackRate || 1.0;
+      const curPos = this.audio.currentTime || 0;
+      const startOverlap = () => {
+        try {
+          if (curPos > 0 && Number.isFinite(this.fadeDeck.duration) && curPos < this.fadeDeck.duration - 0.2) {
+            this.fadeDeck.currentTime = curPos;
+          }
+          const now = this.ctx.currentTime;
+          this.fadeDeckGain.gain.cancelScheduledValues(now);
+          this.fadeDeckGain.gain.setValueAtTime(1.0, now);
+          this.fadeDeckGain.gain.exponentialRampToValueAtTime(0.001, now + Math.max(0.5, durationSec));
+          this.fadeDeck.play().catch(() => {});
+          this._fadeCleanupTimer = setTimeout(() => this.stopFadeDeck(), Math.round(durationSec * 1000) + 180);
+        } catch (_) {}
+      };
+      if (this.fadeDeck.readyState >= 1) startOverlap();
+      else this.fadeDeck.addEventListener("loadedmetadata", startOverlap, { once: true });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  fadeIn(durationSec = 2.4) {
+    if (!this.crossfade || !this.primaryGain || !this.ctx) return;
     try {
       const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(0.02, now);
-      this.masterGain.gain.exponentialRampToValueAtTime(1.0, now + Math.max(0.2, durationSec));
+      this.primaryGain.gain.cancelScheduledValues(now);
+      this.primaryGain.gain.setValueAtTime(0.005, now);
+      this.primaryGain.gain.exponentialRampToValueAtTime(1.0, now + Math.max(0.3, durationSec));
     } catch (_) {}
   }
 
   fadeOut(durationSec = 1.6) {
-    if (!this.crossfade || !this.masterGain || !this.ctx) return;
+    if (!this.crossfade || !this.primaryGain || !this.ctx) return;
     try {
       const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      const cur = Math.max(0.02, this.masterGain.gain.value || 1.0);
-      this.masterGain.gain.setValueAtTime(cur, now);
-      this.masterGain.gain.exponentialRampToValueAtTime(0.02, now + Math.max(0.2, durationSec));
+      this.primaryGain.gain.cancelScheduledValues(now);
+      const cur = Math.max(0.02, this.primaryGain.gain.value || 1.0);
+      this.primaryGain.gain.setValueAtTime(cur, now);
+      this.primaryGain.gain.exponentialRampToValueAtTime(0.02, now + Math.max(0.2, durationSec));
     } catch (_) {}
   }
 
   resetGain() {
+    if (this.primaryGain && this.ctx) {
+      try {
+        this.primaryGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        this.primaryGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+      } catch (_) {}
+    }
     if (this.masterGain && this.ctx) {
       try {
         this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);

@@ -448,6 +448,13 @@ public class AudioKeepAliveService extends Service {
                 nm.notify(NOTIF_ID, notif);
             }
         }
+        DSoundWidgetProvider.updateAllWidgets(
+                this,
+                currentTitle,
+                currentArtist,
+                currentIsPlaying,
+                getArtworkBitmap()
+        );
     }
 
     @Override

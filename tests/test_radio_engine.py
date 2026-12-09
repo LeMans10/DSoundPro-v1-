@@ -545,6 +545,58 @@ class TestRadioEngine(unittest.TestCase):
             m_re = mdb.reorder_playlist_tracks(mpl["id"], ["dz_3", "dz_2", "dz_1"])
             self.assertEqual([t["id"] for t in m_re["tracks"]], ["dz_3", "dz_2", "dz_1"])
 
+    def test_block2_and_block3_backend_features(self) -> None:
+        # 1. Custom EQ presets & normalize_volume persistence + snapshot backup
+        saved = self.db.save_settings({
+            "normalize_volume": True,
+            "eq_preset": "Sony Bass",
+            "eq_gains": [5, 3, 0, 2, 4],
+            "custom_eq_presets": {"Sony Bass": [5, 3, 0, 2, 4]},
+        })
+        self.assertTrue(saved["normalize_volume"])
+        self.assertEqual(saved["custom_eq_presets"]["Sony Bass"], [5, 3, 0, 2, 4])
+
+        # 2. Playlist track_ids included for duplicate detection
+        pl = self.db.create_playlist("DupCheck")
+        self.db.add_track_to_playlist(pl["id"], _mk_track("dz_dup_1", "Daft Punk", "Around the World"))
+        pls = self.db.list_playlists()
+        target_pl = next(p for p in pls if p["id"] == pl["id"])
+        self.assertIn("dz_dup_1", target_pl["track_ids"])
+
+        # 3. Diagnostics endpoint & Wi-Fi pull-downloads SSRF guard
+        with patch.object(server, "db", self.db):
+            with TestClient(server.app) as client:
+                r_diag = client.get("/api/diagnostics")
+                self.assertEqual(r_diag.status_code, 200)
+                dj = r_diag.json()
+                self.assertEqual(dj["platform"], "Desktop")
+                self.assertIn("yt_dlp_version", dj)
+                self.assertIsInstance(dj["lyrics_cached_count"], int)
+
+                # Reject public internet URL on pull-downloads
+                r_bad = client.post("/api/sync/pull-downloads", json={"server_url": "https://8.8.8.8", "token": ""})
+                self.assertEqual(r_bad.status_code, 400)
+
+        # 4. MobileDB parity for custom_eq_presets, normalize_volume, track_ids, and lyrics count
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            mdb = mobile_backend.MobileDB(Path(tmpdir) / "mob2.db")
+            ms = mdb.save_settings({
+                "normalize_volume": True,
+                "custom_eq_presets": {"Auto": [4, 2, 0, 1, 3]},
+            })
+            self.assertTrue(ms["normalize_volume"])
+            self.assertEqual(ms["custom_eq_presets"]["Auto"], [4, 2, 0, 1, 3])
+            mpl = mdb.create_playlist("MobDup")
+            mdb.add_playlist_track(mpl["id"], _mk_track("dz_m1", "Phoenix", "Lisztomania"))
+            m_list = mdb.list_playlists()
+            self.assertIn("dz_m1", next(p for p in m_list if p["id"] == mpl["id"])["track_ids"])
+            self.assertEqual(mdb.get_lyrics_cache_count(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

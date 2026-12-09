@@ -574,6 +574,11 @@ class Database:
                 ).fetchone()
                 pl["track_count"] = stats["cnt"] if stats else 0
                 pl["cover_url"] = (stats["first_cover"] or "") if stats else ""
+                tid_rows = conn.execute(
+                    "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
+                    (pl["id"],),
+                ).fetchall()
+                pl["track_ids"] = [tr["track_id"] for tr in tid_rows]
                 result.append(pl)
             return result
 
@@ -958,6 +963,7 @@ class Database:
                 "eq_gains",
                 "custom_eq_presets",
                 "crossfade",
+                "normalize_volume",
                 "autoplay_radio",
                 "theme_color",
                 "dynamic_ambient",
@@ -1056,6 +1062,11 @@ class Database:
 
     # --- Settings ---
 
+    def get_lyrics_cache_count(self) -> int:
+        with _DB_LOCK, self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM lyrics_cache").fetchone()
+            return int(row["cnt"]) if row else 0
+
     def get_settings(self) -> dict[str, Any]:
         defaults: dict[str, Any] = {
             "download_format": "mp3",
@@ -1064,6 +1075,7 @@ class Database:
             "eq_gains": [0, 0, 0, 0, 0],
             "custom_eq_presets": {},
             "crossfade": False,
+            "normalize_volume": False,
             "autoplay_radio": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,

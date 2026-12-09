@@ -169,6 +169,7 @@ class SettingsUpdate(BaseModel):
     eq_gains: list[float] | None = None
     custom_eq_presets: dict[str, list[float]] | None = None
     crossfade: bool | None = None
+    normalize_volume: bool | None = None
     autoplay_radio: bool | None = None
     theme_color: str | None = None
     dynamic_ambient: bool | None = None
@@ -478,7 +479,8 @@ async def api_stream_track(track_id: str, request: Request, retry: int = Query(0
     local_path = track.get("local_path") or ""
     if local_path:
         lp_obj = Path(local_path)
-        if is_path_within(lp_obj, (DOWNLOADS_DIR, UPLOADS_DIR)) and lp_obj.is_file():
+        allowed_read_dirs = (DOWNLOADS_DIR, UPLOADS_DIR, Path.home() / "Music")
+        if is_path_within(lp_obj, allowed_read_dirs) and lp_obj.suffix.lower() in AUDIO_EXTS and lp_obj.is_file():
             mime, _ = mimetypes.guess_type(str(lp_obj))
             return FileResponse(
                 path=str(lp_obj),
@@ -600,7 +602,7 @@ async def api_download_file(track_id: str):
     if not track or not track.get("local_path"):
         raise HTTPException(status_code=404, detail="Archivo no descargado todavía.")
     path = Path(track["local_path"])
-    if not is_path_within(path, (DOWNLOADS_DIR, UPLOADS_DIR)):
+    if not (is_path_within(path, (DOWNLOADS_DIR, UPLOADS_DIR, Path.home() / "Music")) and path.suffix.lower() in AUDIO_EXTS):
         raise HTTPException(status_code=403, detail="Ruta de archivo no permitida.")
     if not path.is_file():
         db.remove_download_flag(track_id)
@@ -889,6 +891,148 @@ async def api_sync_pull(payload: SyncPullRequest) -> dict[str, Any]:
     summary = db.import_profile_snapshot(data)
     radio.invalidate_caches()
     return {**summary, "settings": db.get_settings()}
+
+
+@app.post("/api/sync/pull-downloads")
+async def api_sync_pull_downloads(payload: SyncPullRequest) -> dict[str, Any]:
+    """Pull missing downloaded MP3/M4A files directly over local Wi-Fi from another DSoundPro instance."""
+    raw_url = payload.server_url.strip()
+    parsed = urlparse(raw_url)
+    base_url = f"{parsed.scheme}://{parsed.netloc}".rstrip("/") if parsed.scheme and parsed.netloc else raw_url.rstrip("/")
+    token = payload.token.strip() or (parse_qs(parsed.query).get("token") or [""])[0].strip()
+    if not is_private_lan_url(base_url):
+        raise HTTPException(status_code=400, detail="Solo se permiten direcciones de red local (Wi-Fi).")
+
+    headers = {"X-DSound-Token": token} if token else {}
+    existing_ids = {t["id"] for t in db.get_downloaded_tracks()}
+    synced, skipped, failed = 0, 0, 0
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            r_list = await client.get(f"{base_url}/api/downloads", headers=headers)
+            if r_list.status_code == 401:
+                raise HTTPException(status_code=401, detail="Token de sincronización inválido.")
+            if r_list.status_code >= 400:
+                raise HTTPException(status_code=502, detail=f"El otro dispositivo respondió {r_list.status_code}")
+            remote_tracks = r_list.json().get("tracks") or []
+            for tr in remote_tracks[:40]:
+                tid = str(tr.get("id") or "")
+                if not tid:
+                    continue
+                if tid in existing_ids:
+                    skipped += 1
+                    continue
+                ext = str(tr.get("file_format") or "mp3").lower().lstrip(".")
+                if f".{ext}" not in AUDIO_EXTS:
+                    ext = "mp3"
+                fname = sanitize_filename(f"{tr.get('artist', 'Artista')} - {tr.get('title', tid)}") + f".{ext}"
+                dest = DOWNLOADS_DIR / fname
+                try:
+                    total = 0
+                    async with client.stream("GET", f"{base_url}/api/downloads/{quote(tid, safe='')}/file", headers=headers) as rf:
+                        if rf.status_code != 200:
+                            failed += 1
+                            continue
+                        with dest.open("wb") as out:
+                            async for chunk in rf.aiter_bytes(65536):
+                                total += len(chunk)
+                                if total > MAX_AUDIO_UPLOAD_BYTES:
+                                    raise ValueError("Archivo supera 50 MB")
+                                out.write(chunk)
+                    saved = db.upsert_track({**tr, "local_path": str(dest), "file_format": ext, "file_size": total, "is_downloaded": True})
+                    db.mark_downloaded(saved["id"], str(dest), ext, total)
+                    existing_ids.add(saved["id"])
+                    synced += 1
+                except Exception:
+                    dest.unlink(missing_ok=True)
+                    failed += 1
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"No se pudo conectar al otro dispositivo: {exc}") from exc
+    return {"synced_count": synced, "skipped_count": skipped, "failed_count": failed}
+
+
+@app.post("/api/local/scan-device")
+async def api_scan_device_music() -> dict[str, Any]:
+    """Scan local Downloads, Uploads, and user's ~/Music folder for audio files."""
+    _scan_downloads_folder_sync()
+    music_dir = Path.home() / "Music"
+    scanned = 0
+    if music_dir.is_dir():
+        for file_path in music_dir.rglob("*"):
+            if scanned >= 400:
+                break
+            if not file_path.is_file() or file_path.suffix.lower() not in AUDIO_EXTS:
+                continue
+            tid = "local:" + hashlib.md5(str(file_path.resolve()).encode("utf-8")).hexdigest()[:16]
+            if db.get_track(tid):
+                continue
+            title = file_path.stem
+            artist = "Música Local"
+            album = file_path.parent.name or "Música"
+            duration = 0
+            try:
+                audio_meta = MutagenFile(str(file_path), easy=True)
+                if audio_meta is not None:
+                    if getattr(audio_meta, "info", None) and getattr(audio_meta.info, "length", None):
+                        duration = int(audio_meta.info.length)
+                    if "title" in audio_meta and audio_meta["title"]:
+                        title = str(audio_meta["title"][0])
+                    if "artist" in audio_meta and audio_meta["artist"]:
+                        artist = str(audio_meta["artist"][0])
+                    if "album" in audio_meta and audio_meta["album"]:
+                        album = str(audio_meta["album"][0])
+            except Exception:
+                pass
+            db.upsert_track(
+                {
+                    "id": tid,
+                    "title": title,
+                    "artist": artist,
+                    "album": album,
+                    "duration": duration,
+                    "source": "local",
+                    "local_path": str(file_path.resolve()),
+                    "file_format": file_path.suffix.lstrip(".").lower(),
+                    "file_size": file_path.stat().st_size,
+                    "is_downloaded": True,
+                    "is_local_import": True,
+                }
+            )
+            scanned += 1
+    return {"scanned_count": scanned, "total_local": len(db.get_downloaded_tracks())}
+
+
+@app.get("/api/diagnostics")
+async def api_diagnostics(test: int = Query(0)) -> dict[str, Any]:
+    """Return engine health diagnostics (yt-dlp version, FFmpeg, offline caches, optional live probe)."""
+    import shutil
+    import yt_dlp
+
+    ffmpeg_ok = bool(shutil.which("ffmpeg"))
+    if not ffmpeg_ok:
+        try:
+            import imageio_ffmpeg
+            ffmpeg_ok = bool(imageio_ffmpeg.get_ffmpeg_exe())
+        except Exception:
+            ffmpeg_ok = False
+    yt_ver = getattr(getattr(yt_dlp, "version", None), "__version__", "desconocida")
+    probe = None
+    if test == 1:
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                r = await client.get("https://api.deezer.com/chart/0/tracks?limit=1")
+                probe = {"catalog_ok": r.status_code == 200, "status_code": r.status_code}
+        except Exception as exc:
+            probe = {"catalog_ok": False, "error": str(exc)[:120]}
+    return {
+        "platform": "Desktop",
+        "yt_dlp_version": yt_ver,
+        "ffmpeg_available": ffmpeg_ok,
+        "downloads_count": len(db.get_downloaded_tracks()),
+        "lyrics_cached_count": db.get_lyrics_cache_count(),
+        "probe": probe,
+    }
 
 
 @app.post("/api/profiles/{profile_id}/switch")

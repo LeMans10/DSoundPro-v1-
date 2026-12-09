@@ -104,6 +104,7 @@ const state = {
     custom_eq_presets: {},
     autoplay_radio: true,
     crossfade: false,
+    normalize_volume: false,
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
   },
@@ -142,6 +143,11 @@ const state = {
 
   // Track registry for clean DOM click delegation
   trackMap: new Map(),
+  collectionFilter: {
+    likes: { q: "", sort: "default" },
+    playlist: { q: "", sort: "default" },
+    downloads: { q: "", sort: "default" },
+  },
   _playSeq: 0,
   _pendingResumeTime: 0,
   _sessionRestored: false,
@@ -345,11 +351,13 @@ async function syncAllAppData(opts = {}) {
     custom_eq_presets: {},
     autoplay_radio: true,
     crossfade: false,
+    normalize_volume: false,
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
     ...(settingsRes.settings || {}),
   };
   audioEngine.setCrossfade(Boolean(state.settings.crossfade));
+  audioEngine.setNormalizeVolume(Boolean(state.settings.normalize_volume));
   audioEngine.setCustomPresets(state.settings.custom_eq_presets || {});
   applyThemeColor(state.settings.theme_color || DEFAULT_THEME_ID);
 
@@ -760,6 +768,108 @@ function renderTrackCard(track, listKey = "") {
     </div>`;
 }
 
+// --- SEARCH HISTORY & COLLECTION FILTER/SORT HELPERS ---
+function _searchHistKey() {
+  return `dsoundpro_search_hist_${state.activeProfileId || "default"}`;
+}
+
+function getSearchHistory() {
+  try {
+    const raw = localStorage.getItem(_searchHistKey());
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()).slice(0, 12) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function addSearchHistory(query) {
+  const q = (query || "").trim();
+  if (q.length < 2) return;
+  try {
+    const cur = getSearchHistory().filter((x) => x.toLowerCase() !== q.toLowerCase());
+    cur.unshift(q);
+    localStorage.setItem(_searchHistKey(), JSON.stringify(cur.slice(0, 12)));
+  } catch (_) {}
+}
+
+function removeSearchHistory(query) {
+  try {
+    const cur = getSearchHistory().filter((x) => x.toLowerCase() !== String(query || "").toLowerCase());
+    localStorage.setItem(_searchHistKey(), JSON.stringify(cur));
+  } catch (_) {}
+}
+
+function clearSearchHistory() {
+  try {
+    localStorage.removeItem(_searchHistKey());
+  } catch (_) {}
+}
+
+function applyCollectionFilterSort(tracks, scopeKey) {
+  const cfg = state.collectionFilter[scopeKey] || { q: "", sort: "default" };
+  const q = (cfg.q || "").trim().toLowerCase();
+  let list = tracks.slice();
+  if (q) {
+    list = list.filter(
+      (t) =>
+        String(t.title || "").toLowerCase().includes(q) ||
+        String(t.artist || "").toLowerCase().includes(q) ||
+        String(t.album || "").toLowerCase().includes(q)
+    );
+  }
+  if (cfg.sort === "title") {
+    list.sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "es"));
+  } else if (cfg.sort === "artist") {
+    list.sort((a, b) => String(a.artist || "").localeCompare(String(b.artist || ""), "es"));
+  } else if (cfg.sort === "duration") {
+    list.sort((a, b) => (Number(b.duration) || 0) - (Number(a.duration) || 0));
+  }
+  return list;
+}
+
+function renderCollectionToolbar(scopeKey) {
+  const cfg = state.collectionFilter[scopeKey] || { q: "", sort: "default" };
+  return `
+    <div class="collection-toolbar">
+      <div class="collection-filter-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7.5"/><path d="M20 20l-4.2-4.2" stroke-linecap="round"/></svg>
+        <input type="text" class="collection-filter-input" data-col-filter="${scopeKey}" value="${esc(cfg.q)}" placeholder="Filtrar por canción, artista o álbum..." />
+      </div>
+      <select class="styled-select collection-sort-select" data-col-sort="${scopeKey}">
+        <option value="default" ${cfg.sort === "default" ? "selected" : ""}>Orden original</option>
+        <option value="title" ${cfg.sort === "title" ? "selected" : ""}>Título (A-Z)</option>
+        <option value="artist" ${cfg.sort === "artist" ? "selected" : ""}>Artista (A-Z)</option>
+        <option value="duration" ${cfg.sort === "duration" ? "selected" : ""}>Mayor duración</option>
+      </select>
+    </div>`;
+}
+
+function bindCollectionToolbar(container, scopeKey, rerenderFn) {
+  const inp = $(`[data-col-filter="${scopeKey}"]`, container);
+  const sel = $(`[data-col-sort="${scopeKey}"]`, container);
+  if (inp) {
+    inp.oninput = () => {
+      const pos = inp.selectionStart || inp.value.length;
+      state.collectionFilter[scopeKey].q = inp.value;
+      rerenderFn();
+      const fresh = $(`[data-col-filter="${scopeKey}"]`, container);
+      if (fresh) {
+        fresh.focus();
+        try {
+          fresh.setSelectionRange(pos, pos);
+        } catch (_) {}
+      }
+    };
+  }
+  if (sel) {
+    sel.onchange = () => {
+      state.collectionFilter[scopeKey].sort = sel.value;
+      rerenderFn();
+    };
+  }
+}
+
 // --- SEARCH VIEW ---
 function renderSearchView(container) {
   const genres = state.homeData?.genres || [];
@@ -772,9 +882,28 @@ function renderSearchView(container) {
     </div>`;
 
   if (!state.searchQuery) {
+    const recentSearches = getSearchHistory();
+    const historyBlock = recentSearches.length
+      ? `
+        <section class="section-block" style="margin-bottom:22px">
+          <div class="section-head" style="margin-bottom:10px">
+            <h2 class="section-title" style="font-size:1rem">Búsquedas recientes</h2>
+            <button class="section-link" id="btn-clear-search-hist">Limpiar</button>
+          </div>
+          <div class="search-history-chips">
+            ${recentSearches
+              .map(
+                (q) => `<span class="preset-chip custom-eq-chip" data-run-query="${esc(q)}"><span>🕒 ${esc(q)}</span><button class="preset-del-x" data-del-search-hist="${esc(q)}" title="Quitar">&times;</button></span>`
+              )
+              .join("")}
+          </div>
+        </section>`
+      : "";
+
     container.innerHTML = `
       <div class="section-head"><h1 class="greeting-title">Explorar géneros</h1></div>
       ${modeBar}
+      ${historyBlock}
       <p class="greeting-sub" style="margin-bottom:18px">Escribe el nombre de una canción, artista, álbum o pega un enlace de YouTube arriba.</p>
       <div class="genres-grid">
         ${genres
@@ -786,6 +915,21 @@ function renderSearchView(container) {
           )
           .join("")}
       </div>`;
+
+    const clrHist = $("#btn-clear-search-hist", container);
+    if (clrHist) {
+      clrHist.onclick = () => {
+        clearSearchHistory();
+        renderSearchView(container);
+      };
+    }
+    $$("[data-del-search-hist]", container).forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        removeSearchHistory(btn.dataset.delSearchHist);
+        renderSearchView(container);
+      };
+    });
     return;
   }
 
@@ -862,6 +1006,7 @@ async function performSearch(query, mode = state.searchMode) {
 
   state.searchResults = { loading: true, tracks: [], artists: [] };
   renderCurrentView();
+  addSearchHistory(state.searchQuery);
 
   try {
     const data = await API.search(state.searchQuery, state.searchMode);
@@ -956,46 +1101,51 @@ async function renderLibraryView(container) {
 async function renderLikedView(container) {
   await refreshSidebarAndMeta();
   state.likedTracks.forEach(registerTrack);
-  state._tempLists = { likes: state.likedTracks };
 
-  container.innerHTML = `
-    <div class="view-hero" style="background:linear-gradient(135deg, rgba(79,70,229,0.55), rgba(147,51,234,0.35), rgba(18,18,22,0.95))">
-      <div class="view-hero-art liked-art">
-        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>
-      </div>
-      <div class="view-hero-meta">
-        <span class="hero-kicker">COLECCIÓN PRIVADA</span>
-        <h1 class="hero-title">Tus Me Gusta</h1>
-        <p class="hero-desc">${state.likedTracks.length} canciones favoritas listas para reproducir o descargar en MP3.</p>
-        <div class="hero-actions">
-          <button class="pill-btn accent-pill" id="btn-play-likes">▶ Reproducir</button>
-          <button class="pill-btn ghost-pill" id="btn-shuffle-likes">🔀 Aleatorio</button>
-          ${state.likedTracks.length ? `<button class="pill-btn ghost-pill" id="btn-dl-all-likes">⬇ Descargar todas (MP3)</button>` : ""}
+  const drawLikes = () => {
+    const shown = applyCollectionFilterSort(state.likedTracks, "likes");
+    state._tempLists = { likes: shown };
+    container.innerHTML = `
+      <div class="view-hero" style="background:linear-gradient(135deg, rgba(79,70,229,0.55), rgba(147,51,234,0.35), rgba(18,18,22,0.95))">
+        <div class="view-hero-art liked-art">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>
+        </div>
+        <div class="view-hero-meta">
+          <span class="hero-kicker">COLECCIÓN PRIVADA</span>
+          <h1 class="hero-title">Tus Me Gusta</h1>
+          <p class="hero-desc">${state.likedTracks.length} canciones favoritas listas para reproducir o descargar en MP3.</p>
+          <div class="hero-actions">
+            <button class="pill-btn accent-pill" id="btn-play-likes">▶ Reproducir</button>
+            <button class="pill-btn ghost-pill" id="btn-shuffle-likes">🔀 Aleatorio</button>
+            ${state.likedTracks.length ? `<button class="pill-btn ghost-pill" id="btn-dl-all-likes">⬇ Descargar todas (MP3)</button>` : ""}
+          </div>
         </div>
       </div>
-    </div>
-    ${
-      state.likedTracks.length
-        ? `<div class="track-list">${state.likedTracks.map((t, i) => renderTrackRow(t, i, "likes")).join("")}</div>`
-        : `<div class="empty-state"><p>Marca canciones con ♥ y aparecerán aquí al instante.</p></div>`
-    }
-  `;
+      ${state.likedTracks.length ? renderCollectionToolbar("likes") : ""}
+      ${
+        shown.length
+          ? `<div class="track-list">${shown.map((t, i) => renderTrackRow(t, i, "likes")).join("")}</div>`
+          : `<div class="empty-state"><p>${state.likedTracks.length ? "Ninguna canción coincide con tu filtro." : "Marca canciones con ♥ y aparecerán aquí al instante."}</p></div>`
+      }
+    `;
 
-  $("#btn-play-likes", container).onclick = () => {
-    if (state.likedTracks.length) playTrack(state.likedTracks[0], state.likedTracks, { sourceLabel: "Tus Me Gusta" });
+    bindCollectionToolbar(container, "likes", drawLikes);
+    $("#btn-play-likes", container).onclick = () => {
+      if (shown.length) playTrack(shown[0], shown, { sourceLabel: "Tus Me Gusta" });
+    };
+    $("#btn-shuffle-likes", container).onclick = () => {
+      if (shown.length) {
+        state.shuffle = true;
+        updateTransportUI();
+        const idx = Math.floor(Math.random() * shown.length);
+        playTrack(shown[idx], shown, { sourceLabel: "Tus Me Gusta" });
+      }
+    };
+    const dlAll = $("#btn-dl-all-likes", container);
+    if (dlAll) dlAll.onclick = () => downloadBatch(shown);
   };
-  $("#btn-shuffle-likes", container).onclick = () => {
-    if (state.likedTracks.length) {
-      state.shuffle = true;
-      updateTransportUI();
-      const idx = Math.floor(Math.random() * state.likedTracks.length);
-      playTrack(state.likedTracks[idx], state.likedTracks, { sourceLabel: "Tus Me Gusta" });
-    }
-  };
-  const dlAll = $("#btn-dl-all-likes", container);
-  if (dlAll) {
-    dlAll.onclick = () => downloadBatch(state.likedTracks);
-  }
+
+  drawLikes();
 }
 
 // --- PLAYLIST DETAIL VIEW ---
@@ -1011,52 +1161,67 @@ async function renderPlaylistView(container, playlistId) {
 
   const tracks = pl.tracks || [];
   tracks.forEach(registerTrack);
-  state._tempLists = { playlist: tracks };
   state._activePlaylistName = pl.name;
 
-  container.innerHTML = `
-    <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.3), rgba(18,18,22,0.94))">
-      <div class="view-hero-art" style="background:${safeGradient(pl.cover_gradient)}">
-        ${pl.cover_url ? `<img src="${esc(pl.cover_url)}" alt="" />` : `<span style="font-size:4rem">♫</span>`}
-      </div>
-      <div class="view-hero-meta">
-        <span class="hero-kicker">PLAYLIST</span>
-        <h1 class="hero-title">${esc(pl.name)}</h1>
-        <p class="hero-desc">${esc(pl.description || "Tu playlist personalizada en DSoundPro")} • ${tracks.length} canciones</p>
-        <div class="hero-actions">
-          <button class="pill-btn accent-pill" id="btn-pl-play">▶ Reproducir</button>
-          ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-pl-dl-all">⬇ Descargar Playlist (MP3)</button>` : ""}
-          <button class="pill-btn ghost-pill" id="btn-pl-edit">✎ Editar</button>
-          <button class="pill-btn danger-pill" id="btn-pl-delete">Eliminar</button>
+  const drawPlaylist = () => {
+    const cfg = state.collectionFilter.playlist || { q: "", sort: "default" };
+    const isDefaultOrder = !cfg.q.trim() && cfg.sort === "default";
+    const shown = applyCollectionFilterSort(tracks, "playlist");
+    state._tempLists = { playlist: shown };
+
+    container.innerHTML = `
+      <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.3), rgba(18,18,22,0.94))">
+        <div class="view-hero-art" style="background:${safeGradient(pl.cover_gradient)}">
+          ${pl.cover_url ? `<img src="${esc(pl.cover_url)}" alt="" />` : `<span style="font-size:4rem">♫</span>`}
+        </div>
+        <div class="view-hero-meta">
+          <span class="hero-kicker">PLAYLIST</span>
+          <h1 class="hero-title">${esc(pl.name)}</h1>
+          <p class="hero-desc">${esc(pl.description || "Tu playlist personalizada en DSoundPro")} • ${tracks.length} canciones</p>
+          <div class="hero-actions">
+            <button class="pill-btn accent-pill" id="btn-pl-play">▶ Reproducir</button>
+            ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-pl-dl-all">⬇ Descargar Playlist (MP3)</button>` : ""}
+            <button class="pill-btn ghost-pill" id="btn-pl-edit">✎ Editar</button>
+            <button class="pill-btn danger-pill" id="btn-pl-delete">Eliminar</button>
+          </div>
         </div>
       </div>
-    </div>
-    ${
-      tracks.length
-        ? `<div class="track-list">${tracks
-            .map((t, i) => renderTrackRow(t, i, "playlist", { playlistId: pl.id, playlistLen: tracks.length }))
-            .join("")}</div>`
-        : `<div class="empty-state">
-             <p>Esta playlist aún está vacía. Busca canciones y pulsa <strong>⋯ → Añadir a playlist</strong>.</p>
-             <button class="pill-btn accent-pill" onclick="navigate('search')">Buscar música</button>
-           </div>`
-    }
-  `;
+      ${tracks.length ? renderCollectionToolbar("playlist") : ""}
+      ${
+        shown.length
+          ? `<div class="track-list">${shown
+              .map((t, i) =>
+                renderTrackRow(t, i, "playlist", {
+                  playlistId: pl.id,
+                  playlistLen: isDefaultOrder ? shown.length : 0,
+                })
+              )
+              .join("")}</div>`
+          : `<div class="empty-state">
+               <p>${tracks.length ? "Ninguna canción coincide con tu filtro." : "Esta playlist aún está vacía. Busca canciones y pulsa <strong>⋯ → Añadir a playlist</strong>."}</p>
+               ${tracks.length ? "" : `<button class="pill-btn accent-pill" onclick="navigate('search')">Buscar música</button>`}
+             </div>`
+      }
+    `;
 
-  $("#btn-pl-play", container).onclick = () => {
-    if (tracks.length) playTrack(tracks[0], tracks, { sourceLabel: pl.name });
-  };
-  const dlBtn = $("#btn-pl-dl-all", container);
-  if (dlBtn) dlBtn.onclick = () => downloadBatch(tracks);
+    bindCollectionToolbar(container, "playlist", drawPlaylist);
+    $("#btn-pl-play", container).onclick = () => {
+      if (shown.length) playTrack(shown[0], shown, { sourceLabel: pl.name });
+    };
+    const dlBtn = $("#btn-pl-dl-all", container);
+    if (dlBtn) dlBtn.onclick = () => downloadBatch(shown);
 
-  $("#btn-pl-edit", container).onclick = () => openEditPlaylistModal(pl);
-  $("#btn-pl-delete", container).onclick = async () => {
-    if (!confirm(`¿Eliminar la playlist "${pl.name}"?`)) return;
-    await API.deletePlaylist(pl.id);
-    showToast("Playlist eliminada");
-    await refreshSidebarAndMeta();
-    navigate("library");
+    $("#btn-pl-edit", container).onclick = () => openEditPlaylistModal(pl);
+    $("#btn-pl-delete", container).onclick = async () => {
+      if (!confirm(`¿Eliminar la playlist "${pl.name}"?`)) return;
+      await API.deletePlaylist(pl.id);
+      showToast("Playlist eliminada");
+      await refreshSidebarAndMeta();
+      navigate("library");
+    };
   };
+
+  drawPlaylist();
 }
 
 // --- ARTIST & ALBUM DETAIL VIEWS ---
@@ -1220,92 +1385,119 @@ async function renderDownloadsView(container) {
     ["queued", "downloading", "converting", "tagging", "error"].includes(j.status)
   );
 
-  container.innerHTML = `
-    <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.34), rgba(var(--accent-bright-rgb),0.14), rgba(18,18,22,0.95))">
-      <div class="view-hero-art" style="background:linear-gradient(135deg,var(--accent),var(--accent-deep))">
-        <svg viewBox="0 0 24 24" fill="none" stroke="var(--accent-contrast)" stroke-width="2.2"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </div>
-      <div class="view-hero-meta">
-        <span class="hero-kicker">DESCARGAS UNIVERSALES • SIN DRM</span>
-        <h1 class="hero-title">Descargas &amp; Música Local</h1>
-        <p class="hero-desc">Archivos estándar MP3/M4A con portada y metadatos ID3 incrustados. Úsalos en VLC, celulares, USB de auto o cualquier reproductor.</p>
-        <div class="hero-actions">
-          ${state.downloadedTracks.length ? `<button class="pill-btn accent-pill" id="btn-dl-play-all">▶ Reproducir Offline</button>` : ""}
-          <button class="pill-btn ghost-pill" id="btn-dl-open-folder">📁 Abrir Carpeta en PC</button>
-          <button class="pill-btn ghost-pill" id="btn-dl-upload">⬆ Importar MP3 / WAV</button>
+  const drawDownloads = () => {
+    const shown = applyCollectionFilterSort(state.downloadedTracks, "downloads");
+    state._tempLists = { downloads: shown };
+
+    container.innerHTML = `
+      <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.34), rgba(var(--accent-bright-rgb),0.14), rgba(18,18,22,0.95))">
+        <div class="view-hero-art" style="background:linear-gradient(135deg,var(--accent),var(--accent-deep))">
+          <svg viewBox="0 0 24 24" fill="none" stroke="var(--accent-contrast)" stroke-width="2.2"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div class="view-hero-meta">
+          <span class="hero-kicker">DESCARGAS UNIVERSALES • SIN DRM</span>
+          <h1 class="hero-title">Descargas &amp; Música Local</h1>
+          <p class="hero-desc">Archivos estándar MP3/M4A con portada y metadatos ID3 incrustados. Úsalos en VLC, celulares, USB de auto o cualquier reproductor.</p>
+          <div class="hero-actions">
+            ${shown.length ? `<button class="pill-btn accent-pill" id="btn-dl-play-all">▶ Reproducir Offline</button>` : ""}
+            <button class="pill-btn ghost-pill" id="btn-dl-scan-device">🔍 Escanear Música Local</button>
+            <button class="pill-btn ghost-pill" id="btn-dl-upload">⬆ Importar MP3 / WAV</button>
+            <button class="pill-btn ghost-pill" id="btn-dl-open-folder">📁 Carpeta</button>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div class="dl-settings-bar">
-      <div class="dl-setting-group">
-        <strong>Formato universal:</strong>
-        <select id="sel-dl-format" class="styled-select">
-          <option value="mp3" ${state.settings.download_format === "mp3" ? "selected" : ""}>MP3 (100% compatible con todo)</option>
-          <option value="m4a" ${state.settings.download_format === "m4a" ? "selected" : ""}>M4A AAC (Apple / Alta eficiencia)</option>
-        </select>
-        <select id="sel-dl-bitrate" class="styled-select">
-          <option value="320" ${state.settings.download_bitrate === "320" ? "selected" : ""}>320 kbps (Calidad Estudio)</option>
-          <option value="192" ${state.settings.download_bitrate === "192" ? "selected" : ""}>192 kbps (Equilibrado)</option>
-          <option value="128" ${state.settings.download_bitrate === "128" ? "selected" : ""}>128 kbps (Ligero)</option>
-        </select>
+      <div class="dl-settings-bar">
+        <div class="dl-setting-group">
+          <strong>Formato universal:</strong>
+          <select id="sel-dl-format" class="styled-select">
+            <option value="mp3" ${state.settings.download_format === "mp3" ? "selected" : ""}>MP3 (100% compatible con todo)</option>
+            <option value="m4a" ${state.settings.download_format === "m4a" ? "selected" : ""}>M4A AAC (Apple / Alta eficiencia)</option>
+          </select>
+          <select id="sel-dl-bitrate" class="styled-select">
+            <option value="320" ${state.settings.download_bitrate === "320" ? "selected" : ""}>320 kbps (Calidad Estudio)</option>
+            <option value="192" ${state.settings.download_bitrate === "192" ? "selected" : ""}>192 kbps (Equilibrado)</option>
+            <option value="128" ${state.settings.download_bitrate === "128" ? "selected" : ""}>128 kbps (Ligero)</option>
+          </select>
+        </div>
+        <div style="font-size:0.76rem;color:var(--text-muted)">
+          Carpeta: <code>${esc(res.downloads_dir || "downloads/")}</code>
+        </div>
       </div>
-      <div style="font-size:0.76rem;color:var(--text-muted)">
-        Carpeta: <code>${esc(res.downloads_dir || "downloads/")}</code>
-      </div>
-    </div>
 
-    ${
-      activeJobs.length
-        ? `
-      <div class="jobs-list">
-        ${activeJobs
-          .map(
-            (j) => `
-          <div class="job-card ${j.status === "error" ? "error" : ""}">
-            <img class="track-thumb" src="${esc(j.cover_url || FALLBACK_COVER)}" alt="" />
-            <div class="job-info">
-              <div class="track-row-title">${esc(j.title)} — <span style="color:var(--text-secondary)">${esc(j.artist)}</span></div>
-              <div style="font-size:0.76rem;color:var(--text-secondary);margin-top:2px">${esc(j.message)} (${j.progress}%)</div>
-              <div class="job-progress-bar"><div class="job-progress-fill" style="width:${j.progress}%"></div></div>
-            </div>
-          </div>`
-          )
-          .join("")}
-      </div>`
-        : ""
+      ${
+        activeJobs.length
+          ? `
+        <div class="jobs-list">
+          ${activeJobs
+            .map(
+              (j) => `
+            <div class="job-card ${j.status === "error" ? "error" : ""}">
+              <img class="track-thumb" src="${esc(j.cover_url || FALLBACK_COVER)}" alt="" />
+              <div class="job-info">
+                <div class="track-row-title">${esc(j.title)} — <span style="color:var(--text-secondary)">${esc(j.artist)}</span></div>
+                <div style="font-size:0.76rem;color:var(--text-secondary);margin-top:2px">${esc(j.message)} (${j.progress}%)</div>
+                <div class="job-progress-bar"><div class="job-progress-fill" style="width:${j.progress}%"></div></div>
+              </div>
+            </div>`
+            )
+            .join("")}
+        </div>`
+          : ""
+      }
+
+      ${state.downloadedTracks.length ? renderCollectionToolbar("downloads") : ""}
+      ${
+        shown.length
+          ? `<div class="track-list">${shown.map((t, i) => renderTrackRow(t, i, "downloads", { isDownloadsView: true })).join("")}</div>`
+          : `<div class="empty-state">
+               <p>${state.downloadedTracks.length ? "Ninguna pista coincide con tu filtro." : "Todavía no has descargado canciones. Pulsa <strong>⬇</strong> en cualquier canción o usa <strong>Escanear Música Local</strong>."}</p>
+               ${state.downloadedTracks.length ? "" : `<button class="pill-btn accent-pill" onclick="navigate('search')">Buscar canciones para descargar</button>`}
+             </div>`
+      }
+    `;
+
+    bindCollectionToolbar(container, "downloads", drawDownloads);
+    const playAll = $("#btn-dl-play-all", container);
+    if (playAll) {
+      playAll.onclick = () => playTrack(shown[0], shown, { sourceLabel: "Descargas Offline" });
     }
-
-    ${
-      state.downloadedTracks.length
-        ? `<div class="track-list">${state.downloadedTracks.map((t, i) => renderTrackRow(t, i, "downloads", { isDownloadsView: true })).join("")}</div>`
-        : `<div class="empty-state">
-             <p>Todavía no has descargado canciones. Pulsa el ícono <strong>⬇</strong> en cualquier canción para guardarla en MP3 con su portada.</p>
-             <button class="pill-btn accent-pill" onclick="navigate('search')">Buscar canciones para descargar</button>
-           </div>`
+    const scanBtn = $("#btn-dl-scan-device", container);
+    if (scanBtn) {
+      scanBtn.onclick = async () => {
+        scanBtn.disabled = true;
+        scanBtn.textContent = "Escaneando...";
+        try {
+          const r = await API.scanDeviceMusic();
+          showToast(`✓ Escaneo listo: ${r.scanned_count || 0} nueva(s) (${r.total_local || 0} en total)`);
+          await refreshSidebarAndMeta();
+          await renderDownloadsView(container);
+        } catch (err) {
+          scanBtn.disabled = false;
+          scanBtn.textContent = "🔍 Escanear Música Local";
+          showToast(`No se pudo escanear: ${err.message}`);
+        }
+      };
     }
-  `;
+    $("#btn-dl-open-folder", container).onclick = async () => {
+      const r = await API.openDownloadsFolder();
+      showToast(r.opened ? "Carpeta de descargas abierta" : `Ruta: ${r.path}`);
+    };
+    $("#btn-dl-upload", container).onclick = () => $("#local-file-input").click();
 
-  const playAll = $("#btn-dl-play-all", container);
-  if (playAll) {
-    playAll.onclick = () => playTrack(state.downloadedTracks[0], state.downloadedTracks, { sourceLabel: "Descargas Offline" });
-  }
-  $("#btn-dl-open-folder", container).onclick = async () => {
-    const r = await API.openDownloadsFolder();
-    showToast(r.opened ? "Carpeta de descargas abierta" : `Ruta: ${r.path}`);
+    $("#sel-dl-format", container).onchange = async (e) => {
+      state.settings.download_format = e.target.value;
+      await API.saveSettings({ download_format: e.target.value });
+      showToast(`Formato de descarga: ${e.target.value.toUpperCase()}`);
+    };
+    $("#sel-dl-bitrate", container).onchange = async (e) => {
+      state.settings.download_bitrate = e.target.value;
+      await API.saveSettings({ download_bitrate: e.target.value });
+      showToast(`Calidad de descarga: ${e.target.value} kbps`);
+    };
   };
-  $("#btn-dl-upload", container).onclick = () => $("#local-file-input").click();
 
-  $("#sel-dl-format", container).onchange = async (e) => {
-    state.settings.download_format = e.target.value;
-    await API.saveSettings({ download_format: e.target.value });
-    showToast(`Formato de descarga: ${e.target.value.toUpperCase()}`);
-  };
-  $("#sel-dl-bitrate", container).onchange = async (e) => {
-    state.settings.download_bitrate = e.target.value;
-    await API.saveSettings({ download_bitrate: e.target.value });
-    showToast(`Calidad de descarga: ${e.target.value} kbps`);
-  };
+  drawDownloads();
 }
 
 // --- SETTINGS, PROFILES, TASTE LEARNING & BACKUP VIEW ---
@@ -1313,6 +1505,7 @@ async function renderSettingsView(container) {
   const currentTheme = state.settings.theme_color || DEFAULT_THEME_ID;
   const autoplayOn = state.settings.autoplay_radio !== false;
   const crossfadeOn = Boolean(state.settings.crossfade);
+  const normalizeOn = Boolean(state.settings.normalize_volume);
   const dynamicAmbient = Boolean(state.settings.dynamic_ambient);
   const radioModes = [
     { id: "mix", label: "Mix (Equilibrado)" },
@@ -1320,10 +1513,11 @@ async function renderSettingsView(container) {
     { id: "artist", label: "Más del artista" },
   ];
 
-  // Fetch fresh taste summary + profiles
-  const [tasteRes, profRes] = await Promise.all([
+  // Fetch fresh taste summary + profiles + diagnostics
+  const [tasteRes, profRes, diagRes] = await Promise.all([
     API.getTasteSummary().catch(() => ({ top_artists: [], stats: {} })),
     API.getProfiles().catch(() => ({ active_id: state.activeProfileId, profiles: state.profiles })),
+    API.getDiagnostics(false).catch(() => null),
   ]);
   state.tasteSummary = tasteRes;
   state.profiles = profRes.profiles || state.profiles;
@@ -1462,10 +1656,20 @@ async function renderSettingsView(container) {
 
         <div class="settings-row">
           <div class="settings-row-meta">
-            <div class="settings-row-title">Crossfade (Transiciones suaves)</div>
-            <div class="settings-row-sub">Desvanece suavemente el volumen al cambiar entre canciones.</div>
+            <div class="settings-row-title">Crossfade (Doble deck sin silencio)</div>
+            <div class="settings-row-sub">Solapa suavemente el final de una canción con el inicio de la siguiente.</div>
           </div>
           <button class="autoplay-switch ${crossfadeOn ? "on" : ""}" id="btn-set-crossfade" role="switch" aria-checked="${crossfadeOn}">
+            <span class="autoplay-knob"></span>
+          </button>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Normalizar volumen (Compresor)</div>
+            <div class="settings-row-sub">Equilibra el volumen entre canciones fuertes y suaves para evitar sobresaltos.</div>
+          </div>
+          <button class="autoplay-switch ${normalizeOn ? "on" : ""}" id="btn-set-normalize" role="switch" aria-checked="${normalizeOn}">
             <span class="autoplay-knob"></span>
           </button>
         </div>
@@ -1521,6 +1725,26 @@ async function renderSettingsView(container) {
             <option value="192" ${state.settings.download_bitrate === "192" ? "selected" : ""}>192 kbps (Equilibrado)</option>
             <option value="128" ${state.settings.download_bitrate === "128" ? "selected" : ""}>128 kbps (Ligero)</option>
           </select>
+        </div>
+      </section>
+
+      <section class="settings-card">
+        <div class="settings-card-head">
+          <h2>Estado del Motor (Diagnóstico)</h2>
+          <p>Salud del motor de audio, descargas y caché offline de letras.</p>
+        </div>
+        <div class="taste-stats-row" style="margin-bottom:12px">
+          <span>Plataforma: <strong>${esc(diagRes?.platform || "Local")}</strong></span>
+          <span>yt-dlp: <strong>${esc(diagRes?.yt_dlp_version || "—")}</strong></span>
+          <span>Descargas locales: <strong>${diagRes?.downloads_count ?? state.downloadedTracks.length}</strong></span>
+          <span>Letras offline: <strong>${diagRes?.lyrics_cached_count ?? 0}</strong></span>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Comprobar conectividad del catálogo</div>
+            <div class="settings-row-sub" id="diag-probe-status">Verifica acceso en vivo al catálogo HD y motor de streaming.</div>
+          </div>
+          <button class="pill-btn ghost-pill" id="btn-diag-probe">🔍 Probar conexión</button>
         </div>
       </section>
     </div>
@@ -1605,9 +1829,43 @@ async function renderSettingsView(container) {
     state.settings.crossfade = nextVal;
     audioEngine.setCrossfade(nextVal);
     renderSettingsView(container);
-    showToast(nextVal ? "Crossfade activado" : "Crossfade desactivado");
+    showToast(nextVal ? "Crossfade doble deck activado" : "Crossfade desactivado");
     API.saveSettings({ crossfade: nextVal }).catch(() => {});
   };
+
+  $("#btn-set-normalize", container).onclick = async () => {
+    const nextVal = !Boolean(state.settings.normalize_volume);
+    state.settings.normalize_volume = nextVal;
+    audioEngine.ensureGraph();
+    audioEngine.setNormalizeVolume(nextVal);
+    renderSettingsView(container);
+    showToast(nextVal ? "Normalización de volumen activada" : "Normalización de volumen desactivada");
+    API.saveSettings({ normalize_volume: nextVal }).catch(() => {});
+  };
+
+  const probeBtn = $("#btn-diag-probe", container);
+  if (probeBtn) {
+    probeBtn.onclick = async () => {
+      probeBtn.disabled = true;
+      probeBtn.textContent = "Probando...";
+      const statusEl = $("#diag-probe-status", container);
+      try {
+        const res = await API.getDiagnostics(true);
+        const ok = Boolean(res?.probe?.catalog_ok);
+        if (statusEl) {
+          statusEl.textContent = ok
+            ? `✓ Conexión estable (yt-dlp ${res.yt_dlp_version}, catálogo HTTP ${res.probe.status_code})`
+            : `⚠ Catálogo inaccesible: ${res?.probe?.error || "Sin respuesta"}`;
+        }
+        showToast(ok ? "✓ Motor y catálogo funcionando correctamente" : "Sin conexión con el catálogo");
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+      } finally {
+        probeBtn.disabled = false;
+        probeBtn.textContent = "🔍 Probar conexión";
+      }
+    };
+  }
 
   $$("[data-set-radio-mode]", container).forEach((btn) => {
     btn.onclick = () => {
@@ -2402,6 +2660,7 @@ function bindAudioEvents() {
 
   audio.addEventListener("pause", () => {
     state.isPlaying = false;
+    audioEngine.stopFadeDeck();
     updatePlayPauseUI();
     highlightPlayingRows();
     audioEngine.syncPlaybackNotification(state.currentTrack, false);
@@ -2476,17 +2735,25 @@ function bindAudioEvents() {
       API.prefetchTrack(nextTrack).catch(() => {});
     }
 
-    // Crossfade smooth fade-out (~2.2s before track end)
+    // True Dual-Deck Overlapping Crossfade (~2.8s before track end)
+    const hasUpcoming = state.queueIndex + 1 < state.queue.length || state.repeatMode === "all";
     if (
       audioEngine.crossfade &&
-      dur > 10 &&
-      dur - cur <= 2.2 &&
-      dur - cur > 0.15 &&
+      hasUpcoming &&
+      dur > 12 &&
+      dur - cur <= 2.8 &&
+      dur - cur > 0.4 &&
       state.repeatMode !== "one" &&
+      !audioEngine.sleepEndOfTrack &&
       !state._playTracker.crossfadeFadingOut
     ) {
       state._playTracker.crossfadeFadingOut = true;
-      audioEngine.fadeOut(1.6);
+      const handedOff = audioEngine.handoffToFadeDeck(2.6);
+      if (handedOff) {
+        playNext();
+      } else {
+        audioEngine.fadeOut(1.6);
+      }
     }
   });
 
@@ -3222,6 +3489,10 @@ function openWifiSyncModal() {
         <label>Token de sesión (opcional si ya viene en la URL)</label>
         <input type="text" id="sync-server-token" placeholder="Ej. abcd1234..." autocomplete="off" />
       </div>
+      <label class="sync-checkbox-row">
+        <input type="checkbox" id="sync-include-downloads" />
+        <span>Transferir también archivos MP3/M4A descargados por Wi-Fi</span>
+      </label>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
         <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
         <button type="submit" class="pill-btn accent-pill" id="btn-submit-wifi-sync">Sincronizar ahora</button>
@@ -3233,16 +3504,22 @@ function openWifiSyncModal() {
     e.preventDefault();
     const rawUrl = $("#sync-server-url").value.trim();
     const rawToken = $("#sync-server-token").value.trim();
+    const includeDl = Boolean($("#sync-include-downloads")?.checked);
     const btn = $("#btn-submit-wifi-sync");
     if (!rawUrl) return;
     btn.disabled = true;
-    btn.textContent = "Sincronizando...";
+    btn.textContent = includeDl ? "Sincronizando perfil y MP3..." : "Sincronizando...";
     try {
       const res = await API.syncPullFromServer(rawUrl, rawToken);
+      let dlMsg = "";
+      if (includeDl) {
+        const dlRes = await API.syncPullDownloads(rawUrl, rawToken);
+        dlMsg = `, ${dlRes.synced_count || 0} MP3 copiados`;
+      }
       closeModal();
       state.forYouData = null;
       await syncAllAppData();
-      showToast(`✓ Sincronizado (${res.likes_imported || 0} Me Gusta, ${res.playlists_imported || 0} playlists)`);
+      showToast(`✓ Sincronizado (${res.likes_imported || 0} Me Gusta, ${res.playlists_imported || 0} playlists${dlMsg})`);
     } catch (err) {
       btn.disabled = false;
       btn.textContent = "Sincronizar ahora";
@@ -3291,16 +3568,17 @@ function openAddToPlaylistModal(track) {
     <p style="font-size:0.84rem;color:var(--text-secondary);margin-bottom:14px">${esc(track.title)} — ${esc(track.artist)}</p>
     <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:14px">
       ${state.playlists
-        .map(
-          (pl) => `
-        <button class="playlist-mini-item" data-pick-pl="${esc(pl.id)}">
+        .map((pl) => {
+          const already = Array.isArray(pl.track_ids) && pl.track_ids.includes(track.id);
+          return `
+        <button class="playlist-mini-item" data-pick-pl="${esc(pl.id)}" data-pl-has="${already ? "1" : "0"}">
           <div class="playlist-mini-art" style="background:${safeGradient(pl.cover_gradient)}">♫</div>
-          <div class="playlist-mini-meta">
+          <div class="playlist-mini-meta" style="flex:1;min-width:0">
             <span class="playlist-mini-title">${esc(pl.name)}</span>
-            <span class="playlist-mini-sub">${pl.track_count || 0} canciones</span>
+            <span class="playlist-mini-sub">${pl.track_count || 0} canciones${already ? " • ✓ Ya añadida" : ""}</span>
           </div>
-        </button>`
-        )
+        </button>`;
+        })
         .join("")}
     </div>
     <button class="pill-btn accent-pill" style="width:100%;justify-content:center" id="btn-modal-new-pl">+ Crear nueva playlist</button>
@@ -3308,6 +3586,10 @@ function openAddToPlaylistModal(track) {
 
   $$("[data-pick-pl]", $("#modal-card")).forEach((btn) => {
     btn.onclick = async () => {
+      if (btn.dataset.plHas === "1") {
+        showToast("Esta canción ya está en esa playlist");
+        return;
+      }
       await API.addTrackToPlaylist(btn.dataset.pickPl, track);
       closeModal();
       await refreshSidebarAndMeta();

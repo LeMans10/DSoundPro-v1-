@@ -731,6 +731,11 @@ class MobileDB:
                 ).fetchone()
                 pl["track_count"] = st["cnt"] if st else 0
                 pl["cover_url"] = (st["cov"] or "") if st else ""
+                tids = c.execute(
+                    "SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY position ASC",
+                    (pl["id"],),
+                ).fetchall()
+                pl["track_ids"] = [tr["track_id"] for tr in tids]
                 out.append(pl)
             return out
 
@@ -975,7 +980,7 @@ class MobileDB:
             raise ValueError("Archivo inválido")
         st = payload.get("settings")
         if isinstance(st, dict) and st:
-            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "autoplay_radio", "theme_color", "dynamic_ambient"}
+            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "normalize_volume", "autoplay_radio", "theme_color", "dynamic_ambient"}
             flt = {k: v for k, v in st.items() if k in allowed}
             if flt:
                 self.save_settings(flt)
@@ -1027,6 +1032,11 @@ class MobileDB:
                     c.execute("INSERT OR REPLACE INTO track_feedback VALUES (?, ?, ?, ?, ?)", (tid, int(fb.get("completes") or 0), int(fb.get("skips") or 0), int(fb.get("dismissed") or 0), now))
         return {"imported": True, "likes_imported": likes_n, "playlists_imported": pls_n, "artists_imported": art_n}
 
+    def get_lyrics_cache_count(self) -> int:
+        with _DB_LOCK, self._conn() as c:
+            r = c.execute("SELECT COUNT(*) cnt FROM lyrics_cache").fetchone()
+            return int(r["cnt"]) if r else 0
+
     def get_settings(self) -> dict[str, Any]:
         defaults: dict[str, Any] = {
             "download_format": "m4a",
@@ -1035,6 +1045,7 @@ class MobileDB:
             "eq_gains": [0, 0, 0, 0, 0],
             "custom_eq_presets": {},
             "crossfade": False,
+            "normalize_volume": False,
             "autoplay_radio": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,
@@ -2016,7 +2027,9 @@ class DSoundHandler(BaseHTTPRequestHandler):
             if not t or not t.get("local_path"):
                 return self._send_json({"detail": "No descargado"}, 404)
             lp_obj = Path(t["local_path"])
-            if not _is_path_within(lp_obj, (APP.downloads_dir, APP.uploads_dir)):
+            allowed_audio_exts = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac", ".webm"}
+            allowed_dirs = (APP.downloads_dir, APP.uploads_dir, Path("/storage/emulated/0"))
+            if not (_is_path_within(lp_obj, allowed_dirs) and lp_obj.suffix.lower() in allowed_audio_exts):
                 return self._send_json({"detail": "Ruta no permitida"}, 403)
             return self._serve_file_with_range(lp_obj, as_attachment=True)
         if path.startswith("/api/lyrics/"):
@@ -2027,6 +2040,23 @@ class DSoundHandler(BaseHTTPRequestHandler):
             tid = unquote(path[len("/api/stream/"):])
             retry = (qs.get("retry") or ["0"])[0] == "1"
             return self._handle_stream(tid, retry=retry)
+        if path == "/api/diagnostics":
+            yt_ver = getattr(getattr(yt_dlp, "version", None), "__version__", "desconocida")
+            probe = None
+            if (qs.get("test") or ["0"])[0] == "1":
+                try:
+                    r = APP.session.get("https://api.deezer.com/chart/0/tracks", params={"limit": 1}, timeout=6)
+                    probe = {"catalog_ok": r.status_code == 200, "status_code": r.status_code}
+                except Exception as exc:
+                    probe = {"catalog_ok": False, "error": str(exc)[:120]}
+            return self._send_json({
+                "platform": "Android",
+                "yt_dlp_version": yt_ver,
+                "ffmpeg_available": False,
+                "downloads_count": len(APP.db.get_downloads()),
+                "lyrics_cached_count": APP.db.get_lyrics_cache_count(),
+                "probe": probe,
+            })
         if path == "/api/settings":
             return self._send_json({"settings": APP.db.get_settings()})
         if path == "/api/network/info":
@@ -2066,7 +2096,9 @@ class DSoundHandler(BaseHTTPRequestHandler):
         lp = track.get("local_path") or ""
         if lp:
             lp_obj = Path(lp)
-            if _is_path_within(lp_obj, (APP.downloads_dir, APP.uploads_dir)) and lp_obj.is_file():
+            allowed_audio_exts = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac", ".webm"}
+            allowed_dirs = (APP.downloads_dir, APP.uploads_dir, Path("/storage/emulated/0"))
+            if _is_path_within(lp_obj, allowed_dirs) and lp_obj.suffix.lower() in allowed_audio_exts and lp_obj.is_file():
                 return self._serve_file_with_range(lp_obj)
         if retry:
             APP.stream_cache.pop(tid, None)
@@ -2160,6 +2192,90 @@ class DSoundHandler(BaseHTTPRequestHandler):
             for t in tracks:
                 APP.db.add_playlist_track(pl["id"], t)
             return self._send_json({"playlist": APP.db.get_playlist(pl["id"]) or pl, "imported_count": len(tracks)})
+        if path == "/api/local/scan-device":
+            scanned = 0
+            if APP.bridge is not None and hasattr(APP.bridge, "scanDeviceMusic"):
+                try:
+                    raw_items = json.loads(str(APP.bridge.scanDeviceMusic() or "[]"))
+                except Exception:
+                    raw_items = []
+                for it in raw_items:
+                    fpath = str(it.get("path") or "")
+                    if not fpath:
+                        continue
+                    tid = "local:" + hashlib.md5(fpath.encode("utf-8")).hexdigest()[:16]
+                    if APP.db.get_track(tid):
+                        continue
+                    APP.db.upsert_track({
+                        "id": tid,
+                        "title": str(it.get("title") or Path(fpath).stem),
+                        "artist": str(it.get("artist") or "Artista desconocido"),
+                        "album": str(it.get("album") or "Música local"),
+                        "duration": int(it.get("duration") or 0),
+                        "source": "local",
+                        "local_path": fpath,
+                        "file_format": str(it.get("format") or "mp3"),
+                        "file_size": int(it.get("size") or 0),
+                        "is_downloaded": True,
+                        "is_local_import": True,
+                    })
+                    scanned += 1
+            return self._send_json({"scanned_count": scanned, "total_local": len(APP.db.get_downloads())})
+        if path == "/api/sync/pull-downloads":
+            raw_srv = (body.get("server_url") or "").strip()
+            parsed = urlparse(raw_srv)
+            base_srv = f"{parsed.scheme}://{parsed.netloc}".rstrip("/") if parsed.scheme and parsed.netloc else raw_srv.rstrip("/")
+            tok = (body.get("token") or "").strip() or (parse_qs(parsed.query).get("token") or [""])[0].strip()
+            if not _is_private_lan_url(base_srv):
+                return self._send_json({"detail": "Solo se permiten direcciones de red local (Wi-Fi)."}, 400)
+            hdrs = {"X-DSound-Token": tok} if tok else {}
+            existing_ids = {t["id"] for t in APP.db.get_downloads()}
+            synced, skipped, failed = 0, 0, 0
+            try:
+                r_list = APP.session.get(f"{base_srv}/api/downloads", headers=hdrs, timeout=15)
+                if r_list.status_code == 401:
+                    return self._send_json({"detail": "Token de sincronización inválido."}, 401)
+                if r_list.status_code >= 400:
+                    return self._send_json({"detail": f"Error {r_list.status_code} del otro dispositivo"}, 502)
+                for tr in (r_list.json().get("tracks") or [])[:40]:
+                    tid = str(tr.get("id") or "")
+                    if not tid:
+                        continue
+                    if tid in existing_ids:
+                        skipped += 1
+                        continue
+                    ext = str(tr.get("file_format") or "mp3").lower().lstrip(".")
+                    if ext not in {"mp3", "m4a", "wav", "flac", "ogg", "opus", "aac", "webm"}:
+                        ext = "mp3"
+                    fname = sanitize_filename(f"{tr.get('artist', 'Artista')} - {tr.get('title', tid)}") + f".{ext}"
+                    dest = APP.downloads_dir / fname
+                    try:
+                        total = 0
+                        with APP.session.get(f"{base_srv}/api/downloads/{quote(tid, safe='')}/file", headers=hdrs, stream=True, timeout=30) as rf:
+                            if rf.status_code != 200:
+                                failed += 1
+                                continue
+                            with dest.open("wb") as out:
+                                for chunk in rf.iter_content(65536):
+                                    if not chunk:
+                                        continue
+                                    total += len(chunk)
+                                    if total > MAX_AUDIO_UPLOAD_BYTES:
+                                        raise ValueError("Archivo supera 50 MB")
+                                    out.write(chunk)
+                        if APP.bridge is not None:
+                            mime = mimetypes.guess_type(fname)[0] or "audio/mpeg"
+                            APP.bridge.exportToPublicMusic(str(dest), fname, mime)
+                        saved = APP.db.upsert_track({**tr, "local_path": str(dest), "file_format": ext, "file_size": total, "is_downloaded": True})
+                        APP.db.mark_downloaded(saved["id"], str(dest), ext, total)
+                        existing_ids.add(saved["id"])
+                        synced += 1
+                    except Exception:
+                        dest.unlink(missing_ok=True)
+                        failed += 1
+                return self._send_json({"synced_count": synced, "skipped_count": skipped, "failed_count": failed})
+            except Exception as exc:
+                return self._send_json({"detail": f"No se pudo sincronizar descargas: {exc}"}, 502)
         if path == "/api/sync/pull":
             raw_srv = (body.get("server_url") or "").strip()
             parsed = urlparse(raw_srv)

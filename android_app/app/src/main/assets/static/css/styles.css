@@ -3087,3 +3087,73 @@ body.is-android-app #btn-import-top {
   opacity: 1;
   background: rgba(0, 0, 0, 0.25);
 }
+
+/* Search History Chips, Collection Filter/Sort Toolbar & Wi-Fi Sync Checkbox */
+.search-history-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.collection-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.collection-filter-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+}
+
+.collection-filter-wrap svg {
+  position: absolute;
+  left: 12px;
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.collection-filter-input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px 8px 34px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  outline: none;
+  transition: border-color 0.16s, background 0.16s;
+}
+
+.collection-filter-input:focus {
+  border-color: rgba(var(--accent-rgb), 0.65);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.collection-sort-select {
+  flex-shrink: 0;
+}
+
+.sync-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 10px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.sync-checkbox-row input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+}
