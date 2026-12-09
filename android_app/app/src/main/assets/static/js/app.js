@@ -1615,7 +1615,8 @@ async function renderSettingsView(container) {
       $("#fullscreen-player").classList.add("open");
       $("#fullscreen-player").setAttribute("aria-hidden", "false");
       state.fsMode = "eq";
-      $$(".fs-mode-btn").forEach((x) => x.classList.toggle("active", x.dataset.fsmode === "eq"));
+      $$(".fs-mode-btn").forEach((x) => x.classList.remove("active"));
+      $("#btn-fs-menu")?.classList.add("active");
       $("#fs-stage-player").hidden = true;
       $("#fs-stage-extra").hidden = false;
       renderFsExtraIfOpen();
@@ -3384,6 +3385,61 @@ function bindGlobalEvents() {
     $("#fullscreen-player").classList.remove("open");
     $("#fullscreen-player").setAttribute("aria-hidden", "true");
   };
+  const ALL_FS_MODES = ["player", "lyrics", "queue", "eq"];
+  const FS_SWIPE_MODES = ["player", "lyrics", "queue"];
+  const setFullscreenMode = (mode, animClass = "subtab-enter") => {
+    if (!ALL_FS_MODES.includes(mode)) return;
+    state.fsMode = mode;
+    $$(".fs-mode-btn").forEach((x) => x.classList.toggle("active", x.dataset.fsmode === mode));
+    $("#btn-fs-menu")?.classList.toggle("active", mode === "eq");
+    const isPlayer = mode === "player";
+    $("#fs-stage-player").hidden = !isPlayer;
+    $("#fs-stage-extra").hidden = isPlayer;
+    renderFsExtraIfOpen();
+    triggerTabAnimation(isPlayer ? $("#fs-stage-player") : $("#fs-stage-extra"), animClass);
+  };
+
+  const showFullscreenOptionsMenu = (anchorRect) => {
+    const menu = $("#context-menu");
+    const inEq = state.fsMode === "eq";
+    const track = state.currentTrack;
+
+    menu.innerHTML = `
+      <button class="ctx-item" data-fs-menu-act="${inEq ? "player" : "eq"}">
+        ${inEq ? "💿 Volver a Portada" : `🎛️ Ecualizador (${esc(audioEngine.eqPreset)})`}
+      </button>
+      <button class="ctx-item" data-fs-menu-act="speed">⚡ Velocidad (${audioEngine.playbackRate}x)</button>
+      <button class="ctx-item" data-fs-menu-act="timer">⏱️ Temporizador (${esc(audioEngine.sleepLabel)})</button>
+      ${
+        track
+          ? `<div class="ctx-divider"></div>
+             <button class="ctx-item" data-fs-menu-act="playlist">🎵 Añadir a Playlist...</button>`
+          : ""
+      }
+    `;
+
+    menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    const left = Math.min(anchorRect.right - rect.width, window.innerWidth - rect.width - 12);
+    const top = Math.min(anchorRect.bottom + 8, window.innerHeight - rect.height - 12);
+    menu.style.left = `${Math.max(10, left)}px`;
+    menu.style.top = `${Math.max(10, top)}px`;
+
+    menu.onclick = (ev) => {
+      const item = ev.target.closest("[data-fs-menu-act]");
+      if (!item) return;
+      menu.hidden = true;
+      const act = item.dataset.fsMenuAct;
+      if (act === "player") {
+        setFullscreenMode("player", "swipe-in-left");
+      } else if (act === "eq" || act === "speed" || act === "timer") {
+        setFullscreenMode("eq", "subtab-enter");
+      } else if (act === "playlist" && track) {
+        openAddToPlaylistModal(track);
+      }
+    };
+  };
+
   let suppressMiniClickUntil = 0;
   $("#btn-open-fullscreen").onclick = openFs;
   $("#mobile-mini-open").onclick = () => {
@@ -3393,14 +3449,12 @@ function bindGlobalEvents() {
   $("#btn-close-fs").onclick = closeFs;
   $("#btn-fs-menu").onclick = (e) => {
     e.stopPropagation();
-    if (!state.currentTrack) return;
     const menu = $("#context-menu");
     if (!menu.hidden) {
       menu.hidden = true;
       return;
     }
-    const r = e.currentTarget.getBoundingClientRect();
-    showContextMenu(state.currentTrack, r.right - 224, r.bottom + 8);
+    showFullscreenOptionsMenu(e.currentTarget.getBoundingClientRect());
   };
 
   // Horizontal swipe gesture (Next / Previous track with smooth slide animation)
@@ -3520,23 +3574,18 @@ function bindGlobalEvents() {
     suppressMiniClick: true,
   });
 
-  const FS_MODES = ["player", "lyrics", "queue", "eq"];
-  const setFullscreenMode = (mode, animClass = "subtab-enter") => {
-    if (!FS_MODES.includes(mode)) return;
-    state.fsMode = mode;
-    $$(".fs-mode-btn").forEach((x) => x.classList.toggle("active", x.dataset.fsmode === mode));
-    const isPlayer = mode === "player";
-    $("#fs-stage-player").hidden = !isPlayer;
-    $("#fs-stage-extra").hidden = isPlayer;
-    renderFsExtraIfOpen();
-    triggerTabAnimation(isPlayer ? $("#fs-stage-player") : $("#fs-stage-extra"), animClass);
-  };
-
   $$(".fs-mode-btn").forEach((btn) => {
     btn.onclick = () => {
-      const curIdx = FS_MODES.indexOf(state.fsMode);
-      const nextIdx = FS_MODES.indexOf(btn.dataset.fsmode);
-      const anim = nextIdx > curIdx ? "swipe-in-right" : nextIdx < curIdx ? "swipe-in-left" : "subtab-enter";
+      const curIdx = FS_SWIPE_MODES.indexOf(state.fsMode);
+      const nextIdx = FS_SWIPE_MODES.indexOf(btn.dataset.fsmode);
+      const anim =
+        curIdx === -1
+          ? "swipe-in-left"
+          : nextIdx > curIdx
+          ? "swipe-in-right"
+          : nextIdx < curIdx
+          ? "swipe-in-left"
+          : "subtab-enter";
       setFullscreenMode(btn.dataset.fsmode, anim);
     };
   });
@@ -3597,21 +3646,25 @@ function bindGlobalEvents() {
     );
   };
 
-  // Swipe between Fullscreen tabs: Portada <-> Letra <-> A continuación <-> Ecualizador
+  // Swipe between Fullscreen tabs: Portada <-> Letra <-> A continuación
   attachDirectionalSwipe($("#fullscreen-player"), {
     ignoreSelector: "input, .eq-sliders, .fs-seek-row, .fs-controls, .fs-mode-switch",
     onSwipeLeft: () => {
-      if (!state.fsOpen) return;
-      const idx = FS_MODES.indexOf(state.fsMode);
-      if (idx >= 0 && idx + 1 < FS_MODES.length) {
-        setFullscreenMode(FS_MODES[idx + 1], "swipe-in-right");
+      if (!state.fsOpen || state.fsMode === "eq") return;
+      const idx = FS_SWIPE_MODES.indexOf(state.fsMode);
+      if (idx >= 0 && idx + 1 < FS_SWIPE_MODES.length) {
+        setFullscreenMode(FS_SWIPE_MODES[idx + 1], "swipe-in-right");
       }
     },
     onSwipeRight: () => {
       if (!state.fsOpen) return;
-      const idx = FS_MODES.indexOf(state.fsMode);
+      if (state.fsMode === "eq") {
+        setFullscreenMode("player", "swipe-in-left");
+        return;
+      }
+      const idx = FS_SWIPE_MODES.indexOf(state.fsMode);
       if (idx > 0) {
-        setFullscreenMode(FS_MODES[idx - 1], "swipe-in-left");
+        setFullscreenMode(FS_SWIPE_MODES[idx - 1], "swipe-in-left");
       }
     },
   });
