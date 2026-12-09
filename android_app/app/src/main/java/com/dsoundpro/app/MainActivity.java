@@ -416,9 +416,9 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onBackPressed() {
         webView.evaluateJavascript(
-                "(function(){ var fs=document.getElementById('fullscreen-player'); if(fs && fs.classList.contains('open')){ document.getElementById('btn-close-fs').click(); return 'closed_fs'; } return 'nav'; })()",
+                "(function(){ return window.__dsoundHandleBack ? window.__dsoundHandleBack() : 'exit'; })()",
                 res -> {
-                    if (res != null && res.contains("closed_fs")) return;
+                    if (res != null && res.contains("handled")) return;
                     if (webView.canGoBack()) {
                         webView.goBack();
                     } else {

@@ -975,7 +975,7 @@ class MobileDB:
             raise ValueError("Archivo inválido")
         st = payload.get("settings")
         if isinstance(st, dict) and st:
-            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "crossfade", "autoplay_radio", "theme_color", "dynamic_ambient"}
+            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "autoplay_radio", "theme_color", "dynamic_ambient"}
             flt = {k: v for k, v in st.items() if k in allowed}
             if flt:
                 self.save_settings(flt)
@@ -1033,6 +1033,8 @@ class MobileDB:
             "download_bitrate": "256",
             "eq_preset": "Flat",
             "eq_gains": [0, 0, 0, 0, 0],
+            "custom_eq_presets": {},
+            "crossfade": False,
             "autoplay_radio": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,
@@ -1696,6 +1698,12 @@ class MobileAppState:
         }
         self.jobs[tid] = job
         threading.Thread(target=self._run_download, args=(saved, job), daemon=True).start()
+        def _cache_lyrics_bg(tr: dict[str, Any]) -> None:
+            try:
+                self.get_lyrics(tr)
+            except Exception:
+                pass
+        threading.Thread(target=_cache_lyrics_bg, args=(saved,), daemon=True).start()
         return job
 
     def _run_download(self, track: dict[str, Any], job: dict[str, Any]) -> None:

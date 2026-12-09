@@ -167,6 +167,7 @@ class SettingsUpdate(BaseModel):
     download_bitrate: str | None = None
     eq_preset: str | None = None
     eq_gains: list[float] | None = None
+    custom_eq_presets: dict[str, list[float]] | None = None
     crossfade: bool | None = None
     autoplay_radio: bool | None = None
     theme_color: str | None = None
@@ -558,11 +559,20 @@ async def api_stream_track(track_id: str, request: Request, retry: int = Query(0
 
 @app.post("/api/downloads/start")
 async def api_start_download(payload: DownloadRequest) -> dict[str, Any]:
+    track_data = payload.track.model_dump()
     job = await downloader.enqueue_download(
-        payload.track.model_dump(),
+        track_data,
         fmt=payload.format,
         bitrate=payload.bitrate,
     )
+    # Proactively cache lyrics in SQLite so downloaded tracks have lyrics offline
+    async def _cache_lyrics_bg() -> None:
+        try:
+            await engine.get_lyrics(track_data)
+        except Exception:
+            pass
+
+    asyncio.create_task(_cache_lyrics_bg())
     return {"job": job}
 
 

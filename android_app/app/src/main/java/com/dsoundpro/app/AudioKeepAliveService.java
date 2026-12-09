@@ -5,11 +5,17 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -57,8 +63,56 @@ public class AudioKeepAliveService extends Service {
     }
 
     private MediaSession mediaSession;
+    private AudioManager audioManager;
+    private AudioFocusRequest focusRequest;
+    private boolean hasAudioFocus = false;
+    private boolean resumeOnFocusGain = false;
+    private boolean noisyRegistered = false;
     private ExecutorService artExecutor;
     private boolean isForeground = false;
+
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                resumeOnFocusGain = false;
+                if (AudioKeepAliveService.this.currentIsPlaying) {
+                    dispatchAction("pause", 0L);
+                }
+            }
+        }
+    };
+
+    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
+        switch (focusChange) {
+            case AudioManager.AUDIOFOCUS_LOSS:
+                hasAudioFocus = false;
+                resumeOnFocusGain = false;
+                if (this.currentIsPlaying) {
+                    dispatchAction("pause", 0L);
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                resumeOnFocusGain = this.currentIsPlaying;
+                if (this.currentIsPlaying) {
+                    dispatchAction("pause", 0L);
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                dispatchAction("duck", 25L);
+                break;
+            case AudioManager.AUDIOFOCUS_GAIN:
+                hasAudioFocus = true;
+                dispatchAction("unduck", 100L);
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false;
+                    dispatchAction("play", 0L);
+                }
+                break;
+            default:
+                break;
+        }
+    };
 
     private String currentTitle = "DSoundPro";
     private String currentArtist = "Tu música activa en segundo plano";
@@ -76,8 +130,60 @@ public class AudioKeepAliveService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         artExecutor = Executors.newSingleThreadExecutor();
         initMediaSession();
+        try {
+            IntentFilter noisyFilter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(noisyReceiver, noisyFilter);
+            }
+            noisyRegistered = true;
+        } catch (Exception ignored) {}
+    }
+
+    private void requestAudioFocus() {
+        if (audioManager == null || hasAudioFocus) return;
+        try {
+            int res;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (focusRequest == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build();
+                    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            .setAcceptsDelayedFocusGain(true)
+                            .setWillPauseWhenDucked(false)
+                            .setOnAudioFocusChangeListener(focusChangeListener)
+                            .build();
+                }
+                res = audioManager.requestAudioFocus(focusRequest);
+            } else {
+                res = audioManager.requestAudioFocus(
+                        focusChangeListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN
+                );
+            }
+            hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+        } catch (Exception ignored) {}
+    }
+
+    private void abandonAudioFocus() {
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
+                audioManager.abandonAudioFocusRequest(focusRequest);
+            } else {
+                audioManager.abandonAudioFocus(focusChangeListener);
+            }
+        } catch (Exception ignored) {}
+        hasAudioFocus = false;
+        resumeOnFocusGain = false;
     }
 
     private void initMediaSession() {
@@ -146,7 +252,11 @@ public class AudioKeepAliveService extends Service {
             if (title != null && !title.isEmpty()) currentTitle = title;
             if (artist != null && !artist.isEmpty()) currentArtist = artist;
             if (album != null) currentAlbum = album;
+            boolean wasPlaying = currentIsPlaying;
             currentIsPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, false);
+            if (currentIsPlaying && !wasPlaying) {
+                requestAudioFocus();
+            }
             currentPositionMs = Math.max(0L, intent.getLongExtra(EXTRA_POSITION_MS, 0L));
             currentDurationMs = Math.max(0L, intent.getLongExtra(EXTRA_DURATION_MS, 0L));
             currentPlaybackRate = intent.getFloatExtra(EXTRA_PLAYBACK_RATE, 1.0f);
@@ -348,6 +458,13 @@ public class AudioKeepAliveService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        if (noisyRegistered) {
+            try {
+                unregisterReceiver(noisyReceiver);
+            } catch (Exception ignored) {}
+            noisyRegistered = false;
+        }
+        abandonAudioFocus();
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();

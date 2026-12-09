@@ -3049,3 +3049,41 @@ body.is-android-app #btn-import-top {
   touch-action: pan-y;
   will-change: transform, opacity;
 }
+
+.studio-card-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.studio-card-head-row h4 {
+  margin-bottom: 0;
+}
+
+.custom-eq-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.preset-del-x {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 0.82rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  opacity: 0.72;
+  transition: opacity 0.14s, background 0.14s;
+}
+
+.preset-del-x:hover {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.25);
+}

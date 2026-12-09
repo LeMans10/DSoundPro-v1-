@@ -101,6 +101,7 @@ const state = {
     download_bitrate: "320",
     eq_preset: "Flat",
     eq_gains: [0, 0, 0, 0, 0],
+    custom_eq_presets: {},
     autoplay_radio: true,
     crossfade: false,
     theme_color: DEFAULT_THEME_ID,
@@ -142,6 +143,8 @@ const state = {
   // Track registry for clean DOM click delegation
   trackMap: new Map(),
   _playSeq: 0,
+  _pendingResumeTime: 0,
+  _sessionRestored: false,
   _playTracker: {
     trackId: null,
     completedSent: false,
@@ -339,6 +342,7 @@ async function syncAllAppData(opts = {}) {
     download_bitrate: "320",
     eq_preset: "Flat",
     eq_gains: [0, 0, 0, 0, 0],
+    custom_eq_presets: {},
     autoplay_radio: true,
     crossfade: false,
     theme_color: DEFAULT_THEME_ID,
@@ -346,12 +350,13 @@ async function syncAllAppData(opts = {}) {
     ...(settingsRes.settings || {}),
   };
   audioEngine.setCrossfade(Boolean(state.settings.crossfade));
+  audioEngine.setCustomPresets(state.settings.custom_eq_presets || {});
   applyThemeColor(state.settings.theme_color || DEFAULT_THEME_ID);
 
-  // Apply saved EQ settings
-  if (state.settings.eq_preset && EQ_PRESETS[state.settings.eq_preset]) {
+  // Apply saved EQ settings (built-in, custom preset, or manual curve)
+  if (state.settings.eq_preset && audioEngine.getPresetGains(state.settings.eq_preset)) {
     audioEngine.applyPreset(state.settings.eq_preset);
-  } else if (Array.isArray(state.settings.eq_gains)) {
+  } else if (Array.isArray(state.settings.eq_gains) && state.settings.eq_gains.length === 5) {
     state.settings.eq_gains.forEach((g, i) => audioEngine.setBandGain(i, g));
   }
 
@@ -360,6 +365,11 @@ async function syncAllAppData(opts = {}) {
   updateDownloadBadge();
   renderCurrentView();
   maybeStartDownloadPolling();
+
+  if (!state._sessionRestored && !state.currentTrack) {
+    state._sessionRestored = true;
+    restorePlaybackSession();
+  }
 
   // Load personalized "Recomendado para ti" & taste summary in parallel (non-blocking)
   if (!opts.skipForYou) {
@@ -1917,8 +1927,19 @@ async function playTrack(track, contextList = null, opts = {}) {
     else audioEngine.resetGain();
     audio.src = `/api/stream/${encodeURIComponent(state.currentTrack.id)}`;
     audio.playbackRate = audioEngine.playbackRate;
+    const startAt = Number(opts.startAt) || 0;
+    if (startAt > 0) {
+      const seekOnce = () => {
+        if (reqSeq === state._playSeq && Number.isFinite(audio.duration) && startAt < audio.duration - 1) {
+          audio.currentTime = startAt;
+        }
+      };
+      audio.addEventListener("loadedmetadata", seekOnce, { once: true });
+    }
     await audio.play();
     if (reqSeq !== state._playSeq) return;
+    state._pendingResumeTime = 0;
+    savePlaybackSession(true);
     API.recordPlay(state.currentTrack).catch(() => {});
     loadLyricsForTrack(state.currentTrack);
     audioEngine.updateMediaSession(state.currentTrack, {
@@ -2065,6 +2086,16 @@ function togglePlayPause() {
     return;
   }
   audioEngine.ensureGraph();
+  if (!audio.src || (state._pendingResumeTime > 0 && audio.readyState === 0)) {
+    const resumeAt = state._pendingResumeTime || 0;
+    state._pendingResumeTime = 0;
+    playTrack(state.currentTrack, null, {
+      fromQueueJump: true,
+      startAt: resumeAt,
+      skipCheckBypass: true,
+    });
+    return;
+  }
   if (audio.paused) {
     audio.play().catch(() => {});
   } else {
@@ -2186,10 +2217,152 @@ function moveQueueItem(fromIdx, toIdx) {
   }
   renderRightPanelIfOpen();
   renderFsExtraIfOpen();
+  savePlaybackSession(true);
 }
+
+let _lastSessionSaveTs = 0;
+function _compactTrackForSession(t) {
+  if (!t || !t.id) return null;
+  return {
+    id: t.id,
+    title: t.title || "",
+    artist: t.artist || "",
+    artist_id: t.artist_id || "",
+    album: t.album || "",
+    duration: Number(t.duration) || 0,
+    cover_url: t.cover_url || "",
+    source: t.source || "online",
+    youtube_id: t.youtube_id || "",
+    preview_url: t.preview_url || "",
+    is_downloaded: Boolean(t.is_downloaded),
+    has_local_file: Boolean(t.has_local_file),
+    file_format: t.file_format || "",
+    file_size: Number(t.file_size) || 0,
+    _queueKind: t._queueKind || "radio",
+  };
+}
+
+function savePlaybackSession(force = false) {
+  const now = Date.now();
+  if (!force && now - _lastSessionSaveTs < 4000) return;
+  _lastSessionSaveTs = now;
+  try {
+    if (!state.currentTrack) return;
+    const startIdx = Math.max(0, state.queueIndex - 5);
+    const slice = state.queue.slice(startIdx, startIdx + 40).map(_compactTrackForSession).filter(Boolean);
+    const adjustedIdx = Math.max(0, state.queueIndex - startIdx);
+    const payload = {
+      currentTrack: _compactTrackForSession(state.currentTrack),
+      currentTime: Math.floor(audio.currentTime || state._pendingResumeTime || 0),
+      queue: slice,
+      queueIndex: adjustedIdx < slice.length ? adjustedIdx : 0,
+      queueSource: {
+        type: state.queueSource?.type || "radio",
+        label: state.queueSource?.label || "",
+      },
+      shuffle: Boolean(state.shuffle),
+      repeatMode: state.repeatMode || "off",
+      volume: Number.isFinite(audio.volume) ? audio.volume : 0.85,
+      savedAt: now,
+    };
+    localStorage.setItem(`dsoundpro_session_v1_${state.activeProfileId || "default"}`, JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function restorePlaybackSession() {
+  try {
+    const raw = localStorage.getItem(`dsoundpro_session_v1_${state.activeProfileId || "default"}`);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (!data || !data.currentTrack || !data.currentTrack.id) return;
+
+    const queue = Array.isArray(data.queue) && data.queue.length ? data.queue : [data.currentTrack];
+    queue.forEach(registerTrack);
+    registerTrack(data.currentTrack);
+
+    state.queue = queue;
+    state.queueIndex = Math.max(0, Math.min(queue.length - 1, Number(data.queueIndex) || 0));
+    state.currentTrack = state.queue[state.queueIndex] || data.currentTrack;
+    state.queueSource = {
+      type: data.queueSource?.type || "radio",
+      label: data.queueSource?.label || "",
+      seedTrack: state.currentTrack,
+    };
+    state.shuffle = Boolean(data.shuffle);
+    state.repeatMode = ["off", "all", "one"].includes(data.repeatMode) ? data.repeatMode : "off";
+
+    if (Number.isFinite(data.volume) && data.volume >= 0 && data.volume <= 1) {
+      audio.volume = data.volume;
+      const volSlider = $("#volume-slider");
+      if (volSlider) {
+        volSlider.value = data.volume;
+        updateSliderFill(volSlider);
+      }
+    }
+
+    const dur = Number(state.currentTrack.duration) || 0;
+    const savedSec = Math.max(0, Number(data.currentTime) || 0);
+    state._pendingResumeTime = dur > 5 && savedSec < dur - 3 ? savedSec : 0;
+
+    setAmbientFromTrack(state.currentTrack);
+    updatePlayerMetaUI();
+    updateTransportUI();
+    updatePlayPauseUI();
+    highlightPlayingRows();
+
+    $("#time-current").textContent = fmtTime(state._pendingResumeTime);
+    $("#time-duration").textContent = fmtTime(dur);
+    $("#fs-time-current").textContent = fmtTime(state._pendingResumeTime);
+    $("#fs-time-duration").textContent = fmtTime(dur);
+    const pct = dur > 0 ? (state._pendingResumeTime / dur) * 100 : 0;
+    ["#seek-slider", "#fs-seek-slider"].forEach((sel) => {
+      const s = $(sel);
+      if (s) {
+        s.value = pct;
+        updateSliderFill(s);
+      }
+    });
+    $("#mini-progress-fill").style.width = `${pct}%`;
+  } catch (_) {}
+}
+
+window.__dsoundHandleBack = () => {
+  const ctxMenu = $("#context-menu");
+  if (ctxMenu && !ctxMenu.hidden) {
+    ctxMenu.hidden = true;
+    return "handled";
+  }
+  const modal = $("#modal-overlay");
+  if (modal && !modal.hidden) {
+    closeModal();
+    return "handled";
+  }
+  if (state.fsOpen) {
+    if (state.fsMode === "eq") {
+      state.fsMode = "player";
+      $$(".fs-mode-btn").forEach((x) => x.classList.toggle("active", x.dataset.fsmode === "player"));
+      $("#btn-fs-menu")?.classList.remove("active");
+      $("#fs-stage-player").hidden = false;
+      $("#fs-stage-extra").hidden = true;
+      return "handled";
+    }
+    $("#btn-close-fs")?.click();
+    return "handled";
+  }
+  if (state.viewHistory.length > 0) {
+    $("#btn-nav-back")?.click();
+    return "handled";
+  }
+  if (state.view !== "home") {
+    navigate("home", { skipHistory: true });
+    return "handled";
+  }
+  return "exit";
+};
+
 window.__dsoundMediaAction = (action, value) => {
   if (action === "play") {
-    if (state.currentTrack) {
+    if (state.currentTrack && audio.src) {
       audioEngine.ensureGraph();
       audio.play().catch(() => {});
     } else {
@@ -2197,6 +2370,11 @@ window.__dsoundMediaAction = (action, value) => {
     }
   } else if (action === "pause") {
     audio.pause();
+  } else if (action === "duck") {
+    const pct = Number(value);
+    audioEngine.setDucking(true, Number.isFinite(pct) && pct > 0 ? pct / 100 : 0.25);
+  } else if (action === "unduck") {
+    audioEngine.setDucking(false);
   } else if (action === "toggle") {
     togglePlayPause();
   } else if (action === "next") {
@@ -2227,6 +2405,7 @@ function bindAudioEvents() {
     updatePlayPauseUI();
     highlightPlayingRows();
     audioEngine.syncPlaybackNotification(state.currentTrack, false);
+    savePlaybackSession(true);
   });
 
   audio.addEventListener("loadedmetadata", () => {
@@ -2270,6 +2449,7 @@ function bindAudioEvents() {
     $("#mini-progress-fill").style.width = `${pct}%`;
 
     syncActiveLyric(cur);
+    savePlaybackSession(false);
 
     // Implicit positive taste learning: listened >= 70% or >= 90s
     if (
@@ -2797,6 +2977,7 @@ function renderLyricsInto(container) {
 
 function renderStudioInto(container) {
   const presets = Object.keys(EQ_PRESETS);
+  const customPresets = Object.keys(state.settings.custom_eq_presets || {});
   const speeds = [0.75, 1.0, 1.15, 1.25, 1.5];
   const timers = [
     { v: "off", l: "Apagado" },
@@ -2814,13 +2995,26 @@ function renderStudioInto(container) {
     </div>
 
     <div class="studio-card">
-      <h4>Ecualizador 5 Bandas</h4>
+      <div class="studio-card-head-row">
+        <h4>Ecualizador 5 Bandas</h4>
+        <button class="section-link" data-save-eq-preset="1">💾 Guardar preset</button>
+      </div>
       <div class="preset-chips">
         ${presets
           .map(
             (p) => `<button class="preset-chip ${audioEngine.eqPreset === p ? "active" : ""}" data-eq-preset="${esc(p)}">${esc(p)}</button>`
           )
           .join("")}
+        ${customPresets
+          .map(
+            (p) => `<span class="preset-chip custom-eq-chip ${audioEngine.eqPreset === p ? "active" : ""}" data-eq-preset="${esc(p)}"><span>${esc(p)}</span><button class="preset-del-x" data-del-eq-preset="${esc(p)}" title="Eliminar preset">&times;</button></span>`
+          )
+          .join("")}
+        ${
+          audioEngine.eqPreset === "Personalizado"
+            ? `<span class="preset-chip active" style="cursor:default">Personalizado</span>`
+            : ""
+        }
       </div>
       <div class="eq-sliders">
         ${EQ_LABELS.map(
@@ -2858,6 +3052,55 @@ function renderStudioInto(container) {
   `;
 
   audioEngine.registerVisualizer($("#panel-visualizer", container));
+}
+
+function openSaveEqPresetModal() {
+  openModal(`
+    <div class="modal-header">
+      <h3>Guardar Preset de Ecualizador</h3>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
+      Curva actual: <strong>${audioEngine.eqGains.map((g, i) => `${EQ_LABELS[i]} ${g > 0 ? "+" : ""}${g}dB`).join(" • ")}</strong>
+    </p>
+    <form id="form-save-eq">
+      <div class="form-field">
+        <label>Nombre del preset</label>
+        <input type="text" id="eq-preset-name" required placeholder="Ej. Audífonos Sony, Auto, Metal..." maxlength="28" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+        <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="pill-btn accent-pill">Guardar Preset</button>
+      </div>
+    </form>
+  `);
+  $("#eq-preset-name").focus();
+  $("#form-save-eq").onsubmit = async (e) => {
+    e.preventDefault();
+    const name = $("#eq-preset-name").value.trim();
+    if (!name) return;
+    if (EQ_PRESETS[name] || name.toLowerCase() === "personalizado") {
+      showToast("Usa un nombre diferente a los presets integrados");
+      return;
+    }
+    const existing = { ...(state.settings.custom_eq_presets || {}) };
+    if (!existing[name] && Object.keys(existing).length >= 20) {
+      showToast("Máximo 20 presets personalizados");
+      return;
+    }
+    const gains = audioEngine.eqGains.map((g) => Math.max(-12, Math.min(12, Number(g) || 0)));
+    existing[name] = gains;
+    state.settings.custom_eq_presets = existing;
+    state.settings.eq_preset = name;
+    state.settings.eq_gains = gains;
+    audioEngine.setCustomPresets(existing);
+    audioEngine.applyPreset(name);
+    closeModal();
+    renderRightPanelIfOpen();
+    renderFsExtraIfOpen();
+    showToast(`✓ Preset "${name}" guardado`);
+    API.saveSettings({ custom_eq_presets: existing, eq_preset: name, eq_gains: gains }).catch(() => {});
+  };
 }
 
 // --------------------------------------------------------------------------
@@ -3948,11 +4191,41 @@ function bindGlobalEvents() {
       return;
     }
 
+    if (e.target.closest("[data-save-eq-preset]")) {
+      openSaveEqPresetModal();
+      return;
+    }
+
+    const delEqBtn = e.target.closest("[data-del-eq-preset]");
+    if (delEqBtn) {
+      e.stopPropagation();
+      const name = delEqBtn.dataset.delEqPreset;
+      const nextMap = { ...(state.settings.custom_eq_presets || {}) };
+      delete nextMap[name];
+      state.settings.custom_eq_presets = nextMap;
+      audioEngine.setCustomPresets(nextMap);
+      if (audioEngine.eqPreset === name) {
+        audioEngine.eqPreset = "Personalizado";
+      }
+      API.saveSettings({
+        custom_eq_presets: nextMap,
+        eq_preset: audioEngine.eqPreset,
+        eq_gains: [...audioEngine.eqGains],
+      }).catch(() => {});
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      showToast(`Preset "${name}" eliminado`);
+      return;
+    }
+
     const eqPreset = e.target.closest("[data-eq-preset]");
     if (eqPreset) {
       audioEngine.ensureGraph();
-      audioEngine.applyPreset(eqPreset.dataset.eqPreset);
-      API.saveSettings({ eq_preset: eqPreset.dataset.eqPreset, eq_gains: audioEngine.eqGains }).catch(() => {});
+      const pname = eqPreset.dataset.eqPreset;
+      audioEngine.applyPreset(pname);
+      state.settings.eq_preset = audioEngine.eqPreset;
+      state.settings.eq_gains = [...audioEngine.eqGains];
+      API.saveSettings({ eq_preset: audioEngine.eqPreset, eq_gains: [...audioEngine.eqGains] }).catch(() => {});
       renderRightPanelIfOpen();
       renderFsExtraIfOpen();
       return;
@@ -4013,7 +4286,8 @@ function bindGlobalEvents() {
     $$(".queue-item-row.drag-over").forEach((r) => r.classList.remove("drag-over"));
   });
 
-  // EQ band sliders (input event delegation)
+  // EQ band sliders (input event delegation + debounced DB persistence)
+  let eqSaveTimer = null;
   document.addEventListener("input", (e) => {
     const band = e.target.closest("[data-eq-band]");
     if (!band) return;
@@ -4023,6 +4297,22 @@ function bindGlobalEvents() {
     audioEngine.setBandGain(idx, val);
     const lbl = document.getElementById(`eq-val-${idx}`);
     if (lbl) lbl.textContent = `${val > 0 ? "+" : ""}${val}dB`;
+
+    // Clear active highlight from preset chips when manually tweaking
+    $$("[data-eq-preset].active").forEach((el) => el.classList.remove("active"));
+    state.settings.eq_preset = "Personalizado";
+    state.settings.eq_gains = [...audioEngine.eqGains];
+
+    clearTimeout(eqSaveTimer);
+    eqSaveTimer = setTimeout(() => {
+      API.saveSettings({ eq_preset: "Personalizado", eq_gains: [...audioEngine.eqGains] }).catch(() => {});
+    }, 350);
+  });
+
+  // Save playback session when app goes to background or closes
+  window.addEventListener("pagehide", () => savePlaybackSession(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) savePlaybackSession(true);
   });
 
   // Keyboard shortcuts

@@ -26,8 +26,11 @@ class AudioEngine {
     this.analyser = null;
     this.masterGain = null;
     this.crossfade = false;
+    this.isDucked = false;
+    this._preDuckVolume = 0.85;
     this.eqGains = [0, 0, 0, 0, 0];
     this.eqPreset = "Flat";
+    this.customPresets = {};
     this.playbackRate = 1.0;
 
     this.sleepTimeout = null;
@@ -36,8 +39,15 @@ class AudioEngine {
 
     this.visualizerRaf = null;
     this.visualizerCanvases = new Set();
-    this.themeRgb = "30, 79, 163";
-    this.themeBrightRgb = "70, 126, 224";
+    this.themeRgb = "43, 89, 255";
+    this.themeBrightRgb = "96, 136, 255";
+
+    this.audio.addEventListener("playing", () => this._syncVisualizerState());
+    this.audio.addEventListener("pause", () => this._syncVisualizerState());
+    this.audio.addEventListener("ended", () => this._syncVisualizerState());
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => this._syncVisualizerState());
+    }
   }
 
   setThemeColors(rgb, brightRgb) {
@@ -121,9 +131,39 @@ class AudioEngine {
     if (this.masterGain && this.ctx) {
       try {
         this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
-        this.masterGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(this.isDucked ? 0.25 : 1.0, this.ctx.currentTime);
       } catch (_) {}
     }
+  }
+
+  setDucking(ducked, factor = 0.25) {
+    const next = Boolean(ducked);
+    if (this.isDucked === next) return;
+    this.isDucked = next;
+    if (this.masterGain && this.ctx) {
+      try {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setTargetAtTime(next ? Math.max(0.1, factor) : 1.0, now, 0.08);
+        return;
+      } catch (_) {}
+    }
+    if (next) {
+      this._preDuckVolume = this.audio.volume;
+      this.audio.volume = Math.max(0.05, this._preDuckVolume * factor);
+    } else {
+      this.audio.volume = this._preDuckVolume ?? 0.85;
+    }
+  }
+
+  setCustomPresets(map) {
+    this.customPresets = map && typeof map === "object" ? { ...map } : {};
+  }
+
+  getPresetGains(name) {
+    if (EQ_PRESETS[name]) return EQ_PRESETS[name];
+    if (this.customPresets && Array.isArray(this.customPresets[name])) return this.customPresets[name];
+    return null;
   }
 
   setBandGain(index, gainDb) {
@@ -135,11 +175,11 @@ class AudioEngine {
   }
 
   applyPreset(name) {
-    const gains = EQ_PRESETS[name] || EQ_PRESETS.Flat;
-    this.eqPreset = name;
-    this.eqGains = [...gains];
+    const gains = this.getPresetGains(name) || EQ_PRESETS.Flat;
+    this.eqPreset = this.getPresetGains(name) ? name : "Flat";
+    this.eqGains = gains.map((g) => Number(g) || 0);
     this.filters.forEach((f, i) => {
-      f.gain.value = gains[i];
+      f.gain.value = this.eqGains[i] || 0;
     });
   }
 
@@ -174,54 +214,85 @@ class AudioEngine {
   }
 
   registerVisualizer(canvas) {
-    if (canvas) this.visualizerCanvases.add(canvas);
+    if (canvas) {
+      this.visualizerCanvases.add(canvas);
+      this._drawVisualizerFrame(true);
+      this._syncVisualizerState();
+    }
   }
 
   unregisterVisualizer(canvas) {
     this.visualizerCanvases.delete(canvas);
+    this._syncVisualizerState();
+  }
+
+  _syncVisualizerState() {
+    const hidden = typeof document !== "undefined" && document.hidden;
+    const shouldRun = Boolean(this.analyser && !this.audio.paused && !hidden && this.visualizerCanvases.size > 0);
+    if (shouldRun) {
+      this._startVisualizerLoop();
+    } else {
+      if (this.visualizerRaf) {
+        cancelAnimationFrame(this.visualizerRaf);
+        this.visualizerRaf = null;
+      }
+      if (!hidden && this.visualizerCanvases.size > 0) {
+        this._drawVisualizerFrame(true);
+      }
+    }
+  }
+
+  _drawVisualizerFrame(isIdle = false) {
+    if (this.visualizerCanvases.size === 0) return;
+    let data = null;
+    if (!isIdle && this.analyser) {
+      data = new Uint8Array(this.analyser.frequencyBinCount);
+      this.analyser.getByteFrequencyData(data);
+    }
+
+    for (const canvas of this.visualizerCanvases) {
+      if (!document.body.contains(canvas)) {
+        this.visualizerCanvases.delete(canvas);
+        continue;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+      const w = (canvas.width = canvas.clientWidth * (window.devicePixelRatio || 1));
+      const h = (canvas.height = canvas.clientHeight * (window.devicePixelRatio || 1));
+      if (!w || !h) continue;
+
+      ctx.clearRect(0, 0, w, h);
+      const bars = 32;
+      const gap = w * 0.008;
+      const barW = (w - gap * (bars - 1)) / bars;
+
+      const grad = ctx.createLinearGradient(0, h, 0, 0);
+      grad.addColorStop(0, `rgba(${this.themeRgb}, 0.35)`);
+      grad.addColorStop(0.6, `rgba(${this.themeRgb}, 0.88)`);
+      grad.addColorStop(1, `rgba(${this.themeBrightRgb}, 1)`);
+      ctx.fillStyle = grad;
+
+      for (let i = 0; i < bars; i++) {
+        const val = isIdle || this.audio.paused ? 8 : (data ? data[i] : 6) || 6;
+        const barH = Math.max(4, (val / 255) * h * 0.92);
+        const x = i * (barW + gap);
+        const y = h - barH;
+        ctx.beginPath();
+        ctx.roundRect(x, y, barW, barH, [4, 4, 0, 0]);
+        ctx.fill();
+      }
+    }
   }
 
   _startVisualizerLoop() {
     if (this.visualizerRaf) return;
     const render = () => {
-      this.visualizerRaf = requestAnimationFrame(render);
-      if (!this.analyser || this.visualizerCanvases.size === 0) return;
-
-      const data = new Uint8Array(this.analyser.frequencyBinCount);
-      this.analyser.getByteFrequencyData(data);
-
-      for (const canvas of this.visualizerCanvases) {
-        if (!document.body.contains(canvas)) {
-          this.visualizerCanvases.delete(canvas);
-          continue;
-        }
-        const ctx = canvas.getContext("2d");
-        if (!ctx) continue;
-        const w = (canvas.width = canvas.clientWidth * (window.devicePixelRatio || 1));
-        const h = (canvas.height = canvas.clientHeight * (window.devicePixelRatio || 1));
-        if (!w || !h) continue;
-
-        ctx.clearRect(0, 0, w, h);
-        const bars = 32;
-        const gap = w * 0.008;
-        const barW = (w - gap * (bars - 1)) / bars;
-
-        const grad = ctx.createLinearGradient(0, h, 0, 0);
-        grad.addColorStop(0, `rgba(${this.themeRgb}, 0.35)`);
-        grad.addColorStop(0.6, `rgba(${this.themeRgb}, 0.88)`);
-        grad.addColorStop(1, `rgba(${this.themeBrightRgb}, 1)`);
-        ctx.fillStyle = grad;
-
-        for (let i = 0; i < bars; i++) {
-          const val = this.audio.paused ? 8 : data[i] || 6;
-          const barH = Math.max(4, (val / 255) * h * 0.92);
-          const x = i * (barW + gap);
-          const y = h - barH;
-          ctx.beginPath();
-          ctx.roundRect(x, y, barW, barH, [4, 4, 0, 0]);
-          ctx.fill();
-        }
+      if (this.audio.paused || (typeof document !== "undefined" && document.hidden) || !this.analyser || this.visualizerCanvases.size === 0) {
+        this.visualizerRaf = null;
+        return;
       }
+      this._drawVisualizerFrame(false);
+      this.visualizerRaf = requestAnimationFrame(render);
     };
     this.visualizerRaf = requestAnimationFrame(render);
   }
