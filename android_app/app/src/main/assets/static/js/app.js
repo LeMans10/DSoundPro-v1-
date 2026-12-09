@@ -512,7 +512,7 @@ function renderSidebarPlaylists() {
 
 function triggerTabAnimation(el, cls = "view-tab-enter") {
   if (!el) return;
-  el.classList.remove("view-tab-enter", "subtab-enter");
+  el.classList.remove("view-tab-enter", "subtab-enter", "swipe-in-right", "swipe-in-left");
   void el.offsetWidth;
   el.classList.add(cls);
 }
@@ -542,7 +542,7 @@ function navigate(view, opts = {}) {
     el.classList.toggle("active", match);
   });
   renderSidebarPlaylists();
-  renderCurrentView({ animate: true });
+  renderCurrentView({ animate: true, animClass: opts.animClass });
   $("#main-content").scrollTo({ top: 0, behavior: "instant" });
 }
 
@@ -3519,18 +3519,121 @@ function bindGlobalEvents() {
     ignoreSelector: ".mini-actions",
     suppressMiniClick: true,
   });
-  attachHorizontalTrackSwipe($(".fs-art-wrap"), $(".fs-art-wrap"), {});
+
+  const FS_MODES = ["player", "lyrics", "queue", "eq"];
+  const setFullscreenMode = (mode, animClass = "subtab-enter") => {
+    if (!FS_MODES.includes(mode)) return;
+    state.fsMode = mode;
+    $$(".fs-mode-btn").forEach((x) => x.classList.toggle("active", x.dataset.fsmode === mode));
+    const isPlayer = mode === "player";
+    $("#fs-stage-player").hidden = !isPlayer;
+    $("#fs-stage-extra").hidden = isPlayer;
+    renderFsExtraIfOpen();
+    triggerTabAnimation(isPlayer ? $("#fs-stage-player") : $("#fs-stage-extra"), animClass);
+  };
 
   $$(".fs-mode-btn").forEach((btn) => {
     btn.onclick = () => {
-      state.fsMode = btn.dataset.fsmode;
-      $$(".fs-mode-btn").forEach((x) => x.classList.toggle("active", x === btn));
-      const isPlayer = state.fsMode === "player";
-      $("#fs-stage-player").hidden = !isPlayer;
-      $("#fs-stage-extra").hidden = isPlayer;
-      renderFsExtraIfOpen();
-      triggerTabAnimation(isPlayer ? $("#fs-stage-player") : $("#fs-stage-extra"), "subtab-enter");
+      const curIdx = FS_MODES.indexOf(state.fsMode);
+      const nextIdx = FS_MODES.indexOf(btn.dataset.fsmode);
+      const anim = nextIdx > curIdx ? "swipe-in-right" : nextIdx < curIdx ? "swipe-in-left" : "subtab-enter";
+      setFullscreenMode(btn.dataset.fsmode, anim);
     };
+  });
+
+  // Directional horizontal swipe helper for switching tabs/sections smoothly
+  const attachDirectionalSwipe = (el, { ignoreSelector, onSwipeLeft, onSwipeRight }) => {
+    if (!el) return;
+    let sx = 0;
+    let sy = 0;
+    let st = 0;
+    let tracking = false;
+
+    el.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 1) return;
+        if (ignoreSelector && e.target.closest(ignoreSelector)) return;
+        const t = e.touches[0];
+        sx = t.clientX;
+        sy = t.clientY;
+        st = Date.now();
+        tracking = true;
+      },
+      { passive: true }
+    );
+
+    el.addEventListener(
+      "touchend",
+      (e) => {
+        if (!tracking || !e.changedTouches.length) return;
+        tracking = false;
+        const t = e.changedTouches[0];
+        const dx = t.clientX - sx;
+        const dy = t.clientY - sy;
+        const dt = Math.max(1, Date.now() - st);
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+        const velocity = absX / dt;
+
+        // Require clear horizontal intent so vertical scroll never misfires
+        const isHorizontalSwipe =
+          (absX >= 56 && absX > absY * 1.45) ||
+          (velocity > 0.42 && absX >= 36 && absX > absY * 1.5);
+        if (!isHorizontalSwipe) return;
+
+        if (dx < 0 && onSwipeLeft) onSwipeLeft();
+        else if (dx > 0 && onSwipeRight) onSwipeRight();
+      },
+      { passive: true }
+    );
+
+    el.addEventListener(
+      "touchcancel",
+      () => {
+        tracking = false;
+      },
+      { passive: true }
+    );
+  };
+
+  // Swipe between Fullscreen tabs: Portada <-> Letra <-> A continuación <-> Ecualizador
+  attachDirectionalSwipe($("#fullscreen-player"), {
+    ignoreSelector: "input, .eq-sliders, .fs-seek-row, .fs-controls, .fs-mode-switch",
+    onSwipeLeft: () => {
+      if (!state.fsOpen) return;
+      const idx = FS_MODES.indexOf(state.fsMode);
+      if (idx >= 0 && idx + 1 < FS_MODES.length) {
+        setFullscreenMode(FS_MODES[idx + 1], "swipe-in-right");
+      }
+    },
+    onSwipeRight: () => {
+      if (!state.fsOpen) return;
+      const idx = FS_MODES.indexOf(state.fsMode);
+      if (idx > 0) {
+        setFullscreenMode(FS_MODES[idx - 1], "swipe-in-left");
+      }
+    },
+  });
+
+  // Swipe between Main mobile sections: Inicio <-> Buscar <-> Biblioteca <-> Descargas
+  const MAIN_SWIPE_VIEWS = ["home", "search", "library", "downloads"];
+  attachDirectionalSwipe($("#main-content"), {
+    ignoreSelector: "input, textarea, select, [draggable='true']",
+    onSwipeLeft: () => {
+      if (state.fsOpen || !$("#modal-overlay").hidden) return;
+      const idx = MAIN_SWIPE_VIEWS.indexOf(state.view);
+      if (idx >= 0 && idx + 1 < MAIN_SWIPE_VIEWS.length) {
+        navigate(MAIN_SWIPE_VIEWS[idx + 1], { animClass: "swipe-in-right" });
+      }
+    },
+    onSwipeRight: () => {
+      if (state.fsOpen || !$("#modal-overlay").hidden) return;
+      const idx = MAIN_SWIPE_VIEWS.indexOf(state.view);
+      if (idx > 0) {
+        navigate(MAIN_SWIPE_VIEWS[idx - 1], { animClass: "swipe-in-left" });
+      }
+    },
   });
 
   // Close modal / context menu on outside click
