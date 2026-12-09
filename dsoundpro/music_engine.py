@@ -80,12 +80,90 @@ _YT_UNWANTED_VARIANTS = (
     "nightcore", "remix", "live", "concert", "reaction", "tutorial", "sheets", "sheet music",
     "voiceover", "amv", "best part", "1 hour", "10 hours", "loop", "extended", "pitched",
 )
+_YT_VERSION_KEYWORDS = {
+    "remix", "mix", "acoustic", "acustico", "live", "vivo", "unplugged", "demo",
+    "instrumental", "karaoke", "slowed", "sped", "nightcore", "reverb", "vip",
+    "edit", "dub", "extended", "orchestral", "piano", "stripped", "club", "mashup",
+    "reprise", "alternate", "alternative", "version", "session", "sessions",
+    "pt", "part", "parte", "deluxe", "spanish", "english", "japanese", "korean",
+}
+_YT_COLLAB_MARKER_RE = re.compile(
+    r"^\s*(?:with|feat\.?|ft\.?|featuring|con|x|&)\s+(.+)$",
+    re.IGNORECASE,
+)
+_YT_SOUNDTRACK_RE = re.compile(
+    r"^\s*(?:from\b|original\s+(?:motion\s+picture|soundtrack|score)|ost\b|del\s+soundtrack)",
+    re.IGNORECASE,
+)
+_YT_QUALIFIER_IGNORE = _YT_STOPWORDS | {
+    "official", "audio", "video", "music", "lyric", "lyrics", "letra", "visualizer",
+    "hd", "4k", "hq", "explicit", "clean", "remaster", "remastered", "single", "album",
+    "prod", "by", "feat", "ft", "featuring", "with", "con", "and", "y", "x", "from",
+    "series", "original", "motion", "picture", "soundtrack", "ost", "movie", "film",
+    "edition", "bonus", "track", "radio",
+}
 
 
 def _norm_match_text(text: str) -> str:
     s = unicodedata.normalize("NFKD", (text or "").lower())
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
     return _YT_NON_ALNUM_RE.sub(" ", s).strip()
+
+
+def _extract_version_qualifiers(title: str, artist: str = "") -> tuple[list[str], list[str]]:
+    """Extract mandatory collaborator and version/remix tokens from title & artist."""
+    collab_tokens: list[str] = []
+    version_tokens: list[str] = []
+
+    def _add_tokens(raw_text: str, dest: list[str], keep_version_words: bool = False) -> None:
+        for tok in _norm_match_text(raw_text).split():
+            if len(tok) < 2:
+                continue
+            if keep_version_words and tok in _YT_VERSION_KEYWORDS:
+                if tok not in dest:
+                    dest.append(tok)
+                continue
+            if tok in _YT_QUALIFIER_IGNORE:
+                continue
+            if tok not in dest:
+                dest.append(tok)
+
+    # 1. Parentheticals in title: (with JENNIE), (feat. X), (JENNIE Remix), (Acoustic), etc.
+    for m in re.finditer(r"[\(\[]([^\)\]]+)[\)\]]", title or ""):
+        inner = m.group(1).strip()
+        if not inner:
+            continue
+        cm = _YT_COLLAB_MARKER_RE.match(inner)
+        if cm:
+            _add_tokens(cm.group(1), collab_tokens, keep_version_words=False)
+            continue
+        inner_tokens = _norm_match_text(inner).split()
+        has_version_kw = any(tok in _YT_VERSION_KEYWORDS for tok in inner_tokens)
+        if _YT_SOUNDTRACK_RE.match(inner) and not has_version_kw:
+            continue
+        if has_version_kw:
+            _add_tokens(inner, version_tokens, keep_version_words=True)
+
+    # 2. Inline feat./ft. or " - Remix/Acoustic" suffix outside parentheses
+    no_paren = _YT_PAREN_RE.sub(" ", title or "").strip()
+    inline_feat = re.search(r"\b(?:feat\.?|ft\.?|featuring)\s+(.+)$", no_paren, flags=re.IGNORECASE)
+    if inline_feat:
+        _add_tokens(inline_feat.group(1), collab_tokens, keep_version_words=False)
+    if " - " in no_paren:
+        suffix = no_paren.split(" - ", 1)[1].strip()
+        if any(tok in _YT_VERSION_KEYWORDS for tok in _norm_match_text(suffix).split()):
+            _add_tokens(suffix, version_tokens, keep_version_words=True)
+
+    # 3. Secondary artists in artist string: "Tame Impala, JENNIE" or "Tame Impala & JENNIE"
+    artist_parts = [
+        p.strip()
+        for p in re.split(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*", artist or "", flags=re.IGNORECASE)
+        if p.strip()
+    ]
+    for sec_artist in artist_parts[1:]:
+        _add_tokens(sec_artist, collab_tokens, keep_version_words=False)
+
+    return collab_tokens, version_tokens
 
 
 def _strip_title_noise(title: str) -> str:
@@ -173,10 +251,25 @@ def score_youtube_candidate(
     elif cand_dur > 0 and (cand_dur < 30 or cand_dur > 900):
         score -= 3.0
 
-    # 4. Penalize unwanted covers / piano / loops / AMVs unless explicitly requested
+    # 4. Collaborator & version/remix qualifier verification (e.g. "(with JENNIE)", "(Remix)", "(Acoustic)")
+    collab_tokens, version_tokens = _extract_version_qualifiers(target_title, target_artist)
+    required_qualifiers = list(dict.fromkeys(collab_tokens + version_tokens))
+    cand_ctx_tokens = set(f"{c_full_norm} {c_chan_norm}".split())
+    if required_qualifiers:
+        matched_q = [w for w in required_qualifiers if w in cand_ctx_tokens]
+        missing_q = [w for w in required_qualifiers if w not in cand_ctx_tokens]
+        if matched_q:
+            score += 5.5 * (len(matched_q) / len(required_qualifiers))
+        if missing_q:
+            score -= 7.5 * (len(missing_q) / len(required_qualifiers))
+
+    # 5. Penalize unwanted covers / piano / loops / AMVs unless explicitly requested
     requested_context = f"{_norm_match_text(target_title)} {_norm_match_text(target_artist)}"
     candidate_context = f"{c_full_norm} {c_chan_norm}"
+    collab_matched = bool(collab_tokens and any(w in cand_ctx_tokens for w in collab_tokens))
     for kw in _YT_UNWANTED_VARIANTS:
+        if kw == "remix" and collab_matched:
+            continue
         if kw in candidate_context and kw not in requested_context:
             score -= 3.5
 
@@ -191,7 +284,7 @@ def is_resolved_audio_mismatched(
     resolved_duration: int,
     track: dict[str, Any],
 ) -> bool:
-    """Detect if a previously cached youtube_id points to a different song (wrong title or duration)."""
+    """Detect if a previously cached youtube_id points to a different song or version."""
     if (track.get("source") or "") == "youtube" or str(track.get("id") or "").startswith("yt_"):
         return False
     expected_dur = int(track.get("duration") or 0)
@@ -208,15 +301,26 @@ def is_resolved_audio_mismatched(
         missing = [w for w in distinctive if w not in c_tokens]
         if len(missing) / len(distinctive) >= 0.5:
             return True
+    collab_tokens, version_tokens = _extract_version_qualifiers(
+        track.get("title") or "",
+        track.get("artist") or "",
+    )
+    required_qualifiers = list(dict.fromkeys(collab_tokens + version_tokens))
+    if required_qualifiers and resolved_title:
+        c_tokens = set(_norm_match_text(resolved_title).split())
+        if not any(w in c_tokens for w in required_qualifiers):
+            return True
     return False
 
 
 def find_best_youtube_id_sync(track: dict[str, Any]) -> str:
-    """Find the most accurate YouTube video ID matching a catalog track (title + artist + duration)."""
+    """Find the most accurate YouTube video ID matching a catalog track (title + artist + version + duration)."""
     artist = (track.get("artist") or "").strip()
     title = (track.get("title") or "").strip()
     expected_dur = int(track.get("duration") or 0)
     clean_title = _YT_PAREN_RE.sub("", title).strip() or title
+    collab_tokens, version_tokens = _extract_version_qualifiers(title, artist)
+    qualifier_str = " ".join(dict.fromkeys(collab_tokens + version_tokens))
 
     flat_opts = {
         "quiet": True,
@@ -242,7 +346,10 @@ def find_best_youtube_id_sync(track: dict[str, Any]) -> str:
         except Exception:
             pass
 
-    q_topic = f'{artist} "{clean_title}" "Provided to YouTube"'.strip()
+    if qualifier_str:
+        q_topic = f'{artist} "{clean_title}" {qualifier_str} "Provided to YouTube"'.strip()
+    else:
+        q_topic = f'{artist} "{clean_title}" "Provided to YouTube"'.strip()
     _run_flat(q_topic, 6)
 
     best_id = ""
@@ -253,10 +360,13 @@ def find_best_youtube_id_sync(track: dict[str, Any]) -> str:
             best_score = sc
             best_id = str(e["id"])
 
-    if best_id and best_score >= 8.5:
+    if best_id and best_score >= (10.5 if qualifier_str else 8.5):
         return best_id
 
-    q_general = f"{artist} - {clean_title} official audio".strip()
+    if qualifier_str:
+        q_general = f"{artist} - {title} official audio".strip()
+    else:
+        q_general = f"{artist} - {clean_title} official audio".strip()
     _run_flat(q_general, 8)
 
     for e in candidates:

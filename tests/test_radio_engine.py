@@ -597,6 +597,38 @@ class TestRadioEngine(unittest.TestCase):
             self.assertIn("dz_m1", next(p for p in m_list if p["id"] == mpl["id"])["track_ids"])
             self.assertEqual(mdb.get_lyrics_cache_count(), 0)
 
+    def test_youtube_collab_and_remix_matching(self) -> None:
+        from dsoundpro.music_engine import is_resolved_audio_mismatched, score_youtube_candidate
+
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        orig_cand = {"id": "orig1", "title": "Dracula", "channel": "Tame Impala - Topic", "duration": 212}
+        collab_cand = {"id": "col1", "title": "Dracula (with JENNIE)", "channel": "Tame Impala - Topic", "duration": 215}
+        remix_cand = {"id": "rmx1", "title": "Dracula (JENNIE Remix)", "channel": "Tame Impala - Topic", "duration": 215}
+
+        for score_fn, mismatch_fn in (
+            (score_youtube_candidate, is_resolved_audio_mismatched),
+            (mobile_backend._score_yt_candidate, mobile_backend._is_yt_mismatched),
+        ):
+            s_orig = score_fn(orig_cand, "Dracula (with JENNIE)", "Tame Impala", 215)
+            s_collab = score_fn(collab_cand, "Dracula (with JENNIE)", "Tame Impala", 215)
+            s_remix = score_fn(remix_cand, "Dracula (with JENNIE)", "Tame Impala", 215)
+            self.assertGreater(s_collab, s_orig + 8.0)
+            self.assertGreater(s_remix, s_orig + 8.0)
+
+            # Cached original video for a featuring/remix track must be detected as mismatched
+            track_collab = {"id": "dz_drac_j", "source": "deezer", "title": "Dracula (with JENNIE)", "artist": "Tame Impala", "duration": 215}
+            self.assertTrue(mismatch_fn("Dracula", 212, track_collab))
+            self.assertFalse(mismatch_fn("Dracula (with JENNIE)", 215, track_collab))
+            self.assertFalse(mismatch_fn("Dracula (JENNIE Remix)", 215, track_collab))
+
+            # Soundtrack parenthetical should NOT cause a false mismatch against clean Topic title
+            track_ost = {"id": "dz_arc", "source": "deezer", "title": "The Line (from the series Arcane League of Legends)", "artist": "Twenty One Pilots", "duration": 188}
+            self.assertFalse(mismatch_fn("The Line", 188, track_ost))
+
 
 if __name__ == "__main__":
     unittest.main()
