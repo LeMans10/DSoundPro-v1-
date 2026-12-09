@@ -3901,9 +3901,13 @@ function bindGlobalEvents() {
 
   // Fullscreen Now Playing sheet
   const openFs = () => {
+    const fsEl = $("#fullscreen-player");
     state.fsOpen = true;
-    $("#fullscreen-player").classList.add("open");
-    $("#fullscreen-player").setAttribute("aria-hidden", "false");
+    fsEl.style.transition = "";
+    fsEl.style.transform = "";
+    fsEl.style.borderRadius = "";
+    fsEl.classList.add("open");
+    fsEl.setAttribute("aria-hidden", "false");
   };
   const closeFs = () => {
     state.fsOpen = false;
@@ -4193,6 +4197,127 @@ function bindGlobalEvents() {
       }
     },
   });
+
+  // Pull / swipe down on Fullscreen player to dismiss back to previous view
+  (() => {
+    const fsEl = $("#fullscreen-player");
+    if (!fsEl) return;
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let startTarget = null;
+    let dy = 0;
+    let tracking = false;
+    let draggingDown = false;
+    let lockedOut = false;
+
+    const hasScrolledAncestor = (target, root) => {
+      let node = target;
+      while (node && node !== root) {
+        if (node.scrollHeight > node.clientHeight + 2 && node.scrollTop > 2) {
+          return true;
+        }
+        node = node.parentElement;
+      }
+      return false;
+    };
+
+    const snapOrDismiss = (dismiss) => {
+      fsEl.style.transition = "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.24s ease";
+      if (dismiss) closeFs();
+      fsEl.style.transform = "";
+      fsEl.style.borderRadius = "";
+      setTimeout(() => {
+        if (!draggingDown) fsEl.style.transition = "";
+      }, 260);
+    };
+
+    fsEl.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!state.fsOpen || e.touches.length !== 1) return;
+        if (e.target.closest("input, .eq-sliders, .fs-seek-row, .fs-controls, [draggable='true']")) return;
+        if (hasScrolledAncestor(e.target, fsEl)) return;
+        const t = e.touches[0];
+        startX = t.clientX;
+        startY = t.clientY;
+        startTime = Date.now();
+        startTarget = e.target;
+        dy = 0;
+        tracking = true;
+        draggingDown = false;
+        lockedOut = false;
+      },
+      { passive: true }
+    );
+
+    fsEl.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!tracking || lockedOut || !state.fsOpen || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const curDx = t.clientX - startX;
+        const curDy = t.clientY - startY;
+
+        if (!draggingDown) {
+          if (Math.abs(curDx) > 10 && Math.abs(curDx) >= Math.abs(curDy)) {
+            lockedOut = true;
+            return;
+          }
+          if (curDy < -8) {
+            lockedOut = true;
+            return;
+          }
+          if (curDy > 12 && curDy > Math.abs(curDx) * 1.25) {
+            if (hasScrolledAncestor(startTarget, fsEl)) {
+              lockedOut = true;
+              return;
+            }
+            draggingDown = true;
+            fsEl.style.transition = "none";
+            hideContextMenu();
+          } else {
+            return;
+          }
+        }
+
+        if (e.cancelable) e.preventDefault();
+        dy = Math.max(0, curDy);
+        fsEl.style.transform = `translateY(${dy}px)`;
+        fsEl.style.borderRadius = dy > 4 ? "22px 22px 0 0" : "";
+      },
+      { passive: false }
+    );
+
+    fsEl.addEventListener(
+      "touchend",
+      () => {
+        if (!tracking) return;
+        tracking = false;
+        if (!draggingDown) return;
+        draggingDown = false;
+        const elapsed = Math.max(1, Date.now() - startTime);
+        const velocity = dy / elapsed;
+        const shouldDismiss = dy >= 96 || (dy >= 48 && velocity >= 0.42);
+        snapOrDismiss(shouldDismiss);
+        dy = 0;
+      },
+      { passive: true }
+    );
+
+    fsEl.addEventListener(
+      "touchcancel",
+      () => {
+        tracking = false;
+        if (draggingDown) {
+          draggingDown = false;
+          snapOrDismiss(false);
+        }
+        dy = 0;
+      },
+      { passive: true }
+    );
+  })();
 
   // Swipe between Main mobile sections: Inicio <-> Buscar <-> Biblioteca <-> Descargas
   const MAIN_SWIPE_VIEWS = ["home", "search", "library", "downloads"];
