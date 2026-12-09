@@ -28,4 +28,4 @@ CARACTERÍSTICAS EN ANDROID
 VERIFICACIÓN DE SEGURIDAD (SHA-256)
 ------------------------------------------------------------
 SHA-256 de DSoundPro_v1.0_Android.apk:
-6990ba21f9362a6c2f9a120c88dffe93ca22f97600084ff93b15b8a1377c2ea8
+4f0754bc83920a4e905ba9a021847866bd26cc75f66f3c5c7b115dd450275fcc
