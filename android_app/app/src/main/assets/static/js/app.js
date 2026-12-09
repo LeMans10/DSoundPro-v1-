@@ -141,6 +141,7 @@ const state = {
 
   // Track registry for clean DOM click delegation
   trackMap: new Map(),
+  _playSeq: 0,
   _playTracker: {
     trackId: null,
     completedSent: false,
@@ -1881,6 +1882,7 @@ async function playTrack(track, contextList = null, opts = {}) {
     }
   }
 
+  const reqSeq = ++state._playSeq;
   state.currentTrack = state.queue[state.queueIndex] || track;
   state._playTracker = {
     trackId: state.currentTrack.id,
@@ -1908,12 +1910,14 @@ async function playTrack(track, contextList = null, opts = {}) {
 
   try {
     await API.prepareTrack(state.currentTrack);
+    if (reqSeq !== state._playSeq) return;
     audioEngine.ensureGraph();
     if (audioEngine.crossfade) audioEngine.fadeIn(1.2);
     else audioEngine.resetGain();
     audio.src = `/api/stream/${encodeURIComponent(state.currentTrack.id)}`;
     audio.playbackRate = audioEngine.playbackRate;
     await audio.play();
+    if (reqSeq !== state._playSeq) return;
     API.recordPlay(state.currentTrack).catch(() => {});
     loadLyricsForTrack(state.currentTrack);
     audioEngine.updateMediaSession(state.currentTrack, {
@@ -1923,9 +1927,21 @@ async function playTrack(track, contextList = null, opts = {}) {
       next: playNext,
     });
   } catch (err) {
+    if (reqSeq !== state._playSeq) return;
+    const msg = String(err?.message || "");
+    const isHarmlessAbort =
+      err?.name === "AbortError" ||
+      /interrupted by a (?:new load|call to pause)/i.test(msg) ||
+      /play\(\) request was interrupted/i.test(msg);
+    if (isHarmlessAbort) return;
+
     state.isBuffering = false;
     updatePlayPauseUI();
-    showToast(`No se pudo reproducir "${state.currentTrack.title}": ${err.message}`);
+    if (err?.name === "NotAllowedError") {
+      showToast("Toca ▶ para iniciar la reproducción");
+    } else if (state.isOffline) {
+      showToast("Sin conexión: no se pudo cargar esta pista");
+    }
   }
 }
 
@@ -2314,25 +2330,29 @@ function bindAudioEvents() {
   });
 
   audio.addEventListener("error", () => {
-    state.isBuffering = false;
-    state.isPlaying = false;
-    updatePlayPauseUI();
-
     const curTrack = state.currentTrack;
-    if (curTrack && !state._playTracker.retried && !state.isOffline) {
+    if (!curTrack || !audio.src) return;
+
+    if (!state._playTracker.retried && !state.isOffline) {
       state._playTracker.retried = true;
-      showToast(`Reintentando "${curTrack.title}"...`);
+      state.isBuffering = true;
+      state.isPlaying = false;
+      updatePlayPauseUI();
       audio.src = `/api/stream/${encodeURIComponent(curTrack.id)}?retry=1`;
       audio.play().catch(() => {});
       return;
     }
 
+    state.isBuffering = false;
+    state.isPlaying = false;
+    updatePlayPauseUI();
+
     state._playTracker.consecutiveErrors = (state._playTracker.consecutiveErrors || 0) + 1;
     if (state._playTracker.consecutiveErrors < 3 && state.queueIndex + 1 < state.queue.length) {
-      showToast(`No se pudo cargar "${curTrack?.title || "pista"}", saltando a la siguiente...`);
+      showToast(`Saltando a la siguiente pista...`);
       playNext();
-    } else if (curTrack) {
-      showToast(`Error al reproducir "${curTrack.title}"`);
+    } else {
+      showToast(`No se pudo cargar "${curTrack.title}"`);
     }
   });
 }
@@ -3030,7 +3050,7 @@ function openAddToPlaylistModal(track) {
         .map(
           (pl) => `
         <button class="playlist-mini-item" data-pick-pl="${esc(pl.id)}">
-          <div class="playlist-mini-art" style="background:${esc(pl.cover_gradient)}">♫</div>
+          <div class="playlist-mini-art" style="background:${safeGradient(pl.cover_gradient)}">♫</div>
           <div class="playlist-mini-meta">
             <span class="playlist-mini-title">${esc(pl.name)}</span>
             <span class="playlist-mini-sub">${pl.track_count || 0} canciones</span>
@@ -3147,6 +3167,7 @@ function showContextMenu(track, x, y) {
       if (isLocal) triggerDeviceFileSave(track.id);
       else startTrackDownload(track);
     } else if (act === "artist") {
+      if (state.fsOpen) $("#btn-close-fs")?.click();
       navigate("artist", { artist: { id: track.artist_id || "", name: track.artist } });
     }
   };
@@ -3363,12 +3384,142 @@ function bindGlobalEvents() {
     $("#fullscreen-player").classList.remove("open");
     $("#fullscreen-player").setAttribute("aria-hidden", "true");
   };
+  let suppressMiniClickUntil = 0;
   $("#btn-open-fullscreen").onclick = openFs;
-  $("#mobile-mini-open").onclick = openFs;
+  $("#mobile-mini-open").onclick = () => {
+    if (Date.now() < suppressMiniClickUntil) return;
+    openFs();
+  };
   $("#btn-close-fs").onclick = closeFs;
   $("#btn-fs-menu").onclick = (e) => {
-    if (state.currentTrack) showContextMenu(state.currentTrack, e.clientX, e.clientY);
+    e.stopPropagation();
+    if (!state.currentTrack) return;
+    const menu = $("#context-menu");
+    if (!menu.hidden) {
+      menu.hidden = true;
+      return;
+    }
+    const r = e.currentTarget.getBoundingClientRect();
+    showContextMenu(state.currentTrack, r.right - 224, r.bottom + 8);
   };
+
+  // Horizontal swipe gesture (Next / Previous track with smooth slide animation)
+  const attachHorizontalTrackSwipe = (containerEl, targetEl, opts = {}) => {
+    if (!containerEl || !targetEl) return;
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let dx = 0;
+    let swiping = false;
+    let lockedVertical = false;
+
+    const resetTransform = (animateBack = true) => {
+      targetEl.style.transition = animateBack
+        ? "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease"
+        : "";
+      targetEl.style.transform = "";
+      targetEl.style.opacity = "";
+    };
+
+    const triggerSlideIn = (dir) => {
+      targetEl.style.transition = "";
+      targetEl.style.transform = "";
+      targetEl.style.opacity = "";
+      targetEl.classList.remove("swipe-in-right", "swipe-in-left");
+      void targetEl.offsetWidth;
+      targetEl.classList.add(dir === "next" ? "swipe-in-right" : "swipe-in-left");
+    };
+
+    containerEl.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!state.currentTrack || e.touches.length !== 1) return;
+        if (opts.ignoreSelector && e.target.closest(opts.ignoreSelector)) return;
+        const t = e.touches[0];
+        startX = t.clientX;
+        startY = t.clientY;
+        startTime = Date.now();
+        dx = 0;
+        swiping = false;
+        lockedVertical = false;
+        targetEl.classList.remove("swipe-in-right", "swipe-in-left");
+        targetEl.style.transition = "none";
+      },
+      { passive: true }
+    );
+
+    containerEl.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!state.currentTrack || lockedVertical || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const curDx = t.clientX - startX;
+        const curDy = t.clientY - startY;
+        if (!swiping) {
+          if (Math.abs(curDy) > 12 && Math.abs(curDy) > Math.abs(curDx)) {
+            lockedVertical = true;
+            return;
+          }
+          if (Math.abs(curDx) > 10 && Math.abs(curDx) > Math.abs(curDy)) {
+            swiping = true;
+          } else {
+            return;
+          }
+        }
+        dx = Math.max(-160, Math.min(160, curDx));
+        const fade = Math.max(0.35, 1 - Math.abs(dx) / 210);
+        targetEl.style.transform = `translateX(${dx}px)`;
+        targetEl.style.opacity = String(fade);
+      },
+      { passive: true }
+    );
+
+    const finishSwipe = () => {
+      if (!swiping) {
+        resetTransform(false);
+        return;
+      }
+      swiping = false;
+      if (opts.suppressMiniClick) suppressMiniClickUntil = Date.now() + 360;
+      const elapsed = Math.max(1, Date.now() - startTime);
+      const velocity = Math.abs(dx) / elapsed;
+      const passed = Math.abs(dx) >= 52 || (velocity > 0.35 && Math.abs(dx) >= 26);
+
+      if (passed && dx < 0) {
+        targetEl.style.transition = "transform 0.16s ease-out, opacity 0.16s ease-out";
+        targetEl.style.transform = "translateX(-110%)";
+        targetEl.style.opacity = "0";
+        setTimeout(() => {
+          playNext();
+          triggerSlideIn("next");
+        }, 150);
+      } else if (passed && dx > 0) {
+        targetEl.style.transition = "transform 0.16s ease-out, opacity 0.16s ease-out";
+        targetEl.style.transform = "translateX(110%)";
+        targetEl.style.opacity = "0";
+        setTimeout(() => {
+          playPrevious();
+          triggerSlideIn("prev");
+        }, 150);
+      } else {
+        resetTransform(true);
+      }
+      dx = 0;
+    };
+
+    containerEl.addEventListener("touchend", finishSwipe, { passive: true });
+    containerEl.addEventListener("touchcancel", () => {
+      swiping = false;
+      dx = 0;
+      resetTransform(true);
+    }, { passive: true });
+  };
+
+  attachHorizontalTrackSwipe($("#mobile-mini-player"), $("#mobile-mini-open"), {
+    ignoreSelector: ".mini-actions",
+    suppressMiniClick: true,
+  });
+  attachHorizontalTrackSwipe($(".fs-art-wrap"), $(".fs-art-wrap"), {});
 
   $$(".fs-mode-btn").forEach((btn) => {
     btn.onclick = () => {
@@ -3387,7 +3538,11 @@ function bindGlobalEvents() {
     if (e.target.id === "modal-overlay") closeModal();
   });
   document.addEventListener("click", (e) => {
-    if (!e.target.closest("#context-menu") && !e.target.closest("[data-open-ctx]")) {
+    if (
+      !e.target.closest("#context-menu") &&
+      !e.target.closest("[data-open-ctx]") &&
+      !e.target.closest("#btn-fs-menu")
+    ) {
       $("#context-menu").hidden = true;
     }
   });
