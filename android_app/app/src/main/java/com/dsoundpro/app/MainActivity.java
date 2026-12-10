@@ -440,6 +440,25 @@ public class MainActivity extends AppCompatActivity {
                 long durationMs,
                 float playbackRate
         ) {
+            updatePlaybackStateEx(
+                    title, artist, album, coverUrl, isPlaying,
+                    positionMs, durationMs, playbackRate, false, "Apagado"
+            );
+        }
+
+        @JavascriptInterface
+        public void updatePlaybackStateEx(
+                String title,
+                String artist,
+                String album,
+                String coverUrl,
+                boolean isPlaying,
+                long positionMs,
+                long durationMs,
+                float playbackRate,
+                boolean isLiked,
+                String sleepLabel
+        ) {
             try {
                 Intent svc = new Intent(MainActivity.this, AudioKeepAliveService.class);
                 svc.setAction(AudioKeepAliveService.ACTION_UPDATE_MEDIA);
@@ -451,6 +470,8 @@ public class MainActivity extends AppCompatActivity {
                 svc.putExtra(AudioKeepAliveService.EXTRA_POSITION_MS, positionMs);
                 svc.putExtra(AudioKeepAliveService.EXTRA_DURATION_MS, durationMs);
                 svc.putExtra(AudioKeepAliveService.EXTRA_PLAYBACK_RATE, playbackRate);
+                svc.putExtra(AudioKeepAliveService.EXTRA_IS_LIKED, isLiked);
+                svc.putExtra(AudioKeepAliveService.EXTRA_SLEEP_LABEL, sleepLabel != null ? sleepLabel : "Apagado");
                 try {
                     startService(svc);
                 } catch (Exception e) {
@@ -459,6 +480,14 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void showNativeToast(String message) {
+            if (message == null || message.trim().isEmpty()) return;
+            new Handler(Looper.getMainLooper()).post(() ->
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show()
+            );
         }
     }
 

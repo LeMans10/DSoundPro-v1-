@@ -95,6 +95,25 @@ _YT_SOUNDTRACK_RE = re.compile(
     r"^\s*(?:from\b|original\s+(?:motion\s+picture|soundtrack|score)|ost\b|del\s+soundtrack)",
     re.IGNORECASE,
 )
+_YT_MUSIC_VIDEO_RE = re.compile(
+    r"\b(?:official\s+(?:music\s+)?video|music\s+video|video\s+oficial|official\s+m/?v|"
+    r"videoclip|video\s+clip|m/v|mv|official\s+clip|short\s+film)\b",
+    re.IGNORECASE,
+)
+_YT_PURE_AUDIO_RE = re.compile(
+    r"\b(?:official\s+audio|audio\s+oficial|official\s+lyric\s+video|lyric\s+video|"
+    r"official\s+visualizer|visualizer|provided\s+to\s+youtube|pseudo\s+video)\b",
+    re.IGNORECASE,
+)
+_YT_CLEAN_RE = re.compile(
+    r"\b(?:clean(?:\s+version|\s+edit|\s+audio)?|censored|censurada|radio\s+edit|"
+    r"edited(?:\s+version)?|family\s+friendly|kidz\s+bop|no\s+curse)\b",
+    re.IGNORECASE,
+)
+_YT_EXPLICIT_RE = re.compile(
+    r"\b(?:explicit|uncensored|sin\s+censura|dirty(?:\s+version)?|unedited|parental\s+advisory)\b",
+    re.IGNORECASE,
+)
 _YT_QUALIFIER_IGNORE = _YT_STOPWORDS | {
     "official", "audio", "video", "music", "lyric", "lyrics", "letra", "visualizer",
     "hd", "4k", "hq", "explicit", "clean", "remaster", "remastered", "single", "album",
@@ -183,8 +202,9 @@ def score_youtube_candidate(
     target_title: str,
     target_artist: str,
     expected_duration: int = 0,
+    censorship_filter: bool = False,
 ) -> float:
-    """Score a YouTube search entry against catalog metadata (title, artist, duration, studio master)."""
+    """Score a YouTube search entry against catalog metadata (title, artist, audio-only priority, censorship, duration)."""
     raw_cand_title = str(entry.get("title") or "")
     raw_channel = str(entry.get("channel") or entry.get("uploader") or "")
     cand_dur = int(entry.get("duration") or 0)
@@ -219,14 +239,14 @@ def score_youtube_candidate(
         if missing:
             score -= 6.0 * (len(missing) / max(1, len(distinctive)))
 
-    # 2. Artist / Channel authority
+    # 2. Artist / Channel authority (Topic art-tracks are pure studio audio masters)
     if t_artist_clean:
         artist_in_chan = t_artist_clean in c_chan_artist or c_chan_artist == t_artist_clean
         artist_in_title = t_artist_clean in c_full_norm
         if is_topic and artist_in_chan:
-            score += 4.5
+            score += 5.5
         elif artist_in_chan:
-            score += 2.8
+            score += 2.6
         elif is_topic and not artist_in_chan:
             score -= 3.5
         elif artist_in_title:
@@ -273,8 +293,34 @@ def score_youtube_candidate(
         if kw in candidate_context and kw not in requested_context:
             score -= 3.5
 
-    if is_topic or "official audio" in c_full_norm:
-        score += 0.8
+    # 6. Prioritize pure Official Audio / Topic masters over Official Music Videos (which often contain SFX/skits)
+    is_music_video = bool(_YT_MUSIC_VIDEO_RE.search(raw_cand_title))
+    wants_video = bool(_YT_MUSIC_VIDEO_RE.search(target_title or ""))
+    is_pure_audio = is_topic or (bool(_YT_PURE_AUDIO_RE.search(raw_cand_title)) and not is_music_video)
+
+    if is_music_video and not wants_video:
+        score -= 4.2
+        if expected_duration > 0 and cand_dur > 0 and abs(cand_dur - expected_duration) > 10:
+            score -= 2.0
+    elif is_topic:
+        score += 2.2
+    elif is_pure_audio:
+        score += 2.4
+
+    # 7. Censorship preference: Uncensored (Explicit) by default; Clean/Radio Edit when censorship_filter=True
+    cand_is_clean = bool(_YT_CLEAN_RE.search(raw_cand_title))
+    cand_is_explicit = bool(_YT_EXPLICIT_RE.search(raw_cand_title))
+    target_wants_clean = bool(_YT_CLEAN_RE.search(target_title or ""))
+    if censorship_filter:
+        if cand_is_clean:
+            score += 5.5
+        if cand_is_explicit:
+            score -= 5.5
+    else:
+        if cand_is_clean and not target_wants_clean:
+            score -= 6.5
+        if cand_is_explicit:
+            score += 2.2
 
     return round(score, 3)
 
@@ -283,8 +329,9 @@ def is_resolved_audio_mismatched(
     resolved_title: str,
     resolved_duration: int,
     track: dict[str, Any],
+    censorship_filter: bool = False,
 ) -> bool:
-    """Detect if a previously cached youtube_id points to a different song or version."""
+    """Detect if a previously cached youtube_id points to a wrong song, music video, or wrong censorship version."""
     if (track.get("source") or "") == "youtube" or str(track.get("id") or "").startswith("yt_"):
         return False
     expected_dur = int(track.get("duration") or 0)
@@ -310,11 +357,21 @@ def is_resolved_audio_mismatched(
         c_tokens = set(_norm_match_text(resolved_title).split())
         if not any(w in c_tokens for w in required_qualifiers):
             return True
+    if resolved_title:
+        target_title = track.get("title") or ""
+        # Auto-upgrade cached Official Music Video to pure studio audio if available
+        if _YT_MUSIC_VIDEO_RE.search(resolved_title) and not _YT_MUSIC_VIDEO_RE.search(target_title):
+            return True
+        # Auto-heal cached clean/explicit version when censorship preference disagrees
+        if not censorship_filter and _YT_CLEAN_RE.search(resolved_title) and not _YT_CLEAN_RE.search(target_title):
+            return True
+        if censorship_filter and _YT_EXPLICIT_RE.search(resolved_title):
+            return True
     return False
 
 
-def find_best_youtube_id_sync(track: dict[str, Any]) -> str:
-    """Find the most accurate YouTube video ID matching a catalog track (title + artist + version + duration)."""
+def find_best_youtube_id_sync(track: dict[str, Any], censorship_filter: bool = False) -> str:
+    """Find the most accurate audio-only YouTube video ID matching a catalog track."""
     artist = (track.get("artist") or "").strip()
     title = (track.get("title") or "").strip()
     expected_dur = int(track.get("duration") or 0)
@@ -346,31 +403,36 @@ def find_best_youtube_id_sync(track: dict[str, Any]) -> str:
         except Exception:
             pass
 
-    if qualifier_str:
-        q_topic = f'{artist} "{clean_title}" {qualifier_str} "Provided to YouTube"'.strip()
+    if censorship_filter:
+        q_first = f"{artist} - {title} clean version official audio".strip()
+    elif qualifier_str:
+        q_first = f'{artist} "{clean_title}" {qualifier_str} "Provided to YouTube"'.strip()
     else:
-        q_topic = f'{artist} "{clean_title}" "Provided to YouTube"'.strip()
-    _run_flat(q_topic, 6)
+        q_first = f'{artist} "{clean_title}" "Provided to YouTube"'.strip()
+    _run_flat(q_first, 6)
 
     best_id = ""
     best_score = -1e9
     for e in candidates:
-        sc = score_youtube_candidate(e, title, artist, expected_dur)
+        sc = score_youtube_candidate(e, title, artist, expected_dur, censorship_filter=censorship_filter)
         if sc > best_score:
             best_score = sc
             best_id = str(e["id"])
 
-    if best_id and best_score >= (10.5 if qualifier_str else 8.5):
+    early_threshold = 13.0 if (qualifier_str or censorship_filter) else 11.5
+    if best_id and best_score >= early_threshold:
         return best_id
 
-    if qualifier_str:
-        q_general = f"{artist} - {title} official audio".strip()
+    if censorship_filter:
+        q_general = f"{artist} - {clean_title} radio edit clean audio".strip()
+    elif qualifier_str:
+        q_general = f'{artist} - {title} "official audio"'.strip()
     else:
-        q_general = f"{artist} - {clean_title} official audio".strip()
+        q_general = f'{artist} - {clean_title} "official audio"'.strip()
     _run_flat(q_general, 8)
 
     for e in candidates:
-        sc = score_youtube_candidate(e, title, artist, expected_dur)
+        sc = score_youtube_candidate(e, title, artist, expected_dur, censorship_filter=censorship_filter)
         if sc > best_score:
             best_score = sc
             best_id = str(e["id"])
@@ -666,7 +728,9 @@ class MusicEngine:
     async def resolve_stream(self, track: dict[str, Any]) -> dict[str, Any]:
         """Resolve a streamable full-length audio URL for the given track (with smart YT matching)."""
         track_id = str(track["id"])
-        cached = self._stream_cache.get(track_id)
+        censorship_filter = bool(self.db.get_settings().get("censorship_filter", False))
+        cache_key = f"{track_id}:{int(censorship_filter)}"
+        cached = self._stream_cache.get(cache_key)
         if cached and time.time() < cached["expires_at"]:
             return cached
 
@@ -682,23 +746,27 @@ class MusicEngine:
                     resolved.get("resolved_title", ""),
                     int(resolved.get("duration") or 0),
                     track,
+                    censorship_filter=censorship_filter,
                 ):
-                    better_id = await asyncio.to_thread(find_best_youtube_id_sync, track)
+                    better_id = await asyncio.to_thread(
+                        find_best_youtube_id_sync, track, censorship_filter
+                    )
                     if better_id and better_id != youtube_id:
                         resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, better_id, True)
             else:
-                best_id = await asyncio.to_thread(find_best_youtube_id_sync, track)
+                best_id = await asyncio.to_thread(find_best_youtube_id_sync, track, censorship_filter)
                 if best_id:
                     resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, best_id, True)
                 else:
-                    search_query = f"{track.get('artist', '')} - {track.get('title', '')} official audio".strip()
+                    suffix = "clean official audio" if censorship_filter else "official audio"
+                    search_query = f"{track.get('artist', '')} - {track.get('title', '')} {suffix}".strip()
                     resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, search_query, False)
 
             if resolved.get("youtube_id"):
                 self.db.set_track_youtube_id(
                     track_id, resolved["youtube_id"], resolved.get("duration", 0)
                 )
-            self._stream_cache[track_id] = resolved
+            self._stream_cache[cache_key] = resolved
             return resolved
         except Exception as exc:
             # Graceful fallback to preview URL if full stream couldn't resolve

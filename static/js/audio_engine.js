@@ -48,7 +48,9 @@ class AudioEngine {
 
     this.sleepTimeout = null;
     this.sleepEndOfTrack = false;
+    this.sleepMode = "off";
     this.sleepLabel = "Apagado";
+    this._isTrackLikedResolver = null;
 
     this.visualizerRaf = null;
     this.visualizerCanvases = new Set();
@@ -301,6 +303,10 @@ class AudioEngine {
     this.audio.playbackRate = this.playbackRate;
   }
 
+  setLikeStateResolver(fn) {
+    this._isTrackLikedResolver = typeof fn === "function" ? fn : null;
+  }
+
   setSleepTimer(minutes, onTrigger) {
     if (this.sleepTimeout) {
       clearTimeout(this.sleepTimeout);
@@ -309,18 +315,22 @@ class AudioEngine {
     this.sleepEndOfTrack = false;
 
     if (minutes === "off") {
+      this.sleepMode = "off";
       this.sleepLabel = "Apagado";
       return;
     }
     if (minutes === "eot") {
+      this.sleepMode = "eot";
       this.sleepEndOfTrack = true;
       this.sleepLabel = "Al terminar la canción";
       return;
     }
     const mins = Number(minutes);
+    this.sleepMode = String(mins);
     this.sleepLabel = `${mins} min`;
     this.sleepTimeout = setTimeout(() => {
       this.audio.pause();
+      this.sleepMode = "off";
       this.sleepLabel = "Apagado";
       if (onTrigger) onTrigger();
     }, mins * 60 * 1000);
@@ -467,18 +477,37 @@ class AudioEngine {
       } catch (_) {}
     }
 
-    if (window.DSoundAndroid && typeof window.DSoundAndroid.updatePlaybackState === "function") {
+    if (window.DSoundAndroid) {
+      const isLiked = Boolean(
+        this._isTrackLikedResolver ? this._isTrackLikedResolver(track) : track.liked
+      );
+      const sleepLbl = String(this.sleepLabel || "Apagado");
       try {
-        window.DSoundAndroid.updatePlaybackState(
-          String(track.title || "DSoundPro"),
-          String(track.artist || "DSoundPro"),
-          String(track.album || "DSoundPro"),
-          String(track.cover_url || ""),
-          Boolean(isPlaying),
-          Math.round(posSec * 1000),
-          Math.round(durSec * 1000),
-          Number(this.playbackRate || 1.0)
-        );
+        if (typeof window.DSoundAndroid.updatePlaybackStateEx === "function") {
+          window.DSoundAndroid.updatePlaybackStateEx(
+            String(track.title || "DSoundPro"),
+            String(track.artist || "DSoundPro"),
+            String(track.album || "DSoundPro"),
+            String(track.cover_url || ""),
+            Boolean(isPlaying),
+            Math.round(posSec * 1000),
+            Math.round(durSec * 1000),
+            Number(this.playbackRate || 1.0),
+            isLiked,
+            sleepLbl
+          );
+        } else if (typeof window.DSoundAndroid.updatePlaybackState === "function") {
+          window.DSoundAndroid.updatePlaybackState(
+            String(track.title || "DSoundPro"),
+            String(track.artist || "DSoundPro"),
+            String(track.album || "DSoundPro"),
+            String(track.cover_url || ""),
+            Boolean(isPlaying),
+            Math.round(posSec * 1000),
+            Math.round(durSec * 1000),
+            Number(this.playbackRate || 1.0)
+          );
+        }
       } catch (_) {}
     }
   }

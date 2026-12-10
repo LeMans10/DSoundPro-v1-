@@ -105,6 +105,7 @@ const state = {
     autoplay_radio: true,
     crossfade: false,
     normalize_volume: false,
+    censorship_filter: false,
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
   },
@@ -352,6 +353,7 @@ async function syncAllAppData(opts = {}) {
     autoplay_radio: true,
     crossfade: false,
     normalize_volume: false,
+    censorship_filter: false,
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
     ...(settingsRes.settings || {}),
@@ -359,6 +361,7 @@ async function syncAllAppData(opts = {}) {
   audioEngine.setCrossfade(Boolean(state.settings.crossfade));
   audioEngine.setNormalizeVolume(Boolean(state.settings.normalize_volume));
   audioEngine.setCustomPresets(state.settings.custom_eq_presets || {});
+  audioEngine.setLikeStateResolver((tr) => Boolean(tr && state.likedIds.has(tr.id)));
   applyThemeColor(state.settings.theme_color || DEFAULT_THEME_ID);
 
   // Apply saved EQ settings (built-in, custom preset, or manual curve)
@@ -1506,6 +1509,7 @@ async function renderSettingsView(container) {
   const autoplayOn = state.settings.autoplay_radio !== false;
   const crossfadeOn = Boolean(state.settings.crossfade);
   const normalizeOn = Boolean(state.settings.normalize_volume);
+  const censorshipOn = Boolean(state.settings.censorship_filter);
   const dynamicAmbient = Boolean(state.settings.dynamic_ambient);
   const radioModes = [
     { id: "mix", label: "Mix (Equilibrado)" },
@@ -1670,6 +1674,16 @@ async function renderSettingsView(container) {
             <div class="settings-row-sub">Equilibra el volumen entre canciones fuertes y suaves para evitar sobresaltos.</div>
           </div>
           <button class="autoplay-switch ${normalizeOn ? "on" : ""}" id="btn-set-normalize" role="switch" aria-checked="${normalizeOn}">
+            <span class="autoplay-knob"></span>
+          </button>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Censura de canciones (Versión Clean)</div>
+            <div class="settings-row-sub">Apagado por defecto (reproduce la versión original sin censura). Actívalo para preferir versiones censuradas / Radio Edit.</div>
+          </div>
+          <button class="autoplay-switch ${censorshipOn ? "on" : ""}" id="btn-set-censorship" role="switch" aria-checked="${censorshipOn}">
             <span class="autoplay-knob"></span>
           </button>
         </div>
@@ -1841,6 +1855,14 @@ async function renderSettingsView(container) {
     renderSettingsView(container);
     showToast(nextVal ? "Normalización de volumen activada" : "Normalización de volumen desactivada");
     API.saveSettings({ normalize_volume: nextVal }).catch(() => {});
+  };
+
+  $("#btn-set-censorship", container).onclick = async () => {
+    const nextVal = !Boolean(state.settings.censorship_filter);
+    state.settings.censorship_filter = nextVal;
+    renderSettingsView(container);
+    showToast(nextVal ? "Censura activada: se priorizarán versiones Clean" : "Censura desactivada: reproducción sin censura");
+    API.saveSettings({ censorship_filter: nextVal }).catch(() => {});
   };
 
   const probeBtn = $("#btn-diag-probe", container);
@@ -2645,6 +2667,35 @@ window.__dsoundMediaAction = (action, value) => {
       audio.currentTime = ms / 1000;
       audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
     }
+  } else if (action === "toggle_like") {
+    if (state.currentTrack) {
+      toggleLikeTrack(state.currentTrack).then(() => {
+        const likedNow = state.likedIds.has(state.currentTrack.id);
+        audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
+        if (window.DSoundAndroid && typeof window.DSoundAndroid.showNativeToast === "function") {
+          window.DSoundAndroid.showNativeToast(
+            likedNow ? "❤️ Añadido a Tus Me Gusta" : "Quitado de Tus Me Gusta"
+          );
+        }
+      });
+    }
+  } else if (action === "cycle_sleep_timer") {
+    const order = ["off", "15", "30", "45", "60", "eot"];
+    const curIdx = order.indexOf(String(audioEngine.sleepMode || "off"));
+    const nextMode = order[(curIdx + 1) % order.length];
+    audioEngine.setSleepTimer(nextMode, () => {
+      showToast("Temporizador finalizado — audio en pausa");
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      audioEngine.syncPlaybackNotification(state.currentTrack, false);
+    });
+    renderRightPanelIfOpen();
+    renderFsExtraIfOpen();
+    audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
+    showToast(`Temporizador: ${audioEngine.sleepLabel}`);
+    if (window.DSoundAndroid && typeof window.DSoundAndroid.showNativeToast === "function") {
+      window.DSoundAndroid.showNativeToast(`⏱ Temporizador: ${audioEngine.sleepLabel}`);
+    }
   }
 };
 
@@ -2769,9 +2820,12 @@ function bindAudioEvents() {
     }
     if (audioEngine.sleepEndOfTrack) {
       audioEngine.sleepEndOfTrack = false;
+      audioEngine.sleepMode = "off";
       audioEngine.sleepLabel = "Apagado";
       showToast("Temporizador: reproducción pausada");
       renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      audioEngine.syncPlaybackNotification(state.currentTrack, false);
       return;
     }
     playNext();
@@ -2894,6 +2948,9 @@ async function toggleLikeTrack(track) {
       showToast(`Quitado de Tus Me Gusta`);
     }
     updatePlayerMetaUI();
+    if (state.currentTrack && state.currentTrack.id === track.id) {
+      audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
+    }
     await refreshSidebarAndMeta();
     if (["liked", "library"].includes(state.view)) renderCurrentView();
     else {
@@ -4653,9 +4710,12 @@ function bindGlobalEvents() {
       audioEngine.setSleepTimer(slpBtn.dataset.sleep, () => {
         showToast("Temporizador finalizado — audio en pausa");
         renderRightPanelIfOpen();
+        renderFsExtraIfOpen();
+        audioEngine.syncPlaybackNotification(state.currentTrack, false);
       });
       renderRightPanelIfOpen();
       renderFsExtraIfOpen();
+      audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
       showToast(`Temporizador: ${audioEngine.sleepLabel}`);
       return;
     }

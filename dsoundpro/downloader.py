@@ -168,12 +168,13 @@ class DownloadManager:
         job["progress"] = 8
         job["message"] = "Buscando audio de alta calidad..."
 
+        censorship_filter = bool(self.db.get_settings().get("censorship_filter", False))
         youtube_id = (track.get("youtube_id") or "").strip()
         if not youtube_id and track_id.startswith("yt_"):
             youtube_id = track_id[3:]
 
         if not youtube_id:
-            youtube_id = find_best_youtube_id_sync(track)
+            youtube_id = find_best_youtube_id_sync(track, censorship_filter=censorship_filter)
         elif (track.get("source") or "") != "youtube" and not track_id.startswith("yt_"):
             try:
                 with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as chk:
@@ -182,17 +183,19 @@ class DownloadManager:
                         str(probe.get("title") or ""),
                         int(probe.get("duration") or 0),
                         track,
+                        censorship_filter=censorship_filter,
                     ):
-                        better_id = find_best_youtube_id_sync(track)
+                        better_id = find_best_youtube_id_sync(track, censorship_filter=censorship_filter)
                         if better_id:
                             youtube_id = better_id
             except Exception:
                 pass
 
+        dl_suffix = "clean official audio" if censorship_filter else "official audio"
         target = (
             f"https://www.youtube.com/watch?v={youtube_id}"
             if youtube_id
-            else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} official audio"
+            else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} {dl_suffix}"
         )
 
         safe_name = sanitize_filename(f"{track.get('artist', 'Artista')} - {track.get('title', 'Cancion')}")

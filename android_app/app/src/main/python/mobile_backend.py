@@ -129,6 +129,25 @@ _YT_SOUNDTRACK_RE = re.compile(
     r"^\s*(?:from\b|original\s+(?:motion\s+picture|soundtrack|score)|ost\b|del\s+soundtrack)",
     re.IGNORECASE,
 )
+_YT_MUSIC_VIDEO_RE = re.compile(
+    r"\b(?:official\s+(?:music\s+)?video|music\s+video|video\s+oficial|official\s+m/?v|"
+    r"videoclip|video\s+clip|m/v|mv|official\s+clip|short\s+film)\b",
+    re.IGNORECASE,
+)
+_YT_PURE_AUDIO_RE = re.compile(
+    r"\b(?:official\s+audio|audio\s+oficial|official\s+lyric\s+video|lyric\s+video|"
+    r"official\s+visualizer|visualizer|provided\s+to\s+youtube|pseudo\s+video)\b",
+    re.IGNORECASE,
+)
+_YT_CLEAN_RE = re.compile(
+    r"\b(?:clean(?:\s+version|\s+edit|\s+audio)?|censored|censurada|radio\s+edit|"
+    r"edited(?:\s+version)?|family\s+friendly|kidz\s+bop|no\s+curse)\b",
+    re.IGNORECASE,
+)
+_YT_EXPLICIT_RE = re.compile(
+    r"\b(?:explicit|uncensored|sin\s+censura|dirty(?:\s+version)?|unedited|parental\s+advisory)\b",
+    re.IGNORECASE,
+)
 _YT_QUALIFIER_IGNORE = _YT_STOPWORDS | {
     "official", "audio", "video", "music", "lyric", "lyrics", "letra", "visualizer",
     "hd", "4k", "hq", "explicit", "clean", "remaster", "remastered", "single", "album",
@@ -200,7 +219,13 @@ def _strip_title_noise(title: str) -> str:
     return _norm_match_text(s)
 
 
-def _score_yt_candidate(entry: dict[str, Any], target_title: str, target_artist: str, expected_duration: int = 0) -> float:
+def _score_yt_candidate(
+    entry: dict[str, Any],
+    target_title: str,
+    target_artist: str,
+    expected_duration: int = 0,
+    censorship_filter: bool = False,
+) -> float:
     raw_cand_title = str(entry.get("title") or "")
     raw_channel = str(entry.get("channel") or entry.get("uploader") or "")
     cand_dur = int(entry.get("duration") or 0)
@@ -236,9 +261,9 @@ def _score_yt_candidate(entry: dict[str, Any], target_title: str, target_artist:
         artist_in_chan = t_artist_clean in c_chan_artist or c_chan_artist == t_artist_clean
         artist_in_title = t_artist_clean in c_full_norm
         if is_topic and artist_in_chan:
-            score += 4.5
+            score += 5.5
         elif artist_in_chan:
-            score += 2.8
+            score += 2.6
         elif is_topic and not artist_in_chan:
             score -= 3.5
         elif artist_in_title:
@@ -282,13 +307,42 @@ def _score_yt_candidate(entry: dict[str, Any], target_title: str, target_artist:
         if kw in cand_ctx and kw not in req_ctx:
             score -= 3.5
 
-    if is_topic or "official audio" in c_full_norm:
-        score += 0.8
+    is_music_video = bool(_YT_MUSIC_VIDEO_RE.search(raw_cand_title))
+    wants_video = bool(_YT_MUSIC_VIDEO_RE.search(target_title or ""))
+    is_pure_audio = is_topic or (bool(_YT_PURE_AUDIO_RE.search(raw_cand_title)) and not is_music_video)
+
+    if is_music_video and not wants_video:
+        score -= 4.2
+        if expected_duration > 0 and cand_dur > 0 and abs(cand_dur - expected_duration) > 10:
+            score -= 2.0
+    elif is_topic:
+        score += 2.2
+    elif is_pure_audio:
+        score += 2.4
+
+    cand_is_clean = bool(_YT_CLEAN_RE.search(raw_cand_title))
+    cand_is_explicit = bool(_YT_EXPLICIT_RE.search(raw_cand_title))
+    target_wants_clean = bool(_YT_CLEAN_RE.search(target_title or ""))
+    if censorship_filter:
+        if cand_is_clean:
+            score += 5.5
+        if cand_is_explicit:
+            score -= 5.5
+    else:
+        if cand_is_clean and not target_wants_clean:
+            score -= 6.5
+        if cand_is_explicit:
+            score += 2.2
 
     return round(score, 3)
 
 
-def _is_yt_mismatched(resolved_title: str, resolved_duration: int, track: dict[str, Any]) -> bool:
+def _is_yt_mismatched(
+    resolved_title: str,
+    resolved_duration: int,
+    track: dict[str, Any],
+    censorship_filter: bool = False,
+) -> bool:
     if (track.get("source") or "") == "youtube" or str(track.get("id") or "").startswith("yt_"):
         return False
     expected_dur = int(track.get("duration") or 0)
@@ -314,10 +368,18 @@ def _is_yt_mismatched(resolved_title: str, resolved_duration: int, track: dict[s
         c_tokens = set(_norm_match_text(resolved_title).split())
         if not any(w in c_tokens for w in required_qualifiers):
             return True
+    if resolved_title:
+        target_title = track.get("title") or ""
+        if _YT_MUSIC_VIDEO_RE.search(resolved_title) and not _YT_MUSIC_VIDEO_RE.search(target_title):
+            return True
+        if not censorship_filter and _YT_CLEAN_RE.search(resolved_title) and not _YT_CLEAN_RE.search(target_title):
+            return True
+        if censorship_filter and _YT_EXPLICIT_RE.search(resolved_title):
+            return True
     return False
 
 
-def _find_best_yt_id(track: dict[str, Any]) -> str:
+def _find_best_yt_id(track: dict[str, Any], censorship_filter: bool = False) -> str:
     artist = (track.get("artist") or "").strip()
     title = (track.get("title") or "").strip()
     expected_dur = int(track.get("duration") or 0)
@@ -339,24 +401,29 @@ def _find_best_yt_id(track: dict[str, Any]) -> str:
         except Exception:
             pass
 
-    if qualifier_str:
+    if censorship_filter:
+        _run_flat(f"{artist} - {title} clean version official audio".strip(), 6)
+    elif qualifier_str:
         _run_flat(f'{artist} "{clean_title}" {qualifier_str} "Provided to YouTube"'.strip(), 6)
     else:
         _run_flat(f'{artist} "{clean_title}" "Provided to YouTube"'.strip(), 6)
     best_id, best_score = "", -1e9
     for e in candidates:
-        sc = _score_yt_candidate(e, title, artist, expected_dur)
+        sc = _score_yt_candidate(e, title, artist, expected_dur, censorship_filter=censorship_filter)
         if sc > best_score:
             best_score, best_id = sc, str(e["id"])
-    if best_id and best_score >= (10.5 if qualifier_str else 8.5):
+    early_threshold = 13.0 if (qualifier_str or censorship_filter) else 11.5
+    if best_id and best_score >= early_threshold:
         return best_id
 
-    if qualifier_str:
-        _run_flat(f"{artist} - {title} official audio".strip(), 8)
+    if censorship_filter:
+        _run_flat(f"{artist} - {clean_title} radio edit clean audio".strip(), 8)
+    elif qualifier_str:
+        _run_flat(f'{artist} - {title} "official audio"'.strip(), 8)
     else:
-        _run_flat(f"{artist} - {clean_title} official audio".strip(), 8)
+        _run_flat(f'{artist} - {clean_title} "official audio"'.strip(), 8)
     for e in candidates:
-        sc = _score_yt_candidate(e, title, artist, expected_dur)
+        sc = _score_yt_candidate(e, title, artist, expected_dur, censorship_filter=censorship_filter)
         if sc > best_score:
             best_score, best_id = sc, str(e["id"])
     return best_id
@@ -1085,7 +1152,7 @@ class MobileDB:
             raise ValueError("Archivo inválido")
         st = payload.get("settings")
         if isinstance(st, dict) and st:
-            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "normalize_volume", "autoplay_radio", "theme_color", "dynamic_ambient"}
+            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "normalize_volume", "censorship_filter", "autoplay_radio", "theme_color", "dynamic_ambient"}
             flt = {k: v for k, v in st.items() if k in allowed}
             if flt:
                 self.save_settings(flt)
@@ -1151,6 +1218,7 @@ class MobileDB:
             "custom_eq_presets": {},
             "crossfade": False,
             "normalize_volume": False,
+            "censorship_filter": False,
             "autoplay_radio": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,
@@ -1647,15 +1715,18 @@ class MobileAppState:
 
     def resolve_stream(self, track: dict[str, Any]) -> dict[str, Any]:
         tid = str(track["id"])
-        cached = self.stream_cache.get(tid)
+        censorship_filter = bool(self.db.get_settings().get("censorship_filter", False))
+        cache_key = f"{tid}:{int(censorship_filter)}"
+        cached = self.stream_cache.get(cache_key)
         if cached and time.time() < cached["exp"]:
             return cached
         ytid = (track.get("youtube_id") or "").strip()
         if not ytid and tid.startswith("yt_"):
             ytid = tid[3:]
         if not ytid:
-            ytid = _find_best_yt_id(track)
-        target = f"https://www.youtube.com/watch?v={ytid}" if ytid else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} official audio"
+            ytid = _find_best_yt_id(track, censorship_filter=censorship_filter)
+        fallback_suffix = "clean official audio" if censorship_filter else "official audio"
+        target = f"https://www.youtube.com/watch?v={ytid}" if ytid else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} {fallback_suffix}"
         opts = {"format": "bestaudio[ext=m4a]/bestaudio/best", "quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True, "geo_bypass": True}
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -1665,8 +1736,8 @@ class MobileAppState:
                     info = entries[0] if entries else None
                 if not info:
                     raise RuntimeError("Sin fuente de audio")
-                if ytid and _is_yt_mismatched(str(info.get("title") or ""), int(info.get("duration") or 0), track):
-                    better_id = _find_best_yt_id(track)
+                if ytid and _is_yt_mismatched(str(info.get("title") or ""), int(info.get("duration") or 0), track, censorship_filter=censorship_filter):
+                    better_id = _find_best_yt_id(track, censorship_filter=censorship_filter)
                     if better_id and better_id != ytid:
                         info2 = ydl.extract_info(f"https://www.youtube.com/watch?v={better_id}", download=False)
                         if info2:
@@ -1681,7 +1752,7 @@ class MobileAppState:
                 if info.get("id"):
                     self.db.set_youtube_id(tid, str(info["id"]), int(info.get("duration") or 0))
                 res = {"url": url, "mime": mime, "headers": info.get("http_headers") or {"User-Agent": USER_AGENT}, "exp": time.time() + 5400}
-                self.stream_cache[tid] = res
+                self.stream_cache[cache_key] = res
                 return res
         except Exception as exc:
             if track.get("preview_url") and _is_safe_external_url(track["preview_url"]):
@@ -1828,22 +1899,24 @@ class MobileAppState:
             job["status"] = "downloading"
             job["progress"] = 10
             job["message"] = "Descargando audio de alta calidad..."
+            censorship_filter = bool(self.db.get_settings().get("censorship_filter", False))
             ytid = (track.get("youtube_id") or "").strip()
             if not ytid and tid.startswith("yt_"):
                 ytid = tid[3:]
             if not ytid:
-                ytid = _find_best_yt_id(track)
+                ytid = _find_best_yt_id(track, censorship_filter=censorship_filter)
             elif (track.get("source") or "") != "youtube" and not tid.startswith("yt_"):
                 try:
                     with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as chk:
                         probe = chk.extract_info(f"https://www.youtube.com/watch?v={ytid}", download=False)
-                        if probe and _is_yt_mismatched(str(probe.get("title") or ""), int(probe.get("duration") or 0), track):
-                            better_id = _find_best_yt_id(track)
+                        if probe and _is_yt_mismatched(str(probe.get("title") or ""), int(probe.get("duration") or 0), track, censorship_filter=censorship_filter):
+                            better_id = _find_best_yt_id(track, censorship_filter=censorship_filter)
                             if better_id:
                                 ytid = better_id
                 except Exception:
                     pass
-            target = f"https://www.youtube.com/watch?v={ytid}" if ytid else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} official audio"
+            dl_suffix = "clean official audio" if censorship_filter else "official audio"
+            target = f"https://www.youtube.com/watch?v={ytid}" if ytid else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} {dl_suffix}"
             safe = sanitize_filename(f"{track.get('artist', 'Artista')} - {track.get('title', 'Cancion')}")
 
             with tempfile.TemporaryDirectory(prefix="dsp_dl_") as tmp:

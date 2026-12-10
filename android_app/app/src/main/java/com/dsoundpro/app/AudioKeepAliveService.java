@@ -18,6 +18,7 @@ import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.IBinder;
 
 import java.io.InputStream;
@@ -40,6 +41,8 @@ public class AudioKeepAliveService extends Service {
     public static final String ACTION_PREV = "com.dsoundpro.app.ACTION_PREV";
     public static final String ACTION_PLAY_PAUSE = "com.dsoundpro.app.ACTION_PLAY_PAUSE";
     public static final String ACTION_NEXT = "com.dsoundpro.app.ACTION_NEXT";
+    public static final String ACTION_TOGGLE_LIKE = "com.dsoundpro.app.ACTION_TOGGLE_LIKE";
+    public static final String ACTION_CYCLE_TIMER = "com.dsoundpro.app.ACTION_CYCLE_TIMER";
 
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_ARTIST = "artist";
@@ -49,6 +52,8 @@ public class AudioKeepAliveService extends Service {
     public static final String EXTRA_POSITION_MS = "position_ms";
     public static final String EXTRA_DURATION_MS = "duration_ms";
     public static final String EXTRA_PLAYBACK_RATE = "playback_rate";
+    public static final String EXTRA_IS_LIKED = "is_liked";
+    public static final String EXTRA_SLEEP_LABEL = "sleep_label";
 
     public interface MediaActionListener {
         void onMediaAction(String action, long value);
@@ -91,6 +96,8 @@ public class AudioKeepAliveService extends Service {
     private long currentPositionMs = 0L;
     private long currentDurationMs = 0L;
     private float currentPlaybackRate = 1.0f;
+    private boolean currentIsLiked = false;
+    private String currentSleepLabel = "Apagado";
 
     private volatile String cachedCoverUrl = "";
     private volatile Bitmap cachedCoverBitmap = null;
@@ -141,6 +148,15 @@ public class AudioKeepAliveService extends Service {
                 updateSessionState();
                 dispatchAction("seek", currentPositionMs);
             }
+
+            @Override
+            public void onCustomAction(String action, Bundle extras) {
+                if (ACTION_TOGGLE_LIKE.equals(action)) {
+                    dispatchAction("toggle_like", 0L);
+                } else if (ACTION_CYCLE_TIMER.equals(action)) {
+                    dispatchAction("cycle_sleep_timer", 0L);
+                }
+            }
         });
         mediaSession.setActive(true);
     }
@@ -168,12 +184,21 @@ public class AudioKeepAliveService extends Service {
             dispatchAction("next", 0L);
             return START_STICKY;
         }
+        if (ACTION_TOGGLE_LIKE.equals(action)) {
+            dispatchAction("toggle_like", 0L);
+            return START_STICKY;
+        }
+        if (ACTION_CYCLE_TIMER.equals(action)) {
+            dispatchAction("cycle_sleep_timer", 0L);
+            return START_STICKY;
+        }
 
         if (ACTION_UPDATE_MEDIA.equals(action) && intent != null) {
             String title = intent.getStringExtra(EXTRA_TITLE);
             String artist = intent.getStringExtra(EXTRA_ARTIST);
             String album = intent.getStringExtra(EXTRA_ALBUM);
             String coverUrl = intent.getStringExtra(EXTRA_COVER_URL);
+            String sleepLabel = intent.getStringExtra(EXTRA_SLEEP_LABEL);
 
             if (title != null && !title.isEmpty()) currentTitle = title;
             if (artist != null && !artist.isEmpty()) currentArtist = artist;
@@ -182,6 +207,12 @@ public class AudioKeepAliveService extends Service {
             currentPositionMs = Math.max(0L, intent.getLongExtra(EXTRA_POSITION_MS, 0L));
             currentDurationMs = Math.max(0L, intent.getLongExtra(EXTRA_DURATION_MS, 0L));
             currentPlaybackRate = intent.getFloatExtra(EXTRA_PLAYBACK_RATE, 1.0f);
+            if (intent.hasExtra(EXTRA_IS_LIKED)) {
+                currentIsLiked = intent.getBooleanExtra(EXTRA_IS_LIKED, false);
+            }
+            if (sleepLabel != null && !sleepLabel.isEmpty()) {
+                currentSleepLabel = sleepLabel;
+            }
 
             String nextCover = coverUrl != null ? coverUrl.trim() : "";
             boolean coverChanged = !nextCover.equals(currentCoverUrl);
@@ -268,6 +299,12 @@ public class AudioKeepAliveService extends Service {
         mediaSession.setMetadata(mb.build());
     }
 
+    private boolean isSleepTimerActive() {
+        return currentSleepLabel != null
+                && !currentSleepLabel.isEmpty()
+                && !"Apagado".equalsIgnoreCase(currentSleepLabel);
+    }
+
     private void updateSessionState() {
         if (mediaSession == null) return;
         long actions = PlaybackState.ACTION_PLAY
@@ -278,9 +315,25 @@ public class AudioKeepAliveService extends Service {
                 | PlaybackState.ACTION_SEEK_TO;
         int state = currentIsPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
         float speed = currentIsPlaying ? Math.max(0.25f, currentPlaybackRate) : 0f;
+        boolean timerActive = isSleepTimerActive();
+
+        PlaybackState.CustomAction likeCustomAction = new PlaybackState.CustomAction.Builder(
+                ACTION_TOGGLE_LIKE,
+                currentIsLiked ? "Quitar Me Gusta" : "Me Gusta",
+                currentIsLiked ? R.drawable.ic_notif_heart_filled : R.drawable.ic_notif_heart_outline
+        ).build();
+
+        PlaybackState.CustomAction timerCustomAction = new PlaybackState.CustomAction.Builder(
+                ACTION_CYCLE_TIMER,
+                timerActive ? ("Temporizador: " + currentSleepLabel) : "Temporizador",
+                timerActive ? R.drawable.ic_notif_timer_active : R.drawable.ic_notif_timer
+        ).build();
+
         PlaybackState ps = new PlaybackState.Builder()
                 .setActions(actions)
                 .setState(state, currentPositionMs, speed)
+                .addCustomAction(likeCustomAction)
+                .addCustomAction(timerCustomAction)
                 .build();
         mediaSession.setPlaybackState(ps);
     }
@@ -306,6 +359,17 @@ public class AudioKeepAliveService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
+        boolean timerActive = isSleepTimerActive();
+
+        Notification.Action likeAction = new Notification.Action.Builder(
+                Icon.createWithResource(
+                        this,
+                        currentIsLiked ? R.drawable.ic_notif_heart_filled : R.drawable.ic_notif_heart_outline
+                ),
+                currentIsLiked ? "Quitar Me Gusta" : "Me Gusta",
+                serviceActionIntent(ACTION_TOGGLE_LIKE, 4)
+        ).build();
+
         Notification.Action prevAction = new Notification.Action.Builder(
                 Icon.createWithResource(this, R.drawable.ic_notif_prev),
                 "Anterior",
@@ -327,8 +391,17 @@ public class AudioKeepAliveService extends Service {
                 serviceActionIntent(ACTION_NEXT, 3)
         ).build();
 
+        Notification.Action timerAction = new Notification.Action.Builder(
+                Icon.createWithResource(
+                        this,
+                        timerActive ? R.drawable.ic_notif_timer_active : R.drawable.ic_notif_timer
+                ),
+                timerActive ? ("Temporizador: " + currentSleepLabel) : "Temporizador",
+                serviceActionIntent(ACTION_CYCLE_TIMER, 5)
+        ).build();
+
         Notification.MediaStyle style = new Notification.MediaStyle()
-                .setShowActionsInCompactView(0, 1, 2);
+                .setShowActionsInCompactView(1, 2, 3);
         if (mediaSession != null) {
             style.setMediaSession(mediaSession.getSessionToken());
         }
@@ -337,9 +410,13 @@ public class AudioKeepAliveService extends Service {
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
 
+        String subText = timerActive
+                ? ("\u23F1 " + currentSleepLabel + " \u00B7 " + currentAlbum)
+                : currentAlbum;
+
         builder.setContentTitle(currentTitle)
                 .setContentText(currentArtist)
-                .setSubText(currentAlbum)
+                .setSubText(subText)
                 .setSmallIcon(R.drawable.ic_notif_music)
                 .setLargeIcon(getArtworkBitmap())
                 .setContentIntent(contentPi)
@@ -347,9 +424,11 @@ public class AudioKeepAliveService extends Service {
                 .setOnlyAlertOnce(true)
                 .setOngoing(currentIsPlaying)
                 .setShowWhen(false)
+                .addAction(likeAction)
                 .addAction(prevAction)
                 .addAction(playPauseAction)
                 .addAction(nextAction)
+                .addAction(timerAction)
                 .setStyle(style);
 
         return builder.build();

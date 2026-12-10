@@ -629,6 +629,60 @@ class TestRadioEngine(unittest.TestCase):
             track_ost = {"id": "dz_arc", "source": "deezer", "title": "The Line (from the series Arcane League of Legends)", "artist": "Twenty One Pilots", "duration": 188}
             self.assertFalse(mismatch_fn("The Line", 188, track_ost))
 
+    def test_audio_only_priority_and_censorship_toggle(self) -> None:
+        from dsoundpro.music_engine import is_resolved_audio_mismatched, score_youtube_candidate
+
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        mv_cand = {"id": "mv1", "title": "Bad Bunny - Tití Me Preguntó (Official Music Video)", "channel": "Bad Bunny", "duration": 268}
+        audio_cand = {"id": "au1", "title": "Bad Bunny - Tití Me Preguntó (Official Audio)", "channel": "Bad Bunny", "duration": 243}
+        topic_cand = {"id": "tp1", "title": "Tití Me Preguntó", "channel": "Bad Bunny - Topic", "duration": 243}
+
+        explicit_cand = {"id": "ex1", "title": "Kendrick Lamar - HUMBLE. (Explicit Audio)", "channel": "Kendrick Lamar - Topic", "duration": 177}
+        clean_cand = {"id": "cl1", "title": "Kendrick Lamar - HUMBLE. (Clean Version)", "channel": "Kendrick Lamar - Topic", "duration": 177}
+        track_humble = {"id": "dz_humble", "source": "deezer", "title": "HUMBLE.", "artist": "Kendrick Lamar", "duration": 177}
+
+        for score_fn, mismatch_fn in (
+            (score_youtube_candidate, is_resolved_audio_mismatched),
+            (mobile_backend._score_yt_candidate, mobile_backend._is_yt_mismatched),
+        ):
+            # Official Audio & Topic must strongly outscore Official Music Video
+            s_mv = score_fn(mv_cand, "Tití Me Preguntó", "Bad Bunny", 243)
+            s_audio = score_fn(audio_cand, "Tití Me Preguntó", "Bad Bunny", 243)
+            s_topic = score_fn(topic_cand, "Tití Me Preguntó", "Bad Bunny", 243)
+            self.assertGreater(s_audio, s_mv + 5.0)
+            self.assertGreater(s_topic, s_mv + 6.0)
+            self.assertTrue(mismatch_fn("Tití Me Preguntó (Official Music Video)", 268, {"id": "dz_titi", "source": "deezer", "title": "Tití Me Preguntó", "artist": "Bad Bunny", "duration": 243}))
+
+            # Default (censorship_filter=False): uncensored strongly beats Clean Version
+            self.assertGreater(
+                score_fn(explicit_cand, "HUMBLE.", "Kendrick Lamar", 177, censorship_filter=False),
+                score_fn(clean_cand, "HUMBLE.", "Kendrick Lamar", 177, censorship_filter=False) + 6.0,
+            )
+            self.assertTrue(mismatch_fn("HUMBLE. (Clean Version)", 177, track_humble, censorship_filter=False))
+            self.assertFalse(mismatch_fn("HUMBLE. (Explicit Audio)", 177, track_humble, censorship_filter=False))
+
+            # Censorship ON (censorship_filter=True): Clean Version strongly beats Explicit
+            self.assertGreater(
+                score_fn(clean_cand, "HUMBLE.", "Kendrick Lamar", 177, censorship_filter=True),
+                score_fn(explicit_cand, "HUMBLE.", "Kendrick Lamar", 177, censorship_filter=True) + 6.0,
+            )
+            self.assertTrue(mismatch_fn("HUMBLE. (Explicit Audio)", 177, track_humble, censorship_filter=True))
+            self.assertFalse(mismatch_fn("HUMBLE. (Clean Version)", 177, track_humble, censorship_filter=True))
+
+        # Settings persistence in Desktop DB & MobileDB (default False = uncensored)
+        self.assertFalse(self.db.get_settings()["censorship_filter"])
+        self.assertTrue(self.db.save_settings({"censorship_filter": True})["censorship_filter"])
+        self.assertFalse(self.db.save_settings({"censorship_filter": False})["censorship_filter"])
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            mdb = mobile_backend.MobileDB(Path(tmpdir) / "mob_cens.db")
+            self.assertFalse(mdb.get_settings()["censorship_filter"])
+            self.assertTrue(mdb.save_settings({"censorship_filter": True})["censorship_filter"])
+
 
 if __name__ == "__main__":
     unittest.main()
