@@ -47,6 +47,7 @@ android_app/keystore.properties
 # Variables de entorno y logs
 .env
 .env.*
+!.env.example
 *.log
 
 # Sistema operativo y editores

@@ -1,0 +1,126 @@
+# ==============================================================================
+# DSoundPro Telemetry Stack — GlitchTip (Self-Hosted) + Cloudflare Tunnel
+# ==============================================================================
+# Uso local o en VPS (sin abrir puertos ni configurar reverse proxy):
+#   1. cp .env.example .env  (y completa SECRET_KEY, POSTGRES_PASSWORD, GLITCHTIP_DOMAIN, CLOUDFLARE_TUNNEL_TOKEN)
+#   2. docker compose up -d
+#   3. docker compose exec web ./manage.py createsuperuser
+# ==============================================================================
+
+x-glitchtip-env: &glitchtip-env
+  DATABASE_URL: postgres://${POSTGRES_USER:-glitchtip}:${POSTGRES_PASSWORD:?Configura POSTGRES_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-glitchtip}
+  REDIS_URL: redis://redis:6379/0
+  SECRET_KEY: ${SECRET_KEY:?Configura SECRET_KEY en .env}
+  PORT: 8000
+  GLITCHTIP_DOMAIN: ${GLITCHTIP_DOMAIN:?Configura GLITCHTIP_DOMAIN en .env (ej. https://telemetry.tudominio.com)}
+  DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-telemetry@dsoundpro.local}
+  EMAIL_URL: ${EMAIL_URL:-consolemail://}
+  ENABLE_USER_REGISTRATION: ${ENABLE_USER_REGISTRATION:-False}
+  ENABLE_ORGANIZATION_CREATION: ${ENABLE_ORGANIZATION_CREATION:-False}
+  GLITCHTIP_MAX_EVENT_LIFE_DAYS: ${GLITCHTIP_MAX_EVENT_LIFE_DAYS:-30}
+  CELERY_WORKER_AUTOSCALE: ${CELERY_WORKER_AUTOSCALE:-1,3}
+  CELERY_WORKER_MAX_TASKS_PER_CHILD: ${CELERY_WORKER_MAX_TASKS_PER_CHILD:-10000}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-glitchtip}
+      POSTGRES_USER: ${POSTGRES_USER:-glitchtip}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Configura POSTGRES_PASSWORD en .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-glitchtip} -d ${POSTGRES_DB:-glitchtip}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - telemetry_net
+
+  redis:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - telemetry_net
+
+  migrate:
+    image: ${TELEMETRY_IMAGE:-glitchtip/glitchtip:latest}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ./manage.py migrate
+    environment: *glitchtip-env
+    restart: "no"
+    networks:
+      - telemetry_net
+
+  web:
+    image: ${TELEMETRY_IMAGE:-glitchtip/glitchtip:latest}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      # Solo accesible en loopback local; el acceso externo entra por Cloudflare Tunnel
+      - "127.0.0.1:${LOCAL_PORT:-8000}:8000"
+    environment: *glitchtip-env
+    volumes:
+      - uploads:/code/uploads
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/_health/', timeout=5)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - telemetry_net
+
+  worker:
+    image: ${TELEMETRY_IMAGE:-glitchtip/glitchtip:latest}
+    command: ./bin/run-celery-with-beat.sh
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment: *glitchtip-env
+    volumes:
+      - uploads:/code/uploads
+    restart: unless-stopped
+    networks:
+      - telemetry_net
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    depends_on:
+      - web
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?Configura CLOUDFLARE_TUNNEL_TOKEN en .env}
+    networks:
+      - telemetry_net
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:
+
+networks:
+  telemetry_net:
+    driver: bridge
