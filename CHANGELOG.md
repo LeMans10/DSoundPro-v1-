@@ -1,0 +1,89 @@
+# Changelog / Notas de Parche — DSoundPro
+
+Registro cronológico de versiones, nuevas funciones, mejoras de rendimiento/UI y correcciones de errores de **DSoundPro**.
+
+A partir de **`V11.12.26`**, el proyecto adopta versionado basado en fecha **`Vdd.mm.yy`** (y `versionCode` numérico `YYMMDD` en Android).
+
+---
+
+## [V11.12.26] — 2026-12-11
+
+### Añadido (Bloque C — Nuevos Features)
+- **Letras interactivas (Tap-to-Seek)**: Toca cualquier línea de letra sincronizada para saltar instantáneamente a ese punto de la canción con reanudación automática y feedback háptico (`de2e0da`).
+- **Fade-out suave de 15 s en Sleep Timer**: Desvanecimiento progresivo del volumen durante los últimos 15 segundos antes de pausar, con restauración limpia al cancelar o pausar (`de2e0da`).
+- **Caché inteligente de audio LRU (offline automático)**: Almacenamiento local automático de streams reproducidos con límite configurable (300 MB por defecto), limpieza LRU, aislamiento por filtro de censura, estadísticas en Diagnóstico y botón para vaciar caché (`de2e0da`).
+- **Importación de playlists y álbumes desde Spotify, Deezer y YouTube**: Soporte multi-plataforma por URL con validación allowlist HTTPS y emparejamiento automático en catálogo HD (`de2e0da`).
+- **Tu Resumen Musical (estadísticas locales privadas)**: Nueva pestaña **Resumen** en **Tu Biblioteca** con reproducciones totales, minutos/horas escuchados, racha diaria, Me Gusta, descargas y Top 5 artistas/canciones (`de2e0da`).
+- **Playlists "Disponible sin conexión" (Auto-Offline)**: Interruptor por playlist que descarga automáticamente las pistas faltantes y las que se añadan después (`de2e0da`).
+- **Bandeja del sistema nativa de Windows (System Tray)**: Icono en el área de notificación al ejecutar `run.py`/`DSoundPro.exe` con auto-ocultado de consola, menú contextual (*Abrir*, *Mostrar/Ocultar consola*, *Salir*) y limpieza al cerrar (`de2e0da`).
+- **Versionado automático por fecha (`Vdd.mm.yy`)**: Sincronización automática en PC, Android (`versionName`/`versionCode`), diagnósticos, guías y paquetes de release (`ef471ee`).
+
+### Mejorado (Bloque B — UI/UX y Accesibilidad)
+- **Skeleton loaders** al cargar vistas y **tarjetas de error contextuales** con botón de reintento (`9ae20a8`).
+- Tarjeta héroe **"Continuar escuchando"** en la vista de Inicio (`9ae20a8`).
+- **Configuración reorganizada en 4 pestañas** (*Apariencia, Audio, Perfil y Sistema*) (`9ae20a8`).
+- Indicador táctil (*drag handle pill*) en el reproductor a pantalla completa, soporte de accesibilidad (`:focus-visible`, `prefers-reduced-motion`) y vibración háptica nativa en Android (`9ae20a8`).
+
+### Corregido y Optimizado (Bloque A — Bugs y Rendimiento)
+- Eliminado el aviso Toast nativo de Android al cambiar el temporizador desde la notificación (`37ed7fa`).
+- Corrección de invalidación de caché de streams (`:0` / `:1` y claves simples) al reintentar o cambiar censura (`24e64d3`).
+- Conexiones SQLite persistentes y pool HTTP compartido en PC y Android (`24e64d3`).
+- Arranque más rápido en Android mediante sello de assets, reescalado/caché de carátulas de notificación, widget con `getForegroundService` + `SharedPreferences` y temporizador Android resistente a Doze vía `AlarmManager` (`24e64d3`).
+- Timeouts de API con `AbortController`, límite acotado en caché de metadatos del frontend y actualizaciones quirúrgicas del DOM (`24e64d3`).
+
+---
+
+## [V10.12.26] — 2026-12-10
+
+### Añadido
+- **Iconografía Font Awesome 7.3.1 Free (self-hosted)**: Migración de iconos de la interfaz para funcionamiento 100% offline (`adec33b`, `203a840`).
+- **Prioridad a Audio Oficial sobre Videos Musicales**: El motor de resolución penaliza videos musicales con efectos extra y prioriza pistas `Topic` / `Official Audio` (`7486365`).
+- **Sin censura por defecto + Toggle de censura**: Reproducción de versiones explícitas/originales por defecto con interruptor opcional en Configuración (`7486365`).
+- **Controles avanzados en notificación Android**: Botón de **Me Gusta (❤️)** y **Temporizador** con iconos vectoriales dinámicos que muestran los minutos o modo activo (`15`, `30`, `45`, `60`, `Fin`) directamente en el botón (`7486365`, `adec33b`, `1853a2a`).
+
+---
+
+## [V09.12.26] — 2026-12-09
+
+### Añadido
+- **Gesto Swipe-down en reproductor a pantalla completa**: Deslizar hacia abajo permite cerrar la vista del reproductor y regresar a la pantalla anterior (`e2baff0`, `ebea795`, `a273660`).
+- **Bloque 1 de estabilidad y audio**: Manejo nativo de `AudioFocus` y pausa al desconectar auriculares (`ACTION_AUDIO_BECOMING_NOISY`), navegación con botón Atrás de Android, reanudación de última sesión, guardado de presets propios en el Ecualizador, prefetch offline de letras y pausa automática del visualizador para ahorrar batería (`a6a15bc`).
+- **Bloques 2 y 3**: Historial de búsqueda, filtro/ordenación en colecciones, normalización de volumen, detección de duplicados, escaneo de MediaStore, crossfade dual-deck, widget Android, sincronización Wi-Fi de MP3 y panel de diagnóstico (`26e2aea`, `1880b54`).
+
+### Corregido
+- **Bug de pausa instantánea en Android**: Eliminada la solicitud duplicada de `AudioFocus` en `AudioKeepAliveService` que entraba en conflicto con Chromium WebView (`ba442f3`).
+- **Matching de remixes y colaboradores**: Preservación obligatoria de calificadores de versión y artistas invitados (ej. *Dracula (with JENNIE)*) al resolver streams en YouTube (`db8be0c`, `7d85a52`).
+
+---
+
+## [V08.12.26] — 2026-12-08
+
+### Añadido y Mejorado
+- **Navegación táctil por gestos**: Swipe horizontal en el mini-reproductor con animación para cambiar de pista, swipe entre *Portada / Letra / A continuación* y swipe entre secciones principales (`debfbc1`, `bad61cd`).
+- **Reorganización del Ecualizador**: Movido al menú desplegable de 3 puntos del reproductor para una barra superior más limpia (`7ae0734`, `e930542`).
+
+### Corregido
+- Corrección de menús en pantalla completa, adaptación responsiva de tarjetas en móvil y ocultado de mensajes falsos de error cuando una pista solo está cargando o cambiando rápido (`debfbc1`).
+
+---
+
+## [V07.12.26] — 2026-12-07
+
+### Añadido
+- **App Android independiente (Chaquopy + WebView)**: Código fuente Android nativo, servicio en segundo plano y controles multimedia en notificación (`d73625f`, `8197f88`).
+- **Radio algorítmica "A continuación"**: Generación inteligente de cola en PC y Android (`8197f88`).
+- **Animaciones de reproducción y logo**: Transición play/pausa, ondas animadas en el logo y estado de ecualizador en pista activa (`7459edc`, `b219183`).
+- **Temas y personalización**: Apartado de Configuración con 6 paletas (*Azul Índigo intenso* por defecto, Verde Spotify, Rosa Pastel, Morado Real, Rojo YouTube y Amarillo Sol) y animaciones al cambiar de pestaña (`37076c2`, `ff0727f`, `2897812`, `2ea4246`).
+- **Privacidad y perfiles**: Aprendizaje de gustos local, múltiples perfiles aislados, exportación/importación JSON y matching inteligente de YouTube para evitar reproducir canciones equivocadas del mismo artista (`ff0727f`).
+- **Nueva identidad visual "D"**: Logo nativo sin texto sobrante, iconos adaptativos Android, favicon sin caché obsoleta y refresco automático del icono en el Explorador de Windows (`2ea4246`, `85807c5`, `2f04678`, `4eb9047`).
+- **Header móvil limpio**: Retirados los botones redundantes de QR e Importar en la cabecera móvil (`2ea4246`).
+
+### Seguridad
+- Endurecimiento de backends Desktop y Android contra SSRF, path traversal, exposición LAN sin token y cabeceras HTTP inseguras (`d73838f`).
+
+---
+
+## [V22.11.26] — 2026-11-22
+
+### Lanzamiento inicial
+- Primera versión funcional de **DSoundPro**: reproductor estilo Spotify en Python (FastAPI + SPA), streaming HD, descargas MP3/M4A sin DRM con metadatos ID3, letras sincronizadas, ecualizador de 5 bandas, playlists y conexión a celular vía código QR (`ee3fe9f`).

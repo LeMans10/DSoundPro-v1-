@@ -30,3 +30,8 @@ Al iniciarse:
 - Se abrirá automáticamente en modo aplicación de escritorio en `http://localhost:8765`.
 - En la consola y en el botón **Conectar Celular (QR)** verás la dirección local (ej. `http://192.168.1.X:8765`) para abrirla desde tu celular en el mismo Wi-Fi.
 - Todas las descargas MP3 se guardan en la carpeta `downloads/`.
+
+## Documentación del proyecto
+
+- **[CONTEXT.md](CONTEXT.md)** — Arquitectura, inventario completo de features (PC + Android), seguridad, paridad y comandos de build/pruebas.
+- **[CHANGELOG.md](CHANGELOG.md)** — Registro cronológico de versiones y notas de parche (`Vdd.mm.yy`).
