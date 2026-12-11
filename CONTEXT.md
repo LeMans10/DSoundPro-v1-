@@ -50,6 +50,7 @@ Documento vivo de referencia técnica y funcional de **DSoundPro**. Resume la ar
 - **Normalización de volumen (Loudness)**: Nivelación dinámica de audio para evitar saltos bruscos de volumen entre pistas.
 - **Visualizador de espectro en vivo con ahorro de batería**: Se pausa automáticamente cuando la vista está oculta o en segundo plano para ahorrar CPU/batería.
 - **Velocidad de reproducción**: Selector `0.75x`, `1x`, `1.15x`, `1.25x`, `1.5x`.
+- **Selector de salida de audio (PC y Android)**: Disponible en **Configuración → Audio**. En PC permite elegir entre altavoces, auriculares, monitores HDMI o Bluetooth usando `setSinkId()` (Web Audio + decks `<audio>`) y detección dinámica `devicechange`; en Android APK detecta dispositivos conectados mediante `AudioManager` (`AudioDeviceCallback`), permite cambiar entre altavoz del teléfono, auricular, auriculares con cable, USB o Bluetooth y abrir el selector nativo de salida de Android.
 - **Temporizador de apagado (Sleep Timer) con fade-out de 15 s**: Opciones por minutos o *"Al terminar la canción"* con desvanecimiento suave de volumen durante los últimos 15 segundos y restauración automática al pausar o cancelar.
 
 ### 3.2 Algoritmo, Privacidad y Personalización

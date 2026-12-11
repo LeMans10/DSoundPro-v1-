@@ -108,6 +108,8 @@ const state = {
     normalize_volume: false,
     censorship_filter: false,
     audio_cache_mb: 300,
+    audio_output_id: "default",
+    audio_output_label: "",
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
   },
@@ -411,6 +413,8 @@ async function syncAllAppData(opts = {}) {
     normalize_volume: false,
     censorship_filter: false,
     audio_cache_mb: 300,
+    audio_output_id: "default",
+    audio_output_label: "",
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
     ...(settingsRes.settings || {}),
@@ -419,6 +423,11 @@ async function syncAllAppData(opts = {}) {
   audioEngine.setNormalizeVolume(Boolean(state.settings.normalize_volume));
   audioEngine.setCustomPresets(state.settings.custom_eq_presets || {});
   audioEngine.setLikeStateResolver((tr) => Boolean(tr && state.likedIds.has(tr.id)));
+  if (state.settings.audio_output_id && state.settings.audio_output_id !== "default") {
+    audioEngine
+      .setAudioOutput(state.settings.audio_output_id, state.settings.audio_output_label || "")
+      .catch(() => {});
+  }
   applyThemeColor(state.settings.theme_color || DEFAULT_THEME_ID);
 
   // Apply saved EQ settings (built-in, custom preset, or manual curve)
@@ -1735,12 +1744,24 @@ async function renderSettingsView(container) {
     { id: "artist", label: "Más del artista" },
   ];
 
-  // Fetch fresh taste summary + profiles + diagnostics
-  const [tasteRes, profRes, diagRes] = await Promise.all([
+  // Fetch fresh taste summary + profiles + diagnostics + audio output devices
+  const [tasteRes, profRes, diagRes, audioOutRes] = await Promise.all([
     API.getTasteSummary().catch(() => ({ top_artists: [], stats: {} })),
     API.getProfiles().catch(() => ({ active_id: state.activeProfileId, profiles: state.profiles })),
     API.getDiagnostics(false).catch(() => null),
+    audioEngine
+      .listAudioOutputs()
+      .catch(() => ({ mode: "unsupported", activeId: "default", devices: [{ id: "default", label: "Predeterminado del sistema" }], needsPermission: false })),
   ]);
+  const audioOutCaps = audioEngine.getAudioOutputCapabilities();
+  const audioOutputs = audioOutRes?.devices || [{ id: "default", label: "Predeterminado del sistema" }];
+  const activeOutputId = audioOutRes?.activeId || state.settings.audio_output_id || "default";
+  const audioOutSubText =
+    audioOutCaps.mode === "android"
+      ? "Cambia entre altavoz del teléfono, auriculares con cable, USB o Bluetooth."
+      : audioOutCaps.mode === "web"
+        ? "Elige por qué altavoz, auriculares, monitor HDMI o Bluetooth suena DSoundPro en tu PC."
+        : "Tu navegador móvil restringe el cambio directo; usa el panel de volumen del sistema o la app APK de Android.";
   state.tasteSummary = tasteRes;
   state.profiles = profRes.profiles || state.profiles;
   state.activeProfileId = profRes.active_id || state.activeProfileId;
@@ -1883,7 +1904,36 @@ async function renderSettingsView(container) {
       <section class="settings-card ${activeSettingsTab === "audio" ? "" : "settings-panel-hidden"}" data-settings-panel="audio">
         <div class="settings-card-head">
           <h2>Reproducción y Radio "A continuación"</h2>
-          <p>Controla cómo se construye tu lista automática al elegir cualquier canción.</p>
+          <p>Controla la salida de audio, el ecualizador y cómo se construye tu lista automática.</p>
+        </div>
+
+        <div class="settings-row settings-row-stack">
+          <div class="settings-row-meta">
+            <div class="settings-row-title"><i class="fa-solid fa-headphones" aria-hidden="true"></i> Salida de audio</div>
+            <div class="settings-row-sub" id="audio-output-sub">${esc(audioOutSubText)}</div>
+          </div>
+          <div class="audio-output-controls">
+            <select id="set-audio-output" class="styled-select audio-output-select" ${audioOutCaps.canSetSink ? "" : "disabled"} aria-label="Salida de audio">
+              ${audioOutputs
+                .map(
+                  (d) =>
+                    `<option value="${esc(d.id)}" ${d.id === activeOutputId ? "selected" : ""}>${esc(d.label)}</option>`
+                )
+                .join("")}
+            </select>
+            ${
+              audioOutCaps.mode === "android"
+                ? `<button class="pill-btn ghost-pill" id="btn-audio-output-picker" title="Abrir selector nativo de salida de Android"><i class="fa-solid fa-sliders" aria-hidden="true"></i> Sistema</button>`
+                : audioOutCaps.canSetSink
+                  ? `<button class="pill-btn ghost-pill" id="btn-audio-output-picker" title="Detectar o elegir dispositivo de salida de audio"><i class="fa-solid fa-headphones" aria-hidden="true"></i> ${audioOutCaps.canSelectOutput ? "Elegir" : "Detectar"}</button>`
+                  : ""
+            }
+            ${
+              audioOutCaps.canSetSink
+                ? `<button class="pill-btn ghost-pill audio-output-icon-btn" id="btn-audio-output-refresh" title="Actualizar lista de dispositivos" aria-label="Actualizar dispositivos de audio"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i></button>`
+                : ""
+            }
+          </div>
         </div>
 
         <div class="settings-row">
@@ -2156,6 +2206,97 @@ async function renderSettingsView(container) {
     showToast(nextVal ? "Censura activada: se priorizarán versiones Clean" : "Censura desactivada: reproducción sin censura");
     API.saveSettings({ censorship_filter: nextVal }).catch(() => {});
   };
+
+  // --- Audio Output Device Switching (PC & Android) ---
+  const outputSelectEl = $("#set-audio-output", container);
+  const refreshAudioOutputList = async (silent = true) => {
+    if (!outputSelectEl || !container.isConnected) return;
+    try {
+      const fresh = await audioEngine.listAudioOutputs();
+      const devs = fresh.devices || [{ id: "default", label: "Predeterminado del sistema" }];
+      const curId = fresh.activeId || state.settings.audio_output_id || "default";
+      outputSelectEl.innerHTML = devs
+        .map((d) => `<option value="${esc(d.id)}" ${d.id === curId ? "selected" : ""}>${esc(d.label)}</option>`)
+        .join("");
+      if (!silent) {
+        showToast(`Dispositivos de audio actualizados (${devs.length})`);
+      }
+    } catch (_) {}
+  };
+
+  if (typeof state._unsubAudioOutputs === "function") {
+    state._unsubAudioOutputs();
+    state._unsubAudioOutputs = null;
+  }
+  if (outputSelectEl && audioOutCaps.canSetSink) {
+    state._unsubAudioOutputs = audioEngine.onAudioOutputsChanged(() => refreshAudioOutputList(true));
+    outputSelectEl.onchange = async () => {
+      const targetId = outputSelectEl.value || "default";
+      const targetLabel = outputSelectEl.options[outputSelectEl.selectedIndex]?.text || "";
+      const res = await audioEngine.setAudioOutput(targetId, targetLabel);
+      if (res && res.ok) {
+        triggerHaptic("tick");
+        state.settings.audio_output_id = res.id || targetId;
+        state.settings.audio_output_label = res.label || targetLabel;
+        API.saveSettings({
+          audio_output_id: state.settings.audio_output_id,
+          audio_output_label: state.settings.audio_output_label,
+        }).catch(() => {});
+        const extra = res.suggestSystemPicker
+          ? ' (usa "Sistema" para elegir entre varios dispositivos externos)'
+          : "";
+        showToast(`Salida de audio: ${state.settings.audio_output_label}${extra}`);
+      } else {
+        showToast(res?.error || "No se pudo cambiar la salida de audio");
+        await refreshAudioOutputList(true);
+      }
+    };
+  }
+
+  const outputPickerBtn = $("#btn-audio-output-picker", container);
+  if (outputPickerBtn) {
+    outputPickerBtn.onclick = async () => {
+      triggerHaptic("tap");
+      const res = await audioEngine.pickAudioOutput();
+      if (res && res.openedSystemPicker) {
+        showToast("Abriendo selector de salida de audio del teléfono...");
+        setTimeout(() => refreshAudioOutputList(true), 1200);
+        return;
+      }
+      if (res && res.ok && res.unlockedList) {
+        await refreshAudioOutputList(true);
+        const count = (res.devices || []).length;
+        showToast(
+          count > 1
+            ? `Se detectaron ${count} salidas de audio. Elige una en la lista.`
+            : "No se detectaron salidas adicionales en este equipo."
+        );
+        return;
+      }
+      if (res && res.ok && res.id) {
+        state.settings.audio_output_id = res.id;
+        state.settings.audio_output_label = res.label || "";
+        API.saveSettings({
+          audio_output_id: state.settings.audio_output_id,
+          audio_output_label: state.settings.audio_output_label,
+        }).catch(() => {});
+        await refreshAudioOutputList(true);
+        showToast(`Salida de audio: ${res.label || "Seleccionada"}`);
+        return;
+      }
+      if (res && !res.cancelled) {
+        showToast(res.error || "No se pudo abrir el selector de salida de audio");
+      }
+    };
+  }
+
+  const outputRefreshBtn = $("#btn-audio-output-refresh", container);
+  if (outputRefreshBtn) {
+    outputRefreshBtn.onclick = () => {
+      triggerHaptic("tick");
+      refreshAudioOutputList(false);
+    };
+  }
 
   const cacheSel = $("#set-audio-cache-mb", container);
   if (cacheSel) {

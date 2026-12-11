@@ -17,6 +17,7 @@ A partir de **`V11.12.26`**, el proyecto adopta versionado basado en fecha **`Vd
 - **Playlists "Disponible sin conexión" (Auto-Offline)**: Interruptor por playlist que descarga automáticamente las pistas faltantes y las que se añadan después (`de2e0da`).
 - **Bandeja del sistema nativa de Windows (System Tray)**: Icono en el área de notificación al ejecutar `run.py`/`DSoundPro.exe` con auto-ocultado de consola, menú contextual (*Abrir*, *Mostrar/Ocultar consola*, *Salir*) y limpieza al cerrar (`de2e0da`).
 - **Versionado automático por fecha (`Vdd.mm.yy`)**: Sincronización automática en PC, Android (`versionName`/`versionCode`), diagnósticos, guías y paquetes de release (`ef471ee`).
+- **Selector de salida de audio (PC y Android)**: Nueva opción en **Configuración → Audio** para cambiar entre altavoces, auriculares, USB, HDMI o Bluetooth (en PC vía `AudioContext/HTMLAudio.setSinkId` + `selectAudioOutput`/`enumerateDevices`, y en Android vía puente nativo `AudioManager` + `AudioDeviceCallback` + acceso al selector de salida del sistema).
 
 ### Mejorado (Bloque B — UI/UX y Accesibilidad)
 - **Skeleton loaders** al cargar vistas y **tarjetas de error contextuales** con botón de reintento (`9ae20a8`).

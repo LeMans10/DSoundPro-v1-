@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -11,6 +12,9 @@ import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,6 +22,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
@@ -51,6 +56,10 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
+import java.util.List;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends AppCompatActivity {
     private static final int PORT = 8765;
@@ -61,6 +70,9 @@ public class MainActivity extends AppCompatActivity {
     private TextView splashStatus;
     private AndroidBridge bridge;
     private ValueCallback<Uri[]> fileUploadCallback;
+    private AudioManager audioManager;
+    private AudioDeviceCallback audioDeviceCallback;
+    private volatile String activeAudioOutputId = "default";
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -237,8 +249,106 @@ public class MainActivity extends AppCompatActivity {
         setContentView(root);
 
         requestNeededPermissions();
+        registerAudioDeviceWatcher();
         startKeepAliveService();
         bootEmbeddedPython();
+    }
+
+    private void registerAudioDeviceWatcher() {
+        try {
+            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (audioManager == null) return;
+            audioDeviceCallback = new AudioDeviceCallback() {
+                @Override
+                public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                    notifyWebAudioOutputsChanged();
+                }
+
+                @Override
+                public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                    notifyWebAudioOutputsChanged();
+                }
+            };
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, new Handler(Looper.getMainLooper()));
+        } catch (Exception ignored) {}
+    }
+
+    private void notifyWebAudioOutputsChanged() {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.__dsoundAudioOutputsChanged && window.__dsoundAudioOutputsChanged();",
+                        null
+                );
+            }
+        });
+    }
+
+    private String formatAndroidDeviceLabel(AudioDeviceInfo dev) {
+        int type = dev.getType();
+        String prod = dev.getProductName() != null ? dev.getProductName().toString().trim() : "";
+        boolean hasCustomName = !prod.isEmpty() && !prod.equalsIgnoreCase(Build.MODEL);
+        switch (type) {
+            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:
+                return "Altavoz del teléfono";
+            case AudioDeviceInfo.TYPE_BUILTIN_EARPIECE:
+                return "Auricular interno (oreja)";
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+                return hasCustomName ? ("Auriculares con cable (" + prod + ")") : "Auriculares con cable";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                return hasCustomName ? ("Bluetooth — " + prod) : "Dispositivo Bluetooth";
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+                return hasCustomName ? ("Audio USB — " + prod) : "Audio USB";
+            case AudioDeviceInfo.TYPE_HDMI:
+            case AudioDeviceInfo.TYPE_HDMI_ARC:
+            case AudioDeviceInfo.TYPE_LINE_ANALOG:
+            case AudioDeviceInfo.TYPE_LINE_DIGITAL:
+                return hasCustomName ? ("Salida externa — " + prod) : "Salida externa / HDMI";
+            default:
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                    return hasCustomName ? ("Auriculares USB — " + prod) : "Auriculares USB";
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                        && (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) {
+                    return hasCustomName ? ("Bluetooth LE — " + prod) : "Dispositivo Bluetooth LE";
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID) {
+                    return hasCustomName ? ("Audífono — " + prod) : "Audífono";
+                }
+                return null;
+        }
+    }
+
+    private String mapAndroidDeviceKey(AudioDeviceInfo dev) {
+        int type = dev.getType();
+        if (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return "speaker";
+        if (type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) return "earpiece";
+        return "dev_" + dev.getId();
+    }
+
+    private void resetAndroidAudioRouting() {
+        try {
+            if (audioManager == null) {
+                audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (audioManager == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    audioManager.clearCommunicationDevice();
+                } catch (Exception ignored) {}
+            }
+            try {
+                audioManager.stopBluetoothSco();
+                audioManager.setBluetoothScoOn(false);
+            } catch (Exception ignored) {}
+            try {
+                audioManager.setSpeakerphoneOn(false);
+            } catch (Exception ignored) {}
+            try {
+                audioManager.setMode(AudioManager.MODE_NORMAL);
+            } catch (Exception ignored) {}
+        } catch (Exception ignored) {}
     }
 
     private void requestNeededPermissions() {
@@ -541,11 +651,170 @@ public class MainActivity extends AppCompatActivity {
                     Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show()
             );
         }
+
+        @JavascriptInterface
+        public String getAudioOutputsJson() {
+            JSONObject root = new JSONObject();
+            JSONArray arr = new JSONArray();
+            try {
+                JSONObject defObj = new JSONObject();
+                defObj.put("id", "default");
+                defObj.put("label", "Predeterminado del sistema");
+                defObj.put("kind", "default");
+                arr.put(defObj);
+
+                if (audioManager == null) {
+                    audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                }
+                if (audioManager != null) {
+                    AudioDeviceInfo[] outs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                    java.util.HashSet<String> seen = new java.util.HashSet<>();
+                    for (AudioDeviceInfo dev : outs) {
+                        String label = formatAndroidDeviceLabel(dev);
+                        if (label == null) continue;
+                        String id = mapAndroidDeviceKey(dev);
+                        String dedupKey = id.startsWith("dev_") ? (dev.getType() + ":" + label) : id;
+                        if (seen.contains(dedupKey)) continue;
+                        seen.add(dedupKey);
+                        JSONObject item = new JSONObject();
+                        item.put("id", id);
+                        item.put("label", label);
+                        item.put("type", dev.getType());
+                        arr.put(item);
+                    }
+                }
+                root.put("activeId", activeAudioOutputId);
+                root.put("devices", arr);
+                root.put("canOpenSystemPicker", true);
+            } catch (Exception ignored) {}
+            return root.toString();
+        }
+
+        @JavascriptInterface
+        public String setAudioOutput(String deviceId) {
+            JSONObject res = new JSONObject();
+            try {
+                if (audioManager == null) {
+                    audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                }
+                String target = (deviceId == null || deviceId.trim().isEmpty()) ? "default" : deviceId.trim();
+                if (audioManager == null) {
+                    res.put("ok", false);
+                    res.put("error", "AudioManager no disponible");
+                    return res.toString();
+                }
+
+                if ("default".equals(target)) {
+                    resetAndroidAudioRouting();
+                    activeAudioOutputId = "default";
+                    res.put("ok", true);
+                    res.put("id", "default");
+                    res.put("label", "Predeterminado del sistema");
+                    return res.toString();
+                }
+
+                if ("speaker".equals(target) || "earpiece".equals(target)) {
+                    boolean wantSpeaker = "speaker".equals(target);
+                    int wantType = wantSpeaker
+                            ? AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                            : AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
+                    audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                    boolean routed = false;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        List<AudioDeviceInfo> avail = audioManager.getAvailableCommunicationDevices();
+                        for (AudioDeviceInfo d : avail) {
+                            if (d.getType() == wantType) {
+                                routed = audioManager.setCommunicationDevice(d);
+                                break;
+                            }
+                        }
+                    }
+                    if (!routed) {
+                        audioManager.stopBluetoothSco();
+                        audioManager.setBluetoothScoOn(false);
+                        audioManager.setSpeakerphoneOn(wantSpeaker);
+                    }
+                    activeAudioOutputId = target;
+                    res.put("ok", true);
+                    res.put("id", target);
+                    res.put("label", wantSpeaker ? "Altavoz del teléfono" : "Auricular interno (oreja)");
+                    return res.toString();
+                }
+
+                // External Hi-Fi output (Bluetooth A2DP, Wired headset, USB, HDMI):
+                // Restore clean normal stereo routing so Android streams in full Hi-Fi quality.
+                AudioDeviceInfo matched = null;
+                int externalCount = 0;
+                for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    String lbl = formatAndroidDeviceLabel(d);
+                    if (lbl == null) continue;
+                    String key = mapAndroidDeviceKey(d);
+                    if (key.startsWith("dev_")) externalCount++;
+                    if (key.equals(target)) matched = d;
+                }
+                resetAndroidAudioRouting();
+                if (matched != null) {
+                    activeAudioOutputId = target;
+                    res.put("ok", true);
+                    res.put("id", target);
+                    res.put("label", formatAndroidDeviceLabel(matched));
+                    res.put("suggestSystemPicker", externalCount > 1);
+                } else {
+                    activeAudioOutputId = "default";
+                    res.put("ok", false);
+                    res.put("fallback", true);
+                    res.put("id", "default");
+                    res.put("error", "El dispositivo seleccionado ya no está conectado");
+                }
+            } catch (Exception e) {
+                try {
+                    res.put("ok", false);
+                    res.put("error", e.getMessage());
+                } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public boolean openSystemAudioOutputPicker() {
+            new Handler(Looper.getMainLooper()).post(() -> {
+                // 1. Android 11+ SystemUI Media Output Switcher dialog
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        Intent mediaOut = new Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG");
+                        mediaOut.setPackage("com.android.systemui");
+                        mediaOut.putExtra("package_name", getPackageName());
+                        mediaOut.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(mediaOut);
+                        return;
+                    } catch (Exception ignored) {}
+                }
+                // 2. Android 10+ Volume & Output floating panel
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        Intent volPanel = new Intent(Settings.Panel.ACTION_VOLUME);
+                        startActivity(volPanel);
+                        return;
+                    } catch (Exception ignored) {}
+                }
+                // 3. Fallback: Sound / Audio settings
+                try {
+                    startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS));
+                } catch (Exception ignored) {}
+            });
+            return true;
+        }
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        resetAndroidAudioRouting();
+        try {
+            if (audioManager != null && audioDeviceCallback != null) {
+                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
+            }
+        } catch (Exception ignored) {}
         AudioKeepAliveService.setActionListener(null);
         try {
             stopService(new Intent(this, AudioKeepAliveService.class));

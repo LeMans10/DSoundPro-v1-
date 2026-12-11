@@ -1351,6 +1351,8 @@ class MobileDB:
             "normalize_volume": False,
             "censorship_filter": False,
             "audio_cache_mb": 300,
+            "audio_output_id": "default",
+            "audio_output_label": "",
             "autoplay_radio": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,

@@ -746,9 +746,11 @@ class TestRadioEngine(unittest.TestCase):
         self.assertFalse(security.is_safe_playlist_import_url("https://evil.example.com/playlist/123"))
         self.assertFalse(security.is_safe_playlist_import_url("file:///etc/passwd"))
 
-        # 2. Desktop DB: audio_cache_mb default & save, listening stats, auto_offline playlists
+        # 2. Desktop DB: audio_cache_mb, audio_output_id default & save, listening stats, auto_offline playlists
         self.assertEqual(self.db.get_settings()["audio_cache_mb"], 300)
-        self.assertEqual(self.db.save_settings({"audio_cache_mb": 500})["audio_cache_mb"], 500)
+        self.assertEqual(self.db.get_settings()["audio_output_id"], "default")
+        self.assertEqual(self.db.save_settings({"audio_cache_mb": 500, "audio_output_id": "speaker", "audio_output_label": "Altavoz"})["audio_cache_mb"], 500)
+        self.assertEqual(self.db.get_settings()["audio_output_id"], "speaker")
 
         t1 = _mk_track("dz_stat_1", "Daft Punk", "Instant Crush")
         t2 = _mk_track("dz_stat_2", "Tame Impala", "Let It Happen")

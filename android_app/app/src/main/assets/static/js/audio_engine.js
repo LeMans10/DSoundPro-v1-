@@ -45,6 +45,9 @@ class AudioEngine {
     this.eqPreset = "Flat";
     this.customPresets = {};
     this.playbackRate = 1.0;
+    this.outputDeviceId = "default";
+    this.outputDeviceLabel = "Predeterminado del sistema";
+    this._outputChangeListeners = new Set();
 
     this.sleepTimeout = null;
     this.sleepFadeTimeout = null;
@@ -66,6 +69,253 @@ class AudioEngine {
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", () => this._syncVisualizerState());
     }
+    this._initAudioOutputWatcher();
+  }
+
+  _initAudioOutputWatcher() {
+    try {
+      if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === "function") {
+        navigator.mediaDevices.addEventListener("devicechange", () => this._notifyOutputChange());
+      }
+    } catch (_) {}
+    if (typeof window !== "undefined") {
+      window.__dsoundAudioOutputsChanged = () => this._notifyOutputChange();
+    }
+  }
+
+  _notifyOutputChange() {
+    this._outputChangeListeners.forEach((cb) => {
+      try {
+        cb();
+      } catch (_) {}
+    });
+  }
+
+  onAudioOutputsChanged(cb) {
+    if (typeof cb !== "function") return () => {};
+    this._outputChangeListeners.add(cb);
+    return () => this._outputChangeListeners.delete(cb);
+  }
+
+  hasAndroidAudioBridge() {
+    return Boolean(
+      typeof window !== "undefined" &&
+      window.DSoundAndroid &&
+      typeof window.DSoundAndroid.getAudioOutputsJson === "function" &&
+      typeof window.DSoundAndroid.setAudioOutput === "function"
+    );
+  }
+
+  getAudioOutputCapabilities() {
+    const isAndroidBridge = this.hasAndroidAudioBridge();
+    const canSetSink =
+      typeof HTMLMediaElement !== "undefined" &&
+      typeof HTMLMediaElement.prototype.setSinkId === "function";
+    const canCtxSink =
+      typeof AudioContext !== "undefined" &&
+      typeof AudioContext.prototype.setSinkId === "function";
+    const canSelectOutput = Boolean(
+      typeof navigator !== "undefined" &&
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.selectAudioOutput === "function"
+    );
+    const canEnumerate = Boolean(
+      typeof navigator !== "undefined" &&
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.enumerateDevices === "function"
+    );
+    return {
+      mode: isAndroidBridge ? "android" : canSetSink || canCtxSink ? "web" : "unsupported",
+      canSetSink: isAndroidBridge || canSetSink || canCtxSink,
+      canSelectOutput,
+      canOpenSystemPicker: Boolean(
+        isAndroidBridge &&
+        window.DSoundAndroid &&
+        typeof window.DSoundAndroid.openSystemAudioOutputPicker === "function"
+      ),
+      canEnumerate: isAndroidBridge || canEnumerate,
+    };
+  }
+
+  async listAudioOutputs() {
+    if (this.hasAndroidAudioBridge()) {
+      try {
+        const parsed = JSON.parse(window.DSoundAndroid.getAudioOutputsJson() || "{}");
+        const devices = Array.isArray(parsed.devices) && parsed.devices.length
+          ? parsed.devices
+          : [{ id: "default", label: "Predeterminado del sistema" }];
+        if (parsed.activeId) this.outputDeviceId = parsed.activeId;
+        const activeDev = devices.find((d) => d.id === this.outputDeviceId);
+        if (activeDev) this.outputDeviceLabel = activeDev.label;
+        return {
+          mode: "android",
+          activeId: this.outputDeviceId,
+          devices,
+          needsPermission: false,
+        };
+      } catch (_) {
+        return {
+          mode: "android",
+          activeId: "default",
+          devices: [{ id: "default", label: "Predeterminado del sistema" }],
+          needsPermission: false,
+        };
+      }
+    }
+
+    const caps = this.getAudioOutputCapabilities();
+    const devices = [{ id: "default", label: "Predeterminado del sistema" }];
+    let needsPermission = false;
+    if (caps.canEnumerate) {
+      try {
+        const raw = await navigator.mediaDevices.enumerateDevices();
+        const outs = raw.filter((d) => d.kind === "audiooutput");
+        const seenIds = new Set(["default", ""]);
+        let idx = 1;
+        for (const d of outs) {
+          const did = d.deviceId || "";
+          if (!did) {
+            needsPermission = true;
+            continue;
+          }
+          if (seenIds.has(did)) continue;
+          seenIds.add(did);
+          const cleanLabel = (d.label || "").trim();
+          if (!cleanLabel) needsPermission = true;
+          const label = cleanLabel || (did === "communications" ? "Dispositivo de comunicaciones" : `Salida de audio ${idx}`);
+          devices.push({ id: did, label });
+          idx += 1;
+        }
+        if (outs.length === 0) needsPermission = true;
+      } catch (_) {
+        needsPermission = true;
+      }
+    }
+    if (
+      this.outputDeviceId &&
+      this.outputDeviceId !== "default" &&
+      !devices.some((d) => d.id === this.outputDeviceId)
+    ) {
+      devices.push({
+        id: this.outputDeviceId,
+        label: this.outputDeviceLabel || "Salida guardada",
+      });
+    }
+    return {
+      mode: caps.mode,
+      activeId: this.outputDeviceId || "default",
+      devices,
+      needsPermission,
+    };
+  }
+
+  async pickAudioOutput() {
+    if (this.hasAndroidAudioBridge() && typeof window.DSoundAndroid.openSystemAudioOutputPicker === "function") {
+      window.DSoundAndroid.openSystemAudioOutputPicker();
+      return { ok: true, openedSystemPicker: true };
+    }
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.selectAudioOutput === "function"
+    ) {
+      try {
+        const picked = await navigator.mediaDevices.selectAudioOutput();
+        if (picked && picked.deviceId) {
+          return await this.setAudioOutput(picked.deviceId, picked.label || "");
+        }
+        return { ok: false, cancelled: true };
+      } catch (err) {
+        if (err && (err.name === "NotAllowedError" || err.name === "AbortError")) {
+          return { ok: false, cancelled: true };
+        }
+        // Fall through to enumerate unlock if browser rejects selectAudioOutput
+      }
+    }
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === "function"
+    ) {
+      try {
+        const tmpStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        tmpStream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch (_) {}
+        });
+        const listed = await this.listAudioOutputs();
+        return { ok: true, unlockedList: true, devices: listed.devices };
+      } catch (err) {
+        if (err && (err.name === "NotAllowedError" || err.name === "AbortError" || err.name === "NotFoundError")) {
+          return {
+            ok: false,
+            cancelled: true,
+            error: "Permiso de detección no concedido; puedes usar el selector del sistema.",
+          };
+        }
+        return { ok: false, error: err?.message || "No se pudieron listar las salidas de audio" };
+      }
+    }
+    return { ok: false, unsupported: true };
+  }
+
+  async setAudioOutput(deviceId, label = "") {
+    const targetId = deviceId && String(deviceId).trim() ? String(deviceId).trim() : "default";
+
+    if (this.hasAndroidAudioBridge()) {
+      try {
+        const parsed = JSON.parse(window.DSoundAndroid.setAudioOutput(targetId) || "{}");
+        if (parsed.ok) {
+          this.outputDeviceId = parsed.id || targetId;
+          this.outputDeviceLabel = parsed.label || label || "Predeterminado del sistema";
+        } else if (parsed.fallback) {
+          this.outputDeviceId = "default";
+          this.outputDeviceLabel = "Predeterminado del sistema";
+        }
+        return parsed;
+      } catch (err) {
+        return { ok: false, error: err?.message || "Error cambiando salida de audio" };
+      }
+    }
+
+    const sinkArg = targetId === "default" ? "" : targetId;
+    let applied = false;
+    try {
+      if (this.ctx && typeof this.ctx.setSinkId === "function") {
+        await this.ctx.setSinkId(sinkArg);
+        applied = true;
+      }
+      if (typeof this.audio.setSinkId === "function") {
+        await this.audio.setSinkId(sinkArg);
+        applied = true;
+      }
+      if (typeof this.fadeDeck.setSinkId === "function") {
+        await this.fadeDeck.setSinkId(sinkArg);
+      }
+      if (!applied) {
+        return { ok: false, unsupported: true, error: "Tu navegador no permite cambiar la salida de audio" };
+      }
+      this.outputDeviceId = targetId;
+      this.outputDeviceLabel =
+        targetId === "default"
+          ? "Predeterminado del sistema"
+          : (label || this.outputDeviceLabel || "Salida seleccionada");
+      return { ok: true, id: this.outputDeviceId, label: this.outputDeviceLabel };
+    } catch (err) {
+      // If saved device was unplugged, gracefully fall back to system default
+      if (targetId !== "default" && err && (err.name === "NotFoundError" || err.name === "AbortError")) {
+        try {
+          if (this.ctx && typeof this.ctx.setSinkId === "function") await this.ctx.setSinkId("");
+          if (typeof this.audio.setSinkId === "function") await this.audio.setSinkId("");
+          if (typeof this.fadeDeck.setSinkId === "function") await this.fadeDeck.setSinkId("");
+        } catch (_) {}
+        this.outputDeviceId = "default";
+        this.outputDeviceLabel = "Predeterminado del sistema";
+        return { ok: false, fallback: true, id: "default", error: "El dispositivo guardado no está disponible; se usó el predeterminado" };
+      }
+      return { ok: false, error: err?.message || "No se pudo cambiar la salida de audio" };
+    }
   }
 
   setThemeColors(rgb, brightRgb) {
@@ -84,6 +334,13 @@ class AudioEngine {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
+      if (
+        this.outputDeviceId &&
+        this.outputDeviceId !== "default" &&
+        typeof this.ctx.setSinkId === "function"
+      ) {
+        this.ctx.setSinkId(this.outputDeviceId).catch(() => {});
+      }
       this.source = this.ctx.createMediaElementSource(this.audio);
       this.fadeSource = this.ctx.createMediaElementSource(this.fadeDeck);
       this.primaryGain = this.ctx.createGain();
