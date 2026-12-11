@@ -770,6 +770,13 @@ class MusicEngine:
             self._stream_cache[cache_key] = resolved
             return resolved
         except Exception as exc:
+            from .telemetry import capture_exception_safe
+
+            capture_exception_safe(
+                exc,
+                tags={"subsystem": "yt_dlp_stream_resolve"},
+                context={"has_youtube_id": bool(youtube_id), "censorship_filter": bool(censorship_filter)},
+            )
             # Graceful fallback to preview URL if full stream couldn't resolve
             preview = track.get("preview_url") or ""
             if preview and is_safe_external_url(preview):

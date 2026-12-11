@@ -46,6 +46,188 @@ from mutagen.id3 import APIC, COMM, ID3, TALB, TIT2, TPE1, error as ID3Error
 from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
 
+TELEMETRY_RELEASE_CHANNEL = os.environ.get("DSOUNDPRO_CHANNEL", "beta").strip().lower()
+if TELEMETRY_RELEASE_CHANNEL not in ("beta", "prod"):
+    TELEMETRY_RELEASE_CHANNEL = "beta"
+TELEMETRY_DEFAULT_ENABLED = TELEMETRY_RELEASE_CHANNEL != "prod"
+DEFAULT_TELEMETRY_DSN = os.environ.get("DSOUNDPRO_TELEMETRY_DSN", "").strip()
+
+_TEL_LOCK = threading.RLock()
+_TEL_STATE: dict[str, Any] = {
+    "enabled": False,
+    "dsn": "",
+    "install_id": "",
+    "initialized": False,
+}
+_TEL_PATH_RE = re.compile(r"(/data/user/\d+/|/storage/emulated/\d+/|/home/|/Users/)[^/\s\"']+")
+_TEL_TOKEN_RE = re.compile(r"([?&]token=)[^&\s\"']+", re.IGNORECASE)
+
+
+def _tel_scrub_text(val: str) -> str:
+    if not val:
+        return val
+    out = _TEL_PATH_RE.sub(r"\1<REDACTED>", val)
+    return _TEL_TOKEN_RE.sub(r"\1<REDACTED>", out)
+
+
+def _tel_scrub_obj(obj: Any, depth: int = 0) -> Any:
+    if depth > 8:
+        return obj
+    if isinstance(obj, str):
+        return _tel_scrub_text(obj)
+    if isinstance(obj, list):
+        return [_tel_scrub_obj(i, depth + 1) for i in obj]
+    if isinstance(obj, dict):
+        return {
+            k: ("<REDACTED>" if str(k).lower() in ("x-dsound-token", "authorization", "cookie", "password", "secret") else _tel_scrub_obj(v, depth + 1))
+            for k, v in obj.items()
+        }
+    return obj
+
+
+def _tel_before_send(event: dict[str, Any], _hint: Any = None) -> dict[str, Any]:
+    if isinstance(event, dict):
+        u = event.get("user")
+        if isinstance(u, dict):
+            u.pop("ip_address", None)
+            u.pop("email", None)
+            u.pop("username", None)
+    return _tel_scrub_obj(event)
+
+
+def get_mobile_telemetry_status() -> dict[str, Any]:
+    with _TEL_LOCK:
+        return {
+            "enabled": bool(_TEL_STATE["enabled"]),
+            "configured": bool(_TEL_STATE["enabled"] and _TEL_STATE["initialized"] and _TEL_STATE["dsn"]),
+            "channel": TELEMETRY_RELEASE_CHANNEL,
+            "default_enabled": TELEMETRY_DEFAULT_ENABLED,
+            "platform": "Android",
+        }
+
+
+def configure_mobile_telemetry(enabled: bool, dsn: str = "", install_id: str = "") -> dict[str, Any]:
+    with _TEL_LOCK:
+        clean_dsn = (dsn or DEFAULT_TELEMETRY_DSN or "").strip()
+        inst_id = (install_id or "").strip() or str(uuid.uuid4())
+        _TEL_STATE["enabled"] = bool(enabled)
+        _TEL_STATE["dsn"] = clean_dsn
+        _TEL_STATE["install_id"] = inst_id
+        try:
+            import sentry_sdk
+        except ImportError:
+            _TEL_STATE["initialized"] = False
+            return get_mobile_telemetry_status()
+        if not enabled or not (clean_dsn.startswith("https://") or clean_dsn.startswith("http://")):
+            try:
+                sentry_sdk.init(dsn=None)
+            except Exception:
+                pass
+            _TEL_STATE["initialized"] = False
+            return get_mobile_telemetry_status()
+        try:
+            yt_ver = getattr(getattr(yt_dlp, "version", None), "__version__", "unknown")
+            sentry_sdk.init(
+                dsn=clean_dsn,
+                release=f"dsoundpro@{APP_VERSION}",
+                environment=TELEMETRY_RELEASE_CHANNEL,
+                send_default_pii=False,
+                traces_sample_rate=0.0,
+                before_send=_tel_before_send,
+                shutdown_timeout=2,
+            )
+            sentry_sdk.set_user({"id": inst_id})
+            sentry_sdk.set_tag("platform", "Android")
+            sentry_sdk.set_tag("app_version", APP_VERSION)
+            sentry_sdk.set_tag("yt_dlp_version", str(yt_ver))
+            sentry_sdk.set_tag("channel", TELEMETRY_RELEASE_CHANNEL)
+            _TEL_STATE["initialized"] = True
+        except Exception:
+            _TEL_STATE["initialized"] = False
+        return get_mobile_telemetry_status()
+
+
+def _tel_scope(sentry_sdk: Any) -> Any:
+    return sentry_sdk.new_scope() if hasattr(sentry_sdk, "new_scope") else sentry_sdk.push_scope()
+
+
+def capture_mobile_frontend_event(payload: dict[str, Any]) -> str | None:
+    with _TEL_LOCK:
+        if not (_TEL_STATE["enabled"] and _TEL_STATE["initialized"]):
+            return None
+    try:
+        import sentry_sdk
+        cat = _tel_scrub_text(str(payload.get("category") or "js_runtime"))
+        lvl = str(payload.get("level") or "error").lower()
+        if lvl not in ("fatal", "error", "warning", "info", "debug"):
+            lvl = "error"
+        etype = _tel_scrub_text(str(payload.get("error_type") or "FrontendError"))
+        msg = _tel_scrub_text(str(payload.get("message") or "Frontend error"))
+        stack = _tel_scrub_text(str(payload.get("stack") or ""))
+        ctx = _tel_scrub_obj(payload.get("context") or {})
+        bcs = _tel_scrub_obj(payload.get("breadcrumbs") or [])
+        with _tel_scope(sentry_sdk) as scope:
+            scope.set_tag("source", "frontend")
+            scope.set_tag("category", cat)
+            scope.fingerprint = [cat, etype, msg[:120]]
+            if isinstance(ctx, dict):
+                scope.set_context("frontend", ctx)
+            if stack:
+                scope.set_extra("js_stack", stack)
+            if isinstance(bcs, list):
+                for bc in bcs[-20:]:
+                    if isinstance(bc, dict):
+                        sentry_sdk.add_breadcrumb(category=str(bc.get("category") or "ui"), message=str(bc.get("message") or ""), level=str(bc.get("level") or "info"))
+            return sentry_sdk.capture_message(f"[{etype}] {msg}", level=lvl)
+    except Exception:
+        return None
+
+
+def capture_mobile_bug_report(category: str, description: str, diagnostics: dict[str, Any], breadcrumbs: list[Any], client_meta: dict[str, Any]) -> str | None:
+    with _TEL_LOCK:
+        if not (_TEL_STATE["enabled"] and _TEL_STATE["initialized"]):
+            return None
+    try:
+        import sentry_sdk
+        cat = _tel_scrub_text(str(category or "other"))[:48]
+        desc = _tel_scrub_text(str(description or ""))[:3000]
+        with _tel_scope(sentry_sdk) as scope:
+            scope.set_tag("source", "user_bug_report")
+            scope.set_tag("report_category", cat)
+            scope.fingerprint = ["user_bug_report", cat, desc[:80]]
+            scope.set_context("diagnostics", _tel_scrub_obj(diagnostics))
+            if isinstance(client_meta, dict):
+                scope.set_context("client", _tel_scrub_obj(client_meta))
+            if isinstance(breadcrumbs, list):
+                for bc in breadcrumbs[-20:]:
+                    if isinstance(bc, dict):
+                        sentry_sdk.add_breadcrumb(category=str(bc.get("category") or "ui"), message=str(bc.get("message") or ""), level=str(bc.get("level") or "info"))
+            eid = sentry_sdk.capture_message(f"[Bug Report - {cat}] {desc}", level="warning")
+        sentry_sdk.flush(timeout=4.0)
+        return eid
+    except Exception:
+        return None
+
+
+def send_mobile_test_event() -> dict[str, Any]:
+    with _TEL_LOCK:
+        if not _TEL_STATE["enabled"]:
+            return {"ok": False, "detail": "La telemetría está desactivada en Configuración."}
+        if not (_TEL_STATE["dsn"].startswith("https://") or _TEL_STATE["dsn"].startswith("http://")):
+            return {"ok": False, "detail": "No hay un DSN válido configurado."}
+        if not _TEL_STATE["initialized"]:
+            return {"ok": False, "detail": "El SDK sentry-sdk no está inicializado."}
+    try:
+        import sentry_sdk
+        with _tel_scope(sentry_sdk) as scope:
+            scope.set_tag("source", "connectivity_test")
+            scope.fingerprint = ["dsoundpro_connectivity_test", "Android"]
+            eid = sentry_sdk.capture_message(f"DSoundPro Telemetry Test (Android / {APP_VERSION})", level="info")
+        sentry_sdk.flush(timeout=5.0)
+        return {"ok": bool(eid), "event_id": eid, "platform": "Android", "channel": TELEMETRY_RELEASE_CHANNEL}
+    except Exception as exc:
+        return {"ok": False, "detail": _tel_scrub_text(str(exc))[:200]}
+
 USER_AGENT = (
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
@@ -1356,6 +1538,11 @@ class MobileDB:
             "autoplay_radio": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,
+            "telemetry_enabled": TELEMETRY_DEFAULT_ENABLED,
+            "telemetry_notice_seen": False,
+            "telemetry_dsn": DEFAULT_TELEMETRY_DSN,
+            "telemetry_install_id": "",
+            "telemetry_channel": TELEMETRY_RELEASE_CHANNEL,
         }
         with _DB_LOCK, self._conn() as c:
             for r in c.execute("SELECT key, value FROM settings").fetchall():
@@ -1363,6 +1550,11 @@ class MobileDB:
                     defaults[r["key"]] = json.loads(r["value"])
                 except Exception:
                     defaults[r["key"]] = r["value"]
+            if not defaults.get("telemetry_install_id"):
+                new_id = str(uuid.uuid4())
+                defaults["telemetry_install_id"] = new_id
+                c.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", ("telemetry_install_id", json.dumps(new_id)))
+        defaults["telemetry_channel"] = TELEMETRY_RELEASE_CHANNEL
         return defaults
 
     def save_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -2509,6 +2701,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
                 "lyrics_cached_count": APP.db.get_lyrics_cache_count(),
                 "audio_cache_mb_used": cache_st["mb"],
                 "audio_cache_count": cache_st["count"],
+                "telemetry": get_mobile_telemetry_status(),
                 "probe": probe,
             })
         if path == "/api/stats":
@@ -2884,7 +3077,44 @@ class DSoundHandler(BaseHTTPRequestHandler):
                 APP.bridge.showToast("Tus descargas están en Música/DSoundPro")
             return self._send_json({"opened": False, "path": "Música/DSoundPro (almacenamiento del teléfono)"})
         if path == "/api/settings":
-            return self._send_json({"settings": APP.db.save_settings(body)})
+            saved = APP.db.save_settings(body)
+            if any(k in body for k in ("telemetry_enabled", "telemetry_dsn")):
+                configure_mobile_telemetry(
+                    enabled=bool(saved.get("telemetry_enabled", False)),
+                    dsn=str(saved.get("telemetry_dsn") or ""),
+                    install_id=str(saved.get("telemetry_install_id") or ""),
+                )
+            return self._send_json({"settings": saved, "telemetry_status": get_mobile_telemetry_status()})
+        if path == "/api/telemetry/event":
+            eid = capture_mobile_frontend_event(body or {})
+            return self._send_json({"accepted": True, "forwarded": bool(eid), "event_id": eid, "category": (body or {}).get("category", "js_runtime")})
+        if path == "/api/telemetry/report":
+            yt_ver = getattr(getattr(yt_dlp, "version", None), "__version__", "desconocida")
+            cache_st = APP.audio_cache_stats()
+            diag = {
+                "platform": "Android",
+                "version": APP_VERSION,
+                "yt_dlp_version": yt_ver,
+                "ffmpeg_available": False,
+                "downloads_count": len(APP.db.get_downloads()),
+                "audio_cache_mb_used": cache_st["mb"],
+            }
+            eid = capture_mobile_bug_report(
+                category=str((body or {}).get("category") or "other"),
+                description=str((body or {}).get("description") or ""),
+                diagnostics=diag,
+                breadcrumbs=(body or {}).get("breadcrumbs") or [],
+                client_meta=(body or {}).get("client_meta") or {},
+            )
+            return self._send_json({"accepted": True, "forwarded": bool(eid), "event_id": eid, "diagnostics_attached": True})
+        if path == "/api/telemetry/test":
+            st = APP.db.get_settings()
+            configure_mobile_telemetry(
+                enabled=bool(st.get("telemetry_enabled", False)),
+                dsn=str(st.get("telemetry_dsn") or ""),
+                install_id=str(st.get("telemetry_install_id") or ""),
+            )
+            return self._send_json(send_mobile_test_event())
 
         self._send_json({"detail": "Not found"}, 404)
 
@@ -2973,5 +3203,11 @@ def start_server(files_dir: str, static_dir: str, port: int = 8765, bridge: Any 
         return
     _SERVER_STARTED = True
     APP = MobileAppState(Path(files_dir), Path(static_dir), bridge)
+    st = APP.db.get_settings()
+    configure_mobile_telemetry(
+        enabled=bool(st.get("telemetry_enabled", False)),
+        dsn=str(st.get("telemetry_dsn") or ""),
+        install_id=str(st.get("telemetry_install_id") or ""),
+    )
     server = ThreadingHTTPServer(("127.0.0.1", int(port)), DSoundHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()

@@ -1202,6 +1202,12 @@ class Database:
             return int(row["cnt"]) if row else 0
 
     def get_settings(self) -> dict[str, Any]:
+        from .telemetry import (
+            DEFAULT_TELEMETRY_DSN,
+            TELEMETRY_DEFAULT_ENABLED,
+            TELEMETRY_RELEASE_CHANNEL,
+        )
+
         defaults: dict[str, Any] = {
             "download_format": "mp3",
             "download_bitrate": "320",
@@ -1217,6 +1223,11 @@ class Database:
             "autoplay_radio": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,
+            "telemetry_enabled": TELEMETRY_DEFAULT_ENABLED,
+            "telemetry_notice_seen": False,
+            "telemetry_dsn": DEFAULT_TELEMETRY_DSN,
+            "telemetry_install_id": "",
+            "telemetry_channel": TELEMETRY_RELEASE_CHANNEL,
         }
         with _DB_LOCK, self._connect() as conn:
             rows = conn.execute("SELECT key, value FROM settings").fetchall()
@@ -1225,6 +1236,14 @@ class Database:
                     defaults[r["key"]] = json.loads(r["value"])
                 except Exception:
                     defaults[r["key"]] = r["value"]
+            if not defaults.get("telemetry_install_id"):
+                new_id = str(uuid.uuid4())
+                defaults["telemetry_install_id"] = new_id
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                    ("telemetry_install_id", json.dumps(new_id)),
+                )
+        defaults["telemetry_channel"] = TELEMETRY_RELEASE_CHANNEL
         return defaults
 
     def save_settings(self, updates: dict[str, Any]) -> dict[str, Any]:

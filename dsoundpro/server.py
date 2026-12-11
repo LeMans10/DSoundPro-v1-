@@ -50,6 +50,15 @@ from .database import Database
 from .downloader import DownloadManager
 from .music_engine import MusicEngine
 from .radio_engine import RadioEngine
+from .telemetry import (
+    capture_bug_report,
+    capture_exception_safe,
+    capture_frontend_event,
+    configure_telemetry,
+    detect_platform_name,
+    get_telemetry_status,
+    send_test_event,
+)
 from .security import (
     MAX_AUDIO_UPLOAD_BYTES,
     MAX_PROFILE_IMPORT_BYTES,
@@ -148,6 +157,12 @@ async def lifespan(_app: FastAPI):
     global _stream_http_client
     ensure_directories()
     _scan_downloads_folder_sync()
+    st = db.get_settings()
+    configure_telemetry(
+        enabled=bool(st.get("telemetry_enabled", False)),
+        dsn=str(st.get("telemetry_dsn") or ""),
+        install_id=str(st.get("telemetry_install_id") or ""),
+    )
     _get_stream_http_client()
     yield
     if _stream_http_client is not None and not _stream_http_client.is_closed:
@@ -252,9 +267,16 @@ class SettingsUpdate(BaseModel):
     custom_eq_presets: dict[str, list[float]] | None = None
     crossfade: bool | None = None
     normalize_volume: bool | None = None
+    censorship_filter: bool | None = None
+    audio_cache_mb: int | None = None
+    audio_output_id: str | None = None
+    audio_output_label: str | None = None
     autoplay_radio: bool | None = None
     theme_color: str | None = None
     dynamic_ambient: bool | None = None
+    telemetry_enabled: bool | None = None
+    telemetry_notice_seen: bool | None = None
+    telemetry_dsn: str | None = None
 
 
 class RadioRequest(BaseModel):
@@ -1005,7 +1027,14 @@ async def api_get_settings() -> dict[str, Any]:
 @app.post("/api/settings")
 async def api_save_settings(payload: SettingsUpdate) -> dict[str, Any]:
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
-    return {"settings": db.save_settings(updates)}
+    saved = db.save_settings(updates)
+    if any(k in updates for k in ("telemetry_enabled", "telemetry_dsn")):
+        configure_telemetry(
+            enabled=bool(saved.get("telemetry_enabled", False)),
+            dsn=str(saved.get("telemetry_dsn") or ""),
+            install_id=str(saved.get("telemetry_install_id") or ""),
+        )
+    return {"settings": saved, "telemetry_status": get_telemetry_status()}
 
 
 # ------------------------------------------------------------------
@@ -1226,7 +1255,7 @@ async def api_diagnostics(test: int = Query(0)) -> dict[str, Any]:
             probe = {"catalog_ok": False, "error": str(exc)[:120]}
     cache_st = _audio_cache_stats()
     return {
-        "platform": "Desktop",
+        "platform": detect_platform_name(),
         "version": __version__,
         "yt_dlp_version": yt_ver,
         "ffmpeg_available": ffmpeg_ok,
@@ -1234,23 +1263,38 @@ async def api_diagnostics(test: int = Query(0)) -> dict[str, Any]:
         "lyrics_cached_count": db.get_lyrics_cache_count(),
         "audio_cache_mb_used": cache_st["mb"],
         "audio_cache_count": cache_st["count"],
+        "telemetry": get_telemetry_status(),
         "probe": probe,
     }
 
 
 @app.post("/api/telemetry/event")
 async def api_telemetry_event(payload: TelemetryEventRequest) -> dict[str, Any]:
-    """Receive sanitized frontend error/log events on the local backend."""
-    return {"accepted": True, "forwarded": False, "category": payload.category}
+    """Receive sanitized frontend error/log events and forward to GlitchTip/Sentry."""
+    event_id = capture_frontend_event(payload.model_dump())
+    return {
+        "accepted": True,
+        "forwarded": bool(event_id),
+        "event_id": event_id,
+        "category": payload.category,
+    }
 
 
 @app.post("/api/telemetry/report")
 async def api_telemetry_report(payload: TelemetryBugReportRequest) -> dict[str, Any]:
-    """Receive a user-submitted bug report with diagnostics context."""
+    """Receive a user-submitted bug report with diagnostics context and forward to GlitchTip."""
     diag = await api_diagnostics(test=0)
+    event_id = capture_bug_report(
+        category=payload.category,
+        description=payload.description,
+        diagnostics=diag,
+        breadcrumbs=payload.breadcrumbs,
+        client_meta=payload.client_meta,
+    )
     return {
         "accepted": True,
-        "forwarded": False,
+        "forwarded": bool(event_id),
+        "event_id": event_id,
         "category": payload.category,
         "diagnostics_attached": bool(diag),
     }
@@ -1258,8 +1302,14 @@ async def api_telemetry_report(payload: TelemetryBugReportRequest) -> dict[str, 
 
 @app.post("/api/telemetry/test")
 async def api_telemetry_test() -> dict[str, Any]:
-    """Send a controlled test telemetry event to verify connectivity."""
-    return {"ok": False, "detail": "Envío remoto de telemetría aún no enlazado."}
+    """Send a controlled test telemetry event to verify GlitchTip connectivity."""
+    st = db.get_settings()
+    configure_telemetry(
+        enabled=bool(st.get("telemetry_enabled", False)),
+        dsn=str(st.get("telemetry_dsn") or ""),
+        install_id=str(st.get("telemetry_install_id") or ""),
+    )
+    return send_test_event()
 
 
 @app.get("/api/stats")

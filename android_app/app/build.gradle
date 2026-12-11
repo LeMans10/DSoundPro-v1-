@@ -69,6 +69,7 @@ chaquopy {
             install "mutagen"
             install "requests"
             install "certifi"
+            install "sentry-sdk"
         }
     }
 }

@@ -101,6 +101,13 @@ class DownloadManager:
             except Exception as exc:
                 job["status"] = "error"
                 job["message"] = f"Error al descargar: {exc}"
+                from .telemetry import capture_exception_safe
+
+                capture_exception_safe(
+                    exc,
+                    tags={"subsystem": "downloader", "format": str(job.get("format") or "")},
+                    context={"bitrate": job.get("bitrate"), "source": track.get("source")},
+                )
 
     def _download_cover_jpeg(self, cover_url: str) -> bytes | None:
         if not cover_url or not is_safe_external_url(cover_url):
