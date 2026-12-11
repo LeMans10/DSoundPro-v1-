@@ -22,13 +22,29 @@ const API = {
           const data = await resp.json();
           if (data.detail) msg = data.detail;
         } catch (_) {}
+        if (resp.status >= 500 && !String(url).startsWith("/api/telemetry") && window.DSoundTelemetry) {
+          window.DSoundTelemetry.captureError(msg, {
+            category: "api_http_error",
+            errorType: `HTTP_${resp.status}`,
+            context: { endpoint: String(url).split("?")[0], status: resp.status, method: rest.method || "GET" },
+          });
+        }
         throw new Error(msg);
       }
       return await resp.json();
     } catch (err) {
       if (err?.name === "AbortError") {
         if (externalSignal?.aborted) throw err;
-        throw new Error("Tiempo de espera agotado al conectar con el servidor");
+        const timeoutMsg = "Tiempo de espera agotado al conectar con el servidor";
+        if (!String(url).startsWith("/api/telemetry") && window.DSoundTelemetry) {
+          window.DSoundTelemetry.captureError(timeoutMsg, {
+            category: "api_timeout",
+            errorType: "RequestTimeout",
+            level: "warning",
+            context: { endpoint: String(url).split("?")[0], timeout_ms: timeoutMs, method: rest.method || "GET" },
+          });
+        }
+        throw new Error(timeoutMsg);
       }
       throw err;
     } finally {
@@ -316,6 +332,30 @@ const API = {
     return this.request(`/api/playlists/${encodeURIComponent(playlistId)}/offline`, {
       method: "POST",
       body: JSON.stringify({ enabled: Boolean(enabled) }),
+    });
+  },
+
+  // Telemetry & Bug Reporting
+  sendTelemetryEvent(payload) {
+    return this.request("/api/telemetry/event", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+      timeoutMs: 8000,
+    });
+  },
+
+  submitBugReport({ category = "other", description = "", breadcrumbs = [], client_meta = {} } = {}) {
+    return this.request("/api/telemetry/report", {
+      method: "POST",
+      body: JSON.stringify({ category, description, breadcrumbs, client_meta }),
+      timeoutMs: 12000,
+    });
+  },
+
+  testTelemetry() {
+    return this.request("/api/telemetry/test", {
+      method: "POST",
+      timeoutMs: 12000,
     });
   },
 };

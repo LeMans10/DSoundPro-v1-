@@ -66,10 +66,38 @@ class AudioEngine {
     this.audio.addEventListener("playing", () => this._syncVisualizerState());
     this.audio.addEventListener("pause", () => this._syncVisualizerState());
     this.audio.addEventListener("ended", () => this._syncVisualizerState());
+    this.audio.addEventListener("error", () => this._reportMediaError("primary", this.audio));
+    this.fadeDeck.addEventListener("error", () => this._reportMediaError("fade_deck", this.fadeDeck));
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", () => this._syncVisualizerState());
     }
     this._initAudioOutputWatcher();
+  }
+
+  _reportMediaError(deckName, el) {
+    try {
+      const err = el && el.error;
+      if (!err || !window.DSoundTelemetry) return;
+      // Ignore empty-src resets (code 4 with empty src)
+      if (!el.currentSrc && !el.src) return;
+      const codeNames = {
+        1: "MEDIA_ERR_ABORTED",
+        2: "MEDIA_ERR_NETWORK",
+        3: "MEDIA_ERR_DECODE",
+        4: "MEDIA_ERR_SRC_NOT_SUPPORTED",
+      };
+      const codeName = codeNames[err.code] || `MEDIA_ERR_${err.code}`;
+      window.DSoundTelemetry.captureError(err.message || codeName, {
+        category: "audio_playback",
+        errorType: codeName,
+        context: {
+          deck: deckName,
+          code: err.code,
+          ready_state: el.readyState,
+          network_state: el.networkState,
+        },
+      });
+    } catch (_) {}
   }
 
   _initAudioOutputWatcher() {
@@ -428,6 +456,12 @@ class AudioEngine {
       this._syncVisualizerState();
     } catch (err) {
       console.warn("Web Audio EQ no disponible:", err);
+      if (window.DSoundTelemetry) {
+        window.DSoundTelemetry.captureError(err, {
+          category: "audio_context",
+          level: "warning",
+        });
+      }
     }
   }
 

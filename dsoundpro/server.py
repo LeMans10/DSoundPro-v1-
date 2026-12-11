@@ -299,6 +299,23 @@ class SyncPullRequest(BaseModel):
     token: str = Field("", max_length=256)
 
 
+class TelemetryEventRequest(BaseModel):
+    category: str = Field("js_runtime", max_length=64)
+    level: str = Field("error", max_length=20)
+    error_type: str = Field("FrontendError", max_length=120)
+    message: str = Field("", max_length=1000)
+    stack: str = Field("", max_length=6000)
+    context: dict[str, Any] = Field(default_factory=dict)
+    breadcrumbs: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class TelemetryBugReportRequest(BaseModel):
+    category: str = Field("other", max_length=48)
+    description: str = Field(..., min_length=3, max_length=3000)
+    breadcrumbs: list[dict[str, Any]] = Field(default_factory=list)
+    client_meta: dict[str, Any] = Field(default_factory=dict)
+
+
 # ------------------------------------------------------------------
 # Helper: Extract tags & cover art from local audio files
 # ------------------------------------------------------------------
@@ -1219,6 +1236,30 @@ async def api_diagnostics(test: int = Query(0)) -> dict[str, Any]:
         "audio_cache_count": cache_st["count"],
         "probe": probe,
     }
+
+
+@app.post("/api/telemetry/event")
+async def api_telemetry_event(payload: TelemetryEventRequest) -> dict[str, Any]:
+    """Receive sanitized frontend error/log events on the local backend."""
+    return {"accepted": True, "forwarded": False, "category": payload.category}
+
+
+@app.post("/api/telemetry/report")
+async def api_telemetry_report(payload: TelemetryBugReportRequest) -> dict[str, Any]:
+    """Receive a user-submitted bug report with diagnostics context."""
+    diag = await api_diagnostics(test=0)
+    return {
+        "accepted": True,
+        "forwarded": False,
+        "category": payload.category,
+        "diagnostics_attached": bool(diag),
+    }
+
+
+@app.post("/api/telemetry/test")
+async def api_telemetry_test() -> dict[str, Any]:
+    """Send a controlled test telemetry event to verify connectivity."""
+    return {"ok": False, "detail": "Envío remoto de telemetría aún no enlazado."}
 
 
 @app.get("/api/stats")
