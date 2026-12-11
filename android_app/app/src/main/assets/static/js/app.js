@@ -2693,9 +2693,6 @@ window.__dsoundMediaAction = (action, value) => {
     renderFsExtraIfOpen();
     audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
     showToast(`Temporizador: ${audioEngine.sleepLabel}`);
-    if (window.DSoundAndroid && typeof window.DSoundAndroid.showNativeToast === "function") {
-      window.DSoundAndroid.showNativeToast(`⏱ Temporizador: ${audioEngine.sleepLabel}`);
-    }
   }
 };
 
