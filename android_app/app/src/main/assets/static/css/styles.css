@@ -2414,14 +2414,15 @@ img {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
+  flex-shrink: 0;
   max-width: 100%;
 }
 
 .audio-output-select {
-  min-width: 185px;
-  max-width: 260px;
+  min-width: 175px;
+  max-width: 240px;
 }
 
 .audio-output-icon-btn {
@@ -2440,6 +2441,7 @@ img {
     align-items: stretch;
   }
   .audio-output-controls {
+    flex-wrap: wrap;
     justify-content: flex-start;
   }
   .audio-output-select {

@@ -2233,7 +2233,7 @@ async function renderSettingsView(container) {
     outputSelectEl.onchange = async () => {
       const targetId = outputSelectEl.value || "default";
       const targetLabel = outputSelectEl.options[outputSelectEl.selectedIndex]?.text || "";
-      const res = await audioEngine.setAudioOutput(targetId, targetLabel);
+      const res = await audioEngine.setAudioOutput(targetId, targetLabel, { fromUser: true });
       if (res && res.ok) {
         triggerHaptic("tick");
         state.settings.audio_output_id = res.id || targetId;

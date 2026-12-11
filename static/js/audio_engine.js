@@ -260,8 +260,9 @@ class AudioEngine {
     return { ok: false, unsupported: true };
   }
 
-  async setAudioOutput(deviceId, label = "") {
+  async setAudioOutput(deviceId, label = "", opts = {}) {
     const targetId = deviceId && String(deviceId).trim() ? String(deviceId).trim() : "default";
+    const fromUser = Boolean(opts && opts.fromUser);
 
     if (this.hasAndroidAudioBridge()) {
       try {
@@ -280,42 +281,84 @@ class AudioEngine {
     }
 
     const sinkArg = targetId === "default" ? "" : targetId;
+    const canCtxSink =
+      typeof AudioContext !== "undefined" &&
+      typeof AudioContext.prototype.setSinkId === "function";
+    const canElSink = typeof this.audio.setSinkId === "function";
+    if (!canCtxSink && !canElSink) {
+      return { ok: false, unsupported: true, error: "Tu navegador no permite cambiar la salida de audio" };
+    }
+
+    // On an explicit user click, initialize the Web Audio graph if needed so AudioContext.setSinkId
+    // routes both primary & crossfade decks reliably without hitting idle-element AbortError.
+    if (fromUser && !this.ctx && canCtxSink) {
+      this.ensureGraph();
+    }
+
     let applied = false;
-    try {
-      if (this.ctx && typeof this.ctx.setSinkId === "function") {
+    let lastErr = null;
+
+    // 1. Primary path when Web Audio graph is active: AudioContext.setSinkId controls hardware output
+    // for all MediaElementAudioSourceNodes (both audio and fadeDeck).
+    if (this.ctx && typeof this.ctx.setSinkId === "function") {
+      try {
         await this.ctx.setSinkId(sinkArg);
         applied = true;
+      } catch (err) {
+        lastErr = err;
       }
-      if (typeof this.audio.setSinkId === "function") {
+    }
+
+    // 2. Fallback / pre-graph path: setSinkId on HTMLAudioElement only when Web Audio did not handle it.
+    if (!applied && canElSink) {
+      try {
         await this.audio.setSinkId(sinkArg);
         applied = true;
+      } catch (err) {
+        lastErr = err;
       }
-      if (typeof this.fadeDeck.setSinkId === "function") {
-        await this.fadeDeck.setSinkId(sinkArg);
+      if (applied && typeof this.fadeDeck.setSinkId === "function") {
+        // Never fail the whole switch if the idle crossfade deck rejects setSinkId
+        this.fadeDeck.setSinkId(sinkArg).catch(() => {});
       }
-      if (!applied) {
-        return { ok: false, unsupported: true, error: "Tu navegador no permite cambiar la salida de audio" };
-      }
+    }
+
+    if (applied) {
       this.outputDeviceId = targetId;
       this.outputDeviceLabel =
         targetId === "default"
           ? "Predeterminado del sistema"
           : (label || this.outputDeviceLabel || "Salida seleccionada");
       return { ok: true, id: this.outputDeviceId, label: this.outputDeviceLabel };
-    } catch (err) {
-      // If saved device was unplugged, gracefully fall back to system default
-      if (targetId !== "default" && err && (err.name === "NotFoundError" || err.name === "AbortError")) {
-        try {
-          if (this.ctx && typeof this.ctx.setSinkId === "function") await this.ctx.setSinkId("");
-          if (typeof this.audio.setSinkId === "function") await this.audio.setSinkId("");
-          if (typeof this.fadeDeck.setSinkId === "function") await this.fadeDeck.setSinkId("");
-        } catch (_) {}
-        this.outputDeviceId = "default";
-        this.outputDeviceLabel = "Predeterminado del sistema";
-        return { ok: false, fallback: true, id: "default", error: "El dispositivo guardado no está disponible; se usó el predeterminado" };
-      }
-      return { ok: false, error: err?.message || "No se pudo cambiar la salida de audio" };
     }
+
+    // If audio element has no source loaded yet (silent restore on startup), defer until ensureGraph()
+    if (!fromUser && lastErr && lastErr.name === "AbortError") {
+      this.outputDeviceId = targetId;
+      this.outputDeviceLabel = label || "Salida guardada";
+      return { ok: true, deferred: true, id: this.outputDeviceId, label: this.outputDeviceLabel };
+    }
+
+    // If saved device was unplugged, gracefully fall back to system default
+    if (targetId !== "default" && lastErr && lastErr.name === "NotFoundError") {
+      try {
+        if (this.ctx && typeof this.ctx.setSinkId === "function") await this.ctx.setSinkId("");
+        else if (canElSink) await this.audio.setSinkId("");
+      } catch (_) {}
+      this.outputDeviceId = "default";
+      this.outputDeviceLabel = "Predeterminado del sistema";
+      return {
+        ok: false,
+        fallback: true,
+        id: "default",
+        error: "Ese dispositivo de audio ya no está conectado; se usó el predeterminado",
+      };
+    }
+
+    return {
+      ok: false,
+      error: lastErr?.message || "No se pudo cambiar la salida de audio",
+    };
   }
 
   setThemeColors(rgb, brightRgb) {
