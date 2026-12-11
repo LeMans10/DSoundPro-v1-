@@ -13,6 +13,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from typing import Any, Callable
 
 import uvicorn
 
@@ -75,9 +76,10 @@ def find_available_port(preferred: int, max_tries: int = 20) -> int:
     return preferred
 
 
-def open_desktop_window(url: str) -> None:
+def open_desktop_window(url: str, delay: float = 1.5) -> None:
     """Open DSoundPro in a clean frameless app window (Edge/Chrome --app mode) or default browser."""
-    time.sleep(1.5)
+    if delay > 0:
+        time.sleep(delay)
     if sys.platform.startswith("win"):
         candidates = [
             Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Microsoft/Edge/Application/msedge.exe",
@@ -124,8 +126,241 @@ def print_banner(port: int) -> None:
     print(f"   Ordenador : http://localhost:{port}")
     print(f"   Celular   : http://{local_ip}:{port}  (mismo Wi-Fi)")
     print(f"   Descargas : {DOWNLOADS_DIR}")
-    print("   (Deja esta ventana abierta mientras escuchas música)")
+    print("   Bandeja   : Icono activo en la bandeja del sistema (clic derecho para menú)")
     print(f"{line}\n")
+
+
+def start_windows_system_tray(
+    url: str,
+    on_quit: Callable[[], None],
+    hide_console_initially: bool = False,
+) -> Callable[[], None]:
+    """Zero-dependency native Windows System Tray icon (open app, toggle console, quit)."""
+    if not sys.platform.startswith("win"):
+        return lambda: None
+
+    tray_hwnd_holder: list[int] = []
+
+    def _tray_thread() -> None:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            shell32 = ctypes.windll.shell32
+
+            # Explicit argtypes/restypes for 64-bit Windows pointer safety
+            LRESULT = ctypes.c_ssize_t
+            WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+            class WNDCLASSW(ctypes.Structure):
+                _fields_ = [
+                    ("style", wintypes.UINT),
+                    ("lpfnWndProc", WNDPROC),
+                    ("cbClsExtra", ctypes.c_int),
+                    ("cbWndExtra", ctypes.c_int),
+                    ("hInstance", wintypes.HINSTANCE),
+                    ("hIcon", wintypes.HICON),
+                    ("hCursor", wintypes.HANDLE),
+                    ("hbrBackground", wintypes.HBRUSH),
+                    ("lpszMenuName", wintypes.LPCWSTR),
+                    ("lpszClassName", wintypes.LPCWSTR),
+                ]
+
+            class NOTIFYICONDATAW(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("hWnd", wintypes.HWND),
+                    ("uID", wintypes.UINT),
+                    ("uFlags", wintypes.UINT),
+                    ("uCallbackMessage", wintypes.UINT),
+                    ("hIcon", wintypes.HICON),
+                    ("szTip", wintypes.WCHAR * 128),
+                ]
+
+            kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+            kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+            kernel32.GetConsoleWindow.argtypes = []
+            kernel32.GetConsoleWindow.restype = wintypes.HWND
+
+            user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            user32.DefWindowProcW.restype = LRESULT
+            user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+            user32.RegisterClassW.restype = wintypes.ATOM
+            user32.CreateWindowExW.argtypes = [
+                wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+            ]
+            user32.CreateWindowExW.restype = wintypes.HWND
+            user32.LoadImageW.argtypes = [
+                wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                ctypes.c_int, ctypes.c_int, wintypes.UINT,
+            ]
+            user32.LoadImageW.restype = wintypes.HANDLE
+            user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+            user32.LoadIconW.restype = wintypes.HICON
+            user32.CreatePopupMenu.argtypes = []
+            user32.CreatePopupMenu.restype = wintypes.HMENU
+            user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+            user32.AppendMenuW.restype = wintypes.BOOL
+            user32.TrackPopupMenu.argtypes = [
+                wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, wintypes.HWND, ctypes.c_void_p,
+            ]
+            user32.TrackPopupMenu.restype = wintypes.BOOL
+            user32.DestroyMenu.argtypes = [wintypes.HMENU]
+            user32.DestroyMenu.restype = wintypes.BOOL
+            user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.ShowWindow.restype = wintypes.BOOL
+            user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+            user32.SetForegroundWindow.restype = wintypes.BOOL
+            user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            user32.PostMessageW.restype = wintypes.BOOL
+            user32.DestroyWindow.argtypes = [wintypes.HWND]
+            user32.DestroyWindow.restype = wintypes.BOOL
+            shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+            shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+
+            WM_DESTROY = 0x0002
+            WM_CLOSE = 0x0010
+            WM_COMMAND = 0x0111
+            WM_USER = 0x0400
+            WM_TRAY = WM_USER + 20
+            WM_LBUTTONUP = 0x0202
+            WM_LBUTTONDBLCLK = 0x0203
+            WM_RBUTTONUP = 0x0205
+            NIM_ADD = 0x00000000
+            NIM_DELETE = 0x00000002
+            NIF_MESSAGE = 0x00000001
+            NIF_ICON = 0x00000002
+            NIF_TIP = 0x00000004
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x0010
+            LR_DEFAULTSIZE = 0x0040
+            MF_STRING = 0x0000
+            MF_SEPARATOR = 0x0800
+            TPM_LEFTALIGN = 0x0000
+            TPM_BOTTOMALIGN = 0x0020
+            TPM_RETURNCMD = 0x0100
+            SW_HIDE = 0
+            SW_SHOW = 5
+
+            ID_OPEN = 1001
+            ID_TOGGLE_CONSOLE = 1002
+            ID_EXIT = 1003
+
+            console_hwnd = kernel32.GetConsoleWindow()
+            console_visible = [True]
+            if hide_console_initially and console_hwnd:
+                time.sleep(1.2)
+                user32.ShowWindow(console_hwnd, SW_HIDE)
+                console_visible[0] = False
+
+            nid_holder: list[NOTIFYICONDATAW] = []
+
+            def _wnd_proc(hwnd, msg, wparam, lparam):
+                if msg == WM_TRAY:
+                    ev = lparam & 0xFFFF
+                    if ev in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+                        threading.Thread(target=open_desktop_window, args=(url, 0.0), daemon=True).start()
+                        return 0
+                    if ev == WM_RBUTTONUP:
+                        hmenu = user32.CreatePopupMenu()
+                        user32.AppendMenuW(hmenu, MF_STRING, ID_OPEN, "Abrir DSoundPro")
+                        if console_hwnd:
+                            lbl = "Ocultar consola" if console_visible[0] else "Mostrar consola"
+                            user32.AppendMenuW(hmenu, MF_STRING, ID_TOGGLE_CONSOLE, lbl)
+                        user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
+                        user32.AppendMenuW(hmenu, MF_STRING, ID_EXIT, "Salir de DSoundPro")
+                        pt = wintypes.POINT()
+                        user32.GetCursorPos(ctypes.byref(pt))
+                        user32.SetForegroundWindow(hwnd)
+                        cmd = user32.TrackPopupMenu(
+                            hmenu, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, None
+                        )
+                        user32.DestroyMenu(hmenu)
+                        if cmd == ID_OPEN:
+                            threading.Thread(target=open_desktop_window, args=(url, 0.0), daemon=True).start()
+                        elif cmd == ID_TOGGLE_CONSOLE and console_hwnd:
+                            if console_visible[0]:
+                                user32.ShowWindow(console_hwnd, SW_HIDE)
+                                console_visible[0] = False
+                            else:
+                                user32.ShowWindow(console_hwnd, SW_SHOW)
+                                user32.SetForegroundWindow(console_hwnd)
+                                console_visible[0] = True
+                        elif cmd == ID_EXIT:
+                            if nid_holder:
+                                shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid_holder[0]))
+                                nid_holder.clear()
+                            user32.PostQuitMessage(0)
+                            on_quit()
+                        return 0
+                elif msg == WM_CLOSE:
+                    user32.DestroyWindow(hwnd)
+                    return 0
+                elif msg == WM_COMMAND:
+                    return 0
+                elif msg == WM_DESTROY:
+                    if nid_holder:
+                        shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid_holder[0]))
+                        nid_holder.clear()
+                    user32.PostQuitMessage(0)
+                    return 0
+                return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+            wnd_proc_cb = WNDPROC(_wnd_proc)
+            hinstance = kernel32.GetModuleHandleW(None)
+            cls_name = "DSoundProTrayWindowClass"
+            wc = WNDCLASSW()
+            wc.lpfnWndProc = wnd_proc_cb
+            wc.hInstance = hinstance
+            wc.lpszClassName = cls_name
+            user32.RegisterClassW(ctypes.byref(wc))
+
+            hwnd = user32.CreateWindowExW(0, cls_name, "DSoundProTray", 0, 0, 0, 0, 0, 0, 0, hinstance, None)
+            if not hwnd:
+                return
+            tray_hwnd_holder.append(int(hwnd))
+
+            ico_path = STATIC_DIR / "icons" / "dsoundpro.ico"
+            hicon = None
+            if ico_path.is_file():
+                hicon = user32.LoadImageW(0, str(ico_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+            if not hicon:
+                hicon = user32.LoadIconW(0, 32512)  # IDI_APPLICATION
+
+            nid = NOTIFYICONDATAW()
+            nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+            nid.hWnd = hwnd
+            nid.uID = 1
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+            nid.uCallbackMessage = WM_TRAY
+            nid.hIcon = hicon
+            nid.szTip = "DSoundPro — Tu Música Sin Límites"
+            nid_holder.append(nid)
+            shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        except Exception:
+            pass
+
+    threading.Thread(target=_tray_thread, daemon=True).start()
+
+    def _stop_tray() -> None:
+        if tray_hwnd_holder:
+            try:
+                import ctypes
+                ctypes.windll.user32.PostMessageW(tray_hwnd_holder[0], 0x0010, 0, 0)  # WM_CLOSE
+            except Exception:
+                pass
+
+    return _stop_tray
 
 
 def main() -> None:
@@ -135,30 +370,44 @@ def main() -> None:
     parser.add_argument("--host", default=DEFAULT_HOST, help="Host de escucha (por defecto 0.0.0.0)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Puerto (por defecto 8765)")
     parser.add_argument("--no-browser", action="store_true", help="No abrir ventana automáticamente")
+    parser.add_argument("--no-tray", action="store_true", help="No mostrar icono en la bandeja del sistema")
     args = parser.parse_args()
 
     ensure_directories()
     ensure_app_icons()
 
     port = find_available_port(args.port)
+    url = f"http://localhost:{port}"
     print_banner(port)
 
     if not args.no_browser:
         threading.Thread(
             target=open_desktop_window,
-            args=(f"http://localhost:{port}",),
+            args=(url,),
             daemon=True,
         ).start()
 
     from dsoundpro.server import app
 
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host=args.host,
         port=port,
         log_level="warning" if IS_FROZEN else "info",
         use_colors=not IS_FROZEN,
     )
+    server = uvicorn.Server(config)
+
+    stop_tray: Callable[[], None] = lambda: None
+    if not args.no_tray and sys.platform.startswith("win"):
+        def _quit_server() -> None:
+            server.should_exit = True
+        stop_tray = start_windows_system_tray(url, _quit_server, hide_console_initially=IS_FROZEN)
+
+    try:
+        server.run()
+    finally:
+        stop_tray()
 
 
 if __name__ == "__main__":

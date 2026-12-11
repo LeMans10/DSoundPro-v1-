@@ -47,6 +47,9 @@ class AudioEngine {
     this.playbackRate = 1.0;
 
     this.sleepTimeout = null;
+    this.sleepFadeTimeout = null;
+    this.sleepFadeInterval = null;
+    this._sleepPreFadeVolume = null;
     this.sleepEndOfTrack = false;
     this.sleepMode = "off";
     this.sleepLabel = "Apagado";
@@ -334,11 +337,62 @@ class AudioEngine {
     }
   }
 
+  _cancelSleepFadeAndRestore() {
+    if (this.sleepFadeTimeout) {
+      clearTimeout(this.sleepFadeTimeout);
+      this.sleepFadeTimeout = null;
+    }
+    if (this.sleepFadeInterval) {
+      clearInterval(this.sleepFadeInterval);
+      this.sleepFadeInterval = null;
+    }
+    if (this.masterGain && this.ctx) {
+      try {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(this.isDucked ? 0.25 : 1.0, now);
+      } catch (_) {}
+    }
+    if (this._sleepPreFadeVolume !== null) {
+      this.audio.volume = this._sleepPreFadeVolume;
+      this._sleepPreFadeVolume = null;
+    }
+  }
+
+  _beginSleepFadeOut(fadeSec = 15) {
+    if (this.audio.paused) return;
+    const dur = Math.max(2, Number(fadeSec) || 15);
+    if (this.masterGain && this.ctx) {
+      try {
+        const now = this.ctx.currentTime;
+        const curGain = Math.max(0.05, this.masterGain.gain.value || 1.0);
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(curGain, now);
+        this.masterGain.gain.linearRampToValueAtTime(0.001, now + dur);
+        return;
+      } catch (_) {}
+    }
+    this._sleepPreFadeVolume = this.audio.volume;
+    const startVol = this.audio.volume;
+    const steps = Math.max(10, Math.round((dur * 1000) / 250));
+    let step = 0;
+    this.sleepFadeInterval = setInterval(() => {
+      step += 1;
+      const frac = Math.max(0, 1 - step / steps);
+      this.audio.volume = Math.max(0, startVol * frac);
+      if (step >= steps) {
+        clearInterval(this.sleepFadeInterval);
+        this.sleepFadeInterval = null;
+      }
+    }, 250);
+  }
+
   setSleepTimer(minutes, onTrigger) {
     if (this.sleepTimeout) {
       clearTimeout(this.sleepTimeout);
       this.sleepTimeout = null;
     }
+    this._cancelSleepFadeAndRestore();
     this.sleepEndOfTrack = false;
 
     if (minutes === "off") {
@@ -359,8 +413,15 @@ class AudioEngine {
     this.sleepMode = String(mins);
     this.sleepLabel = `${mins} min`;
     this._syncNativeSleepTimer(ms);
+    const fadeLeadMs = Math.min(15000, Math.floor(ms / 3));
+    if (fadeLeadMs >= 2000) {
+      this.sleepFadeTimeout = setTimeout(() => {
+        this._beginSleepFadeOut(fadeLeadMs / 1000);
+      }, Math.max(0, ms - fadeLeadMs));
+    }
     this.sleepTimeout = setTimeout(() => {
       this.audio.pause();
+      this._cancelSleepFadeAndRestore();
       this.sleepMode = "off";
       this.sleepLabel = "Apagado";
       this._syncNativeSleepTimer(0);

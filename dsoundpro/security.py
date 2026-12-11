@@ -109,6 +109,29 @@ def is_safe_youtube_url(url: str) -> bool:
     return host in _YOUTUBE_HOSTS
 
 
+def is_safe_playlist_import_url(url: str) -> bool:
+    """Allow YouTube, YouTube Music, Spotify, and Deezer HTTPS playlist/album URLs."""
+    if is_safe_youtube_url(url):
+        return True
+    raw = (url or "").strip()
+    if not raw or len(raw) > 2048:
+        return False
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    return host in {
+        "open.spotify.com",
+        "play.spotify.com",
+        "deezer.com",
+        "www.deezer.com",
+        "deezer.page.link",
+    }
+
+
 def is_private_lan_url(url: str) -> bool:
     """Allow http(s) URLs pointing strictly to RFC1918 LAN IPs or loopback (for Wi-Fi Sync)."""
     raw = (url or "").strip()

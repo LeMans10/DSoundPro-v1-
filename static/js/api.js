@@ -303,4 +303,19 @@ const API = {
   getDiagnostics(runProbe = false) {
     return this.request(`/api/diagnostics${runProbe ? "?test=1" : ""}`);
   },
+
+  getListeningStats() {
+    return this.request("/api/stats");
+  },
+
+  clearAudioCache() {
+    return this.request("/api/cache/audio/clear", { method: "POST" });
+  },
+
+  setPlaylistAutoOffline(playlistId, enabled) {
+    return this.request(`/api/playlists/${encodeURIComponent(playlistId)}/offline`, {
+      method: "POST",
+      body: JSON.stringify({ enabled: Boolean(enabled) }),
+    });
+  },
 };

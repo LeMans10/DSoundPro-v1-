@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import re
 import time
 import unicodedata
@@ -942,6 +943,113 @@ class MusicEngine:
                 }
 
         return await asyncio.to_thread(_run)
+
+    async def extract_playlist_from_url(self, url: str, limit: int = 60) -> dict[str, Any]:
+        """Extract tracks from a public YouTube, Deezer, or Spotify playlist/album URL."""
+        raw = (url or "").strip()
+        lower = raw.lower()
+
+        # 1. Deezer playlist / album (direct public JSON API)
+        if "deezer.com" in lower or "deezer.page.link" in lower:
+            resolved_url = raw
+            if "deezer.page.link" in lower:
+                try:
+                    r = await self.client.get(raw, follow_redirects=True)
+                    resolved_url = str(r.url)
+                except Exception:
+                    pass
+            m_pl = re.search(r"/playlist/(\d+)", resolved_url)
+            m_al = re.search(r"/album/(\d+)", resolved_url)
+            if m_pl:
+                data = await self._deezer_get(f"/playlist/{m_pl.group(1)}", {"limit": limit})
+                if not data or data.get("error"):
+                    raise RuntimeError("No se pudo leer esa playlist pública de Deezer.")
+                items = ((data.get("tracks") or {}).get("data") or [])[:limit]
+                return {
+                    "title": str(data.get("title") or "Playlist de Deezer"),
+                    "source": "Deezer",
+                    "tracks": [self._normalize_deezer_track(x) for x in items if isinstance(x, dict)],
+                }
+            if m_al:
+                data = await self._deezer_get(f"/album/{m_al.group(1)}")
+                if not data or data.get("error"):
+                    raise RuntimeError("No se pudo leer ese álbum de Deezer.")
+                items = ((data.get("tracks") or {}).get("data") or [])[:limit]
+                alb_cover = data.get("cover_xl") or data.get("cover_big") or ""
+                alb_title = str(data.get("title") or "Álbum de Deezer")
+                out = []
+                for x in items:
+                    if not isinstance(x, dict):
+                        continue
+                    tr = self._normalize_deezer_track(x)
+                    if not tr.get("cover_url"):
+                        tr["cover_url"] = alb_cover
+                    if not tr.get("album"):
+                        tr["album"] = alb_title
+                    out.append(tr)
+                return {"title": alb_title, "source": "Deezer", "tracks": out}
+            raise RuntimeError("Enlace de Deezer no reconocido (usa una playlist o álbum público).")
+
+        # 2. Spotify public playlist / album via embed JSON + catalog match
+        if "spotify.com" in lower:
+            m_sp = re.search(r"/(playlist|album)/([A-Za-z0-9]+)", raw)
+            if not m_sp:
+                raise RuntimeError("Usa un enlace público de playlist o álbum de Spotify.")
+            kind, sp_id = m_sp.group(1), m_sp.group(2)
+            embed_url = f"https://open.spotify.com/embed/{kind}/{sp_id}"
+            resp = await self.client.get(embed_url, headers={"User-Agent": USER_AGENT})
+            if resp.status_code != 200:
+                raise RuntimeError("Spotify no devolvió la playlist (verifica que sea pública).")
+            html = resp.text
+            m_nd = re.search(r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+            if not m_nd:
+                raise RuntimeError("No se pudieron leer las pistas desde Spotify.")
+            payload = json.loads(m_nd.group(1))
+            entity = (
+                (((payload.get("props") or {}).get("pageProps") or {}).get("state") or {})
+                .get("data", {})
+                .get("entity", {})
+            )
+            pl_title = str(entity.get("name") or entity.get("title") or f"Spotify {kind.title()}")
+            raw_list = (entity.get("trackList") or [])[:limit]
+            if not raw_list:
+                raise RuntimeError("La playlist de Spotify está vacía o es privada.")
+
+            sem = asyncio.Semaphore(6)
+
+            async def _match_sp_item(item: dict[str, Any]) -> dict[str, Any] | None:
+                t_name = str(item.get("title") or "").strip()
+                t_art = str(item.get("subtitle") or "").strip()
+                if not t_name:
+                    return None
+                q = f"{t_art} {t_name}".strip()
+                async with sem:
+                    dz = await self._deezer_get("/search/track", {"q": q, "limit": 3})
+                    if dz and dz.get("data"):
+                        return self._normalize_deezer_track(dz["data"][0])
+                    it = await self._itunes_search(q, limit=2)
+                    if it:
+                        return it[0]
+                    return {
+                        "id": _make_track_id("sp", f"{t_art}-{t_name}"),
+                        "title": t_name,
+                        "artist": t_art or "Artista",
+                        "album": pl_title,
+                        "duration": int((item.get("duration") or 0) // 1000),
+                        "cover_url": "",
+                        "source": "online",
+                        "youtube_id": "",
+                        "preview_url": "",
+                    }
+
+            matched = await asyncio.gather(*[_match_sp_item(it) for it in raw_list if isinstance(it, dict)])
+            tracks = [t for t in matched if t]
+            return {"title": pl_title, "source": "Spotify", "tracks": tracks}
+
+        # 3. Default: YouTube / YouTube Music
+        extracted = await self.extract_youtube_playlist(raw, limit=limit)
+        extracted["source"] = "YouTube"
+        return extracted
 
     def invalidate_stream_cache(self, track_id: str) -> None:
         tid = str(track_id or "")

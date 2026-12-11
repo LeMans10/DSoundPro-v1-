@@ -321,6 +321,10 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_affinity_score ON artist_affinity(score DESC);
                 """
             )
+            try:
+                conn.execute("ALTER TABLE playlists ADD COLUMN auto_offline INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
             # Default starter playlists if none exist
             count = conn.execute("SELECT COUNT(*) FROM playlists").fetchone()[0]
             if count == 0:
@@ -609,6 +613,7 @@ class Database:
                 ).fetchone()
                 pl["track_count"] = stats["cnt"] if stats else 0
                 pl["cover_url"] = (stats["first_cover"] or "") if stats else ""
+                pl["auto_offline"] = bool(pl.get("auto_offline"))
                 tid_rows = conn.execute(
                     "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
                     (pl["id"],),
@@ -659,8 +664,100 @@ class Database:
             tracks = [self._row_to_track(r, liked_ids) for r in track_rows]
             pl["tracks"] = tracks
             pl["track_count"] = len(tracks)
+            pl["auto_offline"] = bool(pl.get("auto_offline"))
             pl["cover_url"] = next((t["cover_url"] for t in tracks if t.get("cover_url")), "")
             return pl
+
+    def set_playlist_auto_offline(self, playlist_id: str, enabled: bool) -> dict[str, Any] | None:
+        now = time.time()
+        with _DB_LOCK, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE playlists SET auto_offline = ?, updated_at = ? WHERE id = ?",
+                (1 if enabled else 0, now, playlist_id),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_playlist(playlist_id)
+
+    def get_listening_stats(self) -> dict[str, Any]:
+        """Compute local private listening summary (hours, streak, top artists & tracks)."""
+        with _DB_LOCK, self._connect() as conn:
+            total_row = conn.execute(
+                """
+                SELECT COUNT(*) AS plays,
+                       COALESCE(SUM(CASE WHEN t.duration > 0 THEN t.duration ELSE 195 END), 0) AS total_sec
+                FROM play_history ph
+                LEFT JOIN tracks t ON t.id = ph.track_id
+                """
+            ).fetchone()
+            likes_cnt = int(conn.execute("SELECT COUNT(*) FROM likes").fetchone()[0])
+            dl_cnt = int(
+                conn.execute("SELECT COUNT(*) FROM tracks WHERE is_downloaded = 1 AND local_path != ''").fetchone()[0]
+            )
+            day_rows = conn.execute(
+                "SELECT DISTINCT date(played_at, 'unixepoch', 'localtime') AS d FROM play_history ORDER BY d DESC"
+            ).fetchall()
+
+            import datetime as _dt
+            days = [str(r["d"]) for r in day_rows if r["d"]]
+            streak = 0
+            if days:
+                today = _dt.date.today()
+                cursor = today
+                day_set = set(days)
+                if cursor.isoformat() not in day_set and (today - _dt.timedelta(days=1)).isoformat() in day_set:
+                    cursor = today - _dt.timedelta(days=1)
+                while cursor.isoformat() in day_set:
+                    streak += 1
+                    cursor -= _dt.timedelta(days=1)
+
+            top_artist_rows = conn.execute(
+                """
+                SELECT t.artist, COUNT(*) AS plays,
+                       MAX(CASE WHEN t.cover_url != '' THEN t.cover_url ELSE '' END) AS cover_url
+                FROM play_history ph
+                INNER JOIN tracks t ON t.id = ph.track_id
+                WHERE t.artist != ''
+                GROUP BY LOWER(t.artist)
+                ORDER BY plays DESC
+                LIMIT 5
+                """
+            ).fetchall()
+
+            top_track_rows = conn.execute(
+                """
+                SELECT t.*, COUNT(*) AS plays
+                FROM play_history ph
+                INNER JOIN tracks t ON t.id = ph.track_id
+                GROUP BY ph.track_id
+                ORDER BY plays DESC, MAX(ph.played_at) DESC
+                LIMIT 5
+                """
+            ).fetchall()
+            liked_ids = {r["track_id"] for r in conn.execute("SELECT track_id FROM likes").fetchall()}
+
+        total_plays = int(total_row["plays"] or 0) if total_row else 0
+        total_sec = int(total_row["total_sec"] or 0) if total_row else 0
+        top_tracks = []
+        for r in top_track_rows:
+            d = self._row_to_track(r, liked_ids)
+            d["plays"] = int(r["plays"] or 0)
+            top_tracks.append(d)
+
+        return {
+            "total_plays": total_plays,
+            "total_minutes": round(total_sec / 60),
+            "total_hours": round(total_sec / 3600, 1),
+            "likes_count": likes_cnt,
+            "downloads_count": dl_cnt,
+            "streak_days": streak,
+            "active_days": len(days),
+            "top_artists": [
+                {"artist": r["artist"], "plays": int(r["plays"] or 0), "cover_url": r["cover_url"] or ""}
+                for r in top_artist_rows
+            ],
+            "top_tracks": top_tracks,
+        }
 
     def update_playlist(self, playlist_id: str, name: str, description: str) -> dict[str, Any] | None:
         now = time.time()
@@ -1000,6 +1097,7 @@ class Database:
                 "crossfade",
                 "normalize_volume",
                 "censorship_filter",
+                "audio_cache_mb",
                 "autoplay_radio",
                 "theme_color",
                 "dynamic_ambient",
@@ -1113,6 +1211,7 @@ class Database:
             "crossfade": False,
             "normalize_volume": False,
             "censorship_filter": False,
+            "audio_cache_mb": 300,
             "autoplay_radio": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,

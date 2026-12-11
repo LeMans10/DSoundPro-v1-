@@ -9,6 +9,7 @@ import json
 import mimetypes
 mimetypes.add_type("font/woff2", ".woff2")
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -36,6 +37,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .config import (
     COVERS_DIR,
+    DATA_DIR,
     DEFAULT_PORT,
     DOWNLOADS_DIR,
     STATIC_DIR,
@@ -54,10 +56,71 @@ from .security import (
     is_loopback_host,
     is_path_within,
     is_private_lan_url,
+    is_safe_playlist_import_url,
     is_safe_youtube_url,
 )
 
 ensure_directories()
+AUDIO_CACHE_DIR = DATA_DIR / "audio_cache"
+AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _audio_cache_path(track_id: str, censorship_filter: bool) -> Path:
+    safe_key = hashlib.sha256(f"{track_id}:{int(censorship_filter)}".encode("utf-8")).hexdigest()[:32]
+    return AUDIO_CACHE_DIR / f"{safe_key}.m4a"
+
+
+def _audio_cache_stats() -> dict[str, Any]:
+    AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    total = 0
+    count = 0
+    for f in AUDIO_CACHE_DIR.iterdir():
+        if f.is_file() and f.suffix == ".m4a":
+            try:
+                total += f.stat().st_size
+                count += 1
+            except OSError:
+                pass
+    return {"count": count, "bytes": total, "mb": round(total / (1024 * 1024), 1)}
+
+
+def _enforce_audio_cache_lru(max_mb: int) -> None:
+    if max_mb <= 0:
+        return
+    limit_bytes = int(max_mb) * 1024 * 1024
+    files: list[tuple[float, int, Path]] = []
+    total = 0
+    for f in AUDIO_CACHE_DIR.iterdir():
+        if f.is_file() and f.suffix == ".m4a":
+            try:
+                st = f.stat()
+                total += st.st_size
+                files.append((st.st_mtime, st.st_size, f))
+            except OSError:
+                pass
+    if total <= limit_bytes:
+        return
+    files.sort(key=lambda x: x[0])
+    for _mtime, size, path in files:
+        if total <= limit_bytes:
+            break
+        try:
+            path.unlink(missing_ok=True)
+            total -= size
+        except OSError:
+            pass
+
+
+def _clear_audio_cache() -> dict[str, Any]:
+    removed = 0
+    for f in AUDIO_CACHE_DIR.iterdir():
+        if f.is_file() and (f.suffix == ".m4a" or f.suffix == ".part"):
+            try:
+                f.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+    return {"removed": removed, **_audio_cache_stats()}
 
 db = Database()
 engine = MusicEngine(db)
@@ -225,6 +288,10 @@ class PlaylistReorderRequest(BaseModel):
 class PlaylistImportUrlRequest(BaseModel):
     url: str = Field(..., min_length=8, max_length=2048)
     name: str = ""
+
+
+class PlaylistOfflineRequest(BaseModel):
+    enabled: bool = True
 
 
 class SyncPullRequest(BaseModel):
@@ -510,6 +577,23 @@ async def api_stream_track(track_id: str, request: Request, retry: int = Query(0
     if retry:
         engine.invalidate_stream_cache(track_id)
 
+    settings_now = db.get_settings()
+    censorship_filter = bool(settings_now.get("censorship_filter", False))
+    cache_limit_mb = int(settings_now.get("audio_cache_mb", 300) or 0)
+    cache_file = _audio_cache_path(track_id, censorship_filter)
+
+    # 1b. Serve immediately from LRU offline audio cache if available (and not retrying)
+    if not retry and cache_limit_mb > 0 and cache_file.is_file() and cache_file.stat().st_size > 16384:
+        try:
+            os.utime(cache_file, None)
+        except OSError:
+            pass
+        return FileResponse(
+            path=str(cache_file),
+            media_type="audio/mp4",
+            headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=3600", "X-DSound-Cache": "HIT"},
+        )
+
     # 2. Resolve online full-length stream and proxy with HTTP Range support
     try:
         resolved = await engine.resolve_stream(track)
@@ -555,12 +639,61 @@ async def api_stream_track(track_id: str, request: Request, retry: int = Query(0
 
     media_type = upstream.headers.get("content-type") or resolved.get("mime") or "audio/mp4"
 
+    should_cache = False
+    expected_total_bytes = 0
+    if cache_limit_mb > 0 and not cache_file.is_file():
+        if upstream.status_code == 200:
+            should_cache = True
+            expected_total_bytes = int(upstream.headers.get("content-length") or 0)
+        elif upstream.status_code == 206:
+            cr = upstream.headers.get("content-range") or ""
+            m_cr = re.match(r"bytes\s+0-(\d+)/(\d+)", cr)
+            if m_cr and int(m_cr.group(1)) + 1 == int(m_cr.group(2)):
+                should_cache = True
+                expected_total_bytes = int(m_cr.group(2))
+
     async def _body_iter():
+        part_path = cache_file.with_suffix(".part") if should_cache else None
+        fh = None
+        written = 0
+        completed = False
+        if part_path is not None:
+            try:
+                AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                fh = open(part_path, "wb")
+            except OSError:
+                fh = None
         try:
             async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                if fh is not None and chunk:
+                    try:
+                        fh.write(chunk)
+                        written += len(chunk)
+                    except OSError:
+                        try:
+                            fh.close()
+                        except Exception:
+                            pass
+                        fh = None
                 yield chunk
+            completed = True
         finally:
             await upstream.aclose()
+            if fh is not None:
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+            if part_path is not None:
+                ok_size = completed and written > 16384 and (expected_total_bytes == 0 or written >= expected_total_bytes)
+                if ok_size:
+                    try:
+                        part_path.replace(cache_file)
+                        _enforce_audio_cache_lru(cache_limit_mb)
+                    except OSError:
+                        part_path.unlink(missing_ok=True)
+                else:
+                    part_path.unlink(missing_ok=True)
 
     return StreamingResponse(
         _body_iter(),
@@ -768,10 +901,39 @@ async def api_delete_playlist(playlist_id: str) -> dict[str, Any]:
 
 @app.post("/api/playlists/{playlist_id}/tracks")
 async def api_add_playlist_track(playlist_id: str, track: TrackPayload) -> dict[str, Any]:
-    pl = db.add_track_to_playlist(playlist_id, track.model_dump())
+    td = track.model_dump()
+    pl = db.add_track_to_playlist(playlist_id, td)
     if not pl:
         raise HTTPException(status_code=404, detail="Playlist no encontrada.")
-    return {"playlist": pl}
+    auto_queued = False
+    if pl.get("auto_offline"):
+        stored = db.get_track(td.get("id", "")) or td
+        if not stored.get("is_downloaded") and not stored.get("local_path"):
+            st = db.get_settings()
+            downloader.start_download(
+                stored,
+                fmt=st.get("download_format", "mp3"),
+                bitrate=st.get("download_bitrate", "320"),
+            )
+            auto_queued = True
+    return {"playlist": pl, "auto_download_queued": auto_queued}
+
+
+@app.post("/api/playlists/{playlist_id}/offline")
+async def api_playlist_auto_offline(playlist_id: str, payload: PlaylistOfflineRequest) -> dict[str, Any]:
+    pl = db.set_playlist_auto_offline(playlist_id, payload.enabled)
+    if not pl:
+        raise HTTPException(status_code=404, detail="Playlist no encontrada.")
+    queued = 0
+    if payload.enabled:
+        st = db.get_settings()
+        fmt = st.get("download_format", "mp3")
+        br = st.get("download_bitrate", "320")
+        for tr in pl.get("tracks") or []:
+            if not tr.get("is_downloaded") and not tr.get("local_path"):
+                downloader.start_download(tr, fmt=fmt, bitrate=br)
+                queued += 1
+    return {"playlist": pl, "queued_downloads": queued}
 
 
 @app.delete("/api/playlists/{playlist_id}/tracks/{track_id}")
@@ -792,21 +954,25 @@ async def api_reorder_playlist(playlist_id: str, payload: PlaylistReorderRequest
 
 @app.post("/api/playlists/import-url")
 async def api_import_youtube_playlist(payload: PlaylistImportUrlRequest) -> dict[str, Any]:
-    if not is_safe_youtube_url(payload.url):
-        raise HTTPException(status_code=400, detail="Usa una URL válida de YouTube o YouTube Music.")
+    if not is_safe_playlist_import_url(payload.url):
+        raise HTTPException(
+            status_code=400,
+            detail="Usa una URL pública válida de YouTube, Spotify o Deezer.",
+        )
     try:
-        extracted = await engine.extract_youtube_playlist(payload.url, limit=60)
+        extracted = await engine.extract_playlist_from_url(payload.url, limit=60)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"No se pudo importar la playlist: {exc}") from exc
     tracks = extracted.get("tracks") or []
     if not tracks:
         raise HTTPException(status_code=404, detail="No se encontraron canciones en ese enlace.")
+    src_label = extracted.get("source") or "Enlace"
     pl_name = (payload.name or "").strip() or extracted.get("title") or "Playlist Importada"
-    pl = db.create_playlist(pl_name, f"Importada desde YouTube ({len(tracks)} canciones)")
+    pl = db.create_playlist(pl_name, f"Importada desde {src_label} ({len(tracks)} canciones)")
     for t in tracks:
         db.add_track_to_playlist(pl["id"], t)
     full = db.get_playlist(pl["id"]) or pl
-    return {"playlist": full, "imported_count": len(tracks)}
+    return {"playlist": full, "imported_count": len(tracks), "source": src_label}
 
 
 # ------------------------------------------------------------------
@@ -1041,14 +1207,27 @@ async def api_diagnostics(test: int = Query(0)) -> dict[str, Any]:
                 probe = {"catalog_ok": r.status_code == 200, "status_code": r.status_code}
         except Exception as exc:
             probe = {"catalog_ok": False, "error": str(exc)[:120]}
+    cache_st = _audio_cache_stats()
     return {
         "platform": "Desktop",
         "yt_dlp_version": yt_ver,
         "ffmpeg_available": ffmpeg_ok,
         "downloads_count": len(db.get_downloaded_tracks()),
         "lyrics_cached_count": db.get_lyrics_cache_count(),
+        "audio_cache_mb_used": cache_st["mb"],
+        "audio_cache_count": cache_st["count"],
         "probe": probe,
     }
+
+
+@app.get("/api/stats")
+async def api_listening_stats() -> dict[str, Any]:
+    return db.get_listening_stats()
+
+
+@app.post("/api/cache/audio/clear")
+async def api_clear_audio_cache() -> dict[str, Any]:
+    return _clear_audio_cache()
 
 
 @app.post("/api/profiles/{profile_id}/switch")

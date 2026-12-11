@@ -107,6 +107,7 @@ const state = {
     crossfade: false,
     normalize_volume: false,
     censorship_filter: false,
+    audio_cache_mb: 300,
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
   },
@@ -409,6 +410,7 @@ async function syncAllAppData(opts = {}) {
     crossfade: false,
     normalize_volume: false,
     censorship_filter: false,
+    audio_cache_mb: 300,
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
     ...(settingsRes.settings || {}),
@@ -1155,22 +1157,27 @@ async function performSearch(query, mode = state.searchMode) {
 async function renderLibraryView(container) {
   await refreshSidebarAndMeta();
   const histRes = await API.getHistory().catch(() => ({ recently_played: [], most_played: [] }));
+  const statsRes =
+    state.libraryTab === "stats"
+      ? await API.getListeningStats().catch(() => null)
+      : null;
   const recent = histRes.recently_played || [];
   const most = histRes.most_played || [];
   recent.forEach(registerTrack);
   most.forEach(registerTrack);
   state.likedTracks.forEach(registerTrack);
+  if (statsRes?.top_tracks) statsRes.top_tracks.forEach(registerTrack);
 
   let bodyHtml = "";
   if (state.libraryTab === "likes") {
     bodyHtml = state.likedTracks.length
       ? `<div class="track-list">${state.likedTracks.map((t, i) => renderTrackRow(t, i, "likes")).join("")}</div>`
-      : `<div class="empty-state"><p>Aún no tienes canciones en Me Gusta. Toca el corazón ♥ en cualquier canción.</p></div>`;
+      : `<div class="empty-state"><p>Aún no tienes canciones en Me Gusta. Toca el corazón en cualquier canción.</p></div>`;
   } else if (state.libraryTab === "playlists") {
     bodyHtml = `
       <div class="cards-grid">
         <div class="media-card" id="card-create-pl" style="border:1px dashed rgba(var(--accent-rgb),0.5);display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:210px;text-align:center">
-          <div style="width:54px;height:54px;border-radius:50%;background:var(--accent-dim);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:1.8rem;margin-bottom:10px">+</div>
+          <div style="width:54px;height:54px;border-radius:50%;background:var(--accent-dim);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:1.5rem;margin-bottom:10px"><i class="fa-solid fa-plus" aria-hidden="true"></i></div>
           <div class="media-card-title">Crear Playlist</div>
           <div class="media-card-sub">Organiza tu música</div>
         </div>
@@ -1179,15 +1186,64 @@ async function renderLibraryView(container) {
             (pl) => `
           <div class="media-card" data-open-playlist="${esc(pl.id)}">
             <div class="media-card-art" style="background:${safeGradient(pl.cover_gradient)};display:flex;align-items:center;justify-content:center">
-              ${pl.cover_url ? `<img src="${esc(pl.cover_url)}" alt="" />` : `<span style="font-size:3rem;opacity:0.7">♫</span>`}
-              <span class="floating-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg></span>
+              ${pl.cover_url ? `<img src="${esc(pl.cover_url)}" alt="" />` : `<i class="fa-solid fa-music" aria-hidden="true" style="font-size:2.4rem;opacity:0.75"></i>`}
+              <span class="floating-play"><i class="fa-solid fa-play" aria-hidden="true"></i></span>
             </div>
             <div class="media-card-title">${esc(pl.name)}</div>
-            <div class="media-card-sub">${pl.track_count || 0} canciones</div>
+            <div class="media-card-sub">${pl.track_count || 0} canciones${pl.auto_offline ? " • Offline" : ""}</div>
           </div>`
           )
           .join("")}
       </div>`;
+  } else if (state.libraryTab === "stats") {
+    const st = statsRes || { total_plays: 0, total_minutes: 0, total_hours: 0, likes_count: 0, downloads_count: 0, streak_days: 0, top_artists: [], top_tracks: [] };
+    const timeLabel = st.total_hours >= 1 ? `${st.total_hours} h` : `${st.total_minutes} min`;
+    bodyHtml = `
+      <div class="stats-kpi-grid">
+        <div class="stats-kpi-card">
+          <div class="stats-kpi-val">${esc(timeLabel)}</div>
+          <div class="stats-kpi-lbl"><i class="fa-solid fa-headphones" aria-hidden="true"></i> Tiempo escuchado</div>
+        </div>
+        <div class="stats-kpi-card">
+          <div class="stats-kpi-val">${st.total_plays}</div>
+          <div class="stats-kpi-lbl"><i class="fa-solid fa-play" aria-hidden="true"></i> Reproducciones</div>
+        </div>
+        <div class="stats-kpi-card">
+          <div class="stats-kpi-val">${st.streak_days} d</div>
+          <div class="stats-kpi-lbl"><i class="fa-solid fa-fire" aria-hidden="true"></i> Racha diaria</div>
+        </div>
+        <div class="stats-kpi-card">
+          <div class="stats-kpi-val">${st.likes_count}</div>
+          <div class="stats-kpi-lbl"><i class="fa-solid fa-heart" aria-hidden="true"></i> Me Gusta</div>
+        </div>
+      </div>
+      ${
+        st.top_artists.length
+          ? `
+        <h3 class="section-title" style="font-size:1.05rem;margin-bottom:10px">Tus Top Artistas</h3>
+        <div class="stats-artists-row">
+          ${st.top_artists
+            .map(
+              (a, i) => `
+            <div class="stats-artist-pill" data-open-artist-name="${esc(a.artist)}" data-open-artist-id="">
+              <img src="${esc(a.cover_url || FALLBACK_COVER)}" alt="" />
+              <div class="stats-artist-meta">
+                <div class="stats-artist-name">#${i + 1} ${esc(a.artist)}</div>
+                <div class="stats-artist-plays">${a.plays} reproducciones</div>
+              </div>
+            </div>`
+            )
+            .join("")}
+        </div>`
+          : ""
+      }
+      <h3 class="section-title" style="font-size:1.05rem;margin-bottom:10px">Tus Canciones Más Repetidas</h3>
+      ${
+        st.top_tracks.length
+          ? `<div class="track-list">${st.top_tracks.map((t, i) => renderTrackRow(t, i, "statsTop")).join("")}</div>`
+          : `<div class="empty-state"><p>Escucha algunas canciones para ver tu resumen musical aquí.</p></div>`
+      }
+    `;
   } else {
     bodyHtml = `
       ${
@@ -1208,19 +1264,20 @@ async function renderLibraryView(container) {
     <div class="section-head">
       <h1 class="greeting-title">Tu Biblioteca</h1>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="pill-btn ghost-pill" id="btn-lib-import-yt">📺 Importar de YouTube</button>
-        <button class="pill-btn accent-pill" id="btn-lib-new-pl">+ Nueva Playlist</button>
+        <button class="pill-btn ghost-pill" id="btn-lib-import-yt"><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Importar (Spotify / Deezer / YT)</button>
+        <button class="pill-btn accent-pill" id="btn-lib-new-pl"><i class="fa-solid fa-plus" aria-hidden="true"></i> Nueva Playlist</button>
       </div>
     </div>
     <div class="sub-tabs">
       <button class="sub-tab ${state.libraryTab === "likes" ? "active" : ""}" data-lib-tab="likes">Me Gusta (${state.likedTracks.length})</button>
       <button class="sub-tab ${state.libraryTab === "playlists" ? "active" : ""}" data-lib-tab="playlists">Playlists (${state.playlists.length})</button>
       <button class="sub-tab ${state.libraryTab === "history" ? "active" : ""}" data-lib-tab="history">Historial</button>
+      <button class="sub-tab ${state.libraryTab === "stats" ? "active" : ""}" data-lib-tab="stats"><i class="fa-solid fa-fire" aria-hidden="true"></i> Resumen</button>
     </div>
     ${bodyHtml}
   `;
 
-  state._tempLists = { likes: state.likedTracks, most, history: recent };
+  state._tempLists = { likes: state.likedTracks, most, history: recent, statsTop: statsRes?.top_tracks || [] };
   const impYt = $("#btn-lib-import-yt", container);
   if (impYt) impYt.onclick = openImportYoutubePlaylistModal;
   const newPl = $("#btn-lib-new-pl", container);
@@ -1311,8 +1368,12 @@ async function renderPlaylistView(container, playlistId) {
           <h1 class="hero-title">${esc(pl.name)}</h1>
           <p class="hero-desc">${esc(pl.description || "Tu playlist personalizada en DSoundPro")} • ${tracks.length} canciones</p>
           <div class="hero-actions">
-            <button class="pill-btn accent-pill" id="btn-pl-play">▶ Reproducir</button>
-            ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-pl-dl-all"><i class="fa-solid fa-download" aria-hidden="true"></i> Descargar Playlist (MP3)</button>` : ""}
+            <button class="pill-btn accent-pill" id="btn-pl-play"><i class="fa-solid fa-play" aria-hidden="true"></i> Reproducir</button>
+            <button class="pill-btn ghost-pill ${pl.auto_offline ? "offline-on" : ""}" id="btn-pl-offline" title="Descarga automáticamente cualquier canción en esta playlist">
+              <i class="fa-solid ${pl.auto_offline ? "fa-circle-check" : "fa-download"}" aria-hidden="true"></i>
+              <span>${pl.auto_offline ? "Disponible sin conexión" : "Sincronizar offline"}</span>
+            </button>
+            ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-pl-dl-all"><i class="fa-solid fa-download" aria-hidden="true"></i> Descargar (MP3)</button>` : ""}
             <button class="pill-btn ghost-pill" id="btn-pl-edit"><i class="fa-solid fa-pen" aria-hidden="true"></i> Editar</button>
             <button class="pill-btn danger-pill" id="btn-pl-delete">Eliminar</button>
           </div>
@@ -1342,6 +1403,29 @@ async function renderPlaylistView(container, playlistId) {
     };
     const dlBtn = $("#btn-pl-dl-all", container);
     if (dlBtn) dlBtn.onclick = () => downloadBatch(shown);
+
+    const offBtn = $("#btn-pl-offline", container);
+    if (offBtn) {
+      offBtn.onclick = async () => {
+        const nextVal = !Boolean(pl.auto_offline);
+        triggerHaptic("confirm");
+        try {
+          const res = await API.setPlaylistAutoOffline(pl.id, nextVal);
+          pl.auto_offline = Boolean(res?.playlist?.auto_offline);
+          drawPlaylist();
+          await refreshSidebarAndMeta();
+          if (pl.auto_offline) {
+            const q = Number(res?.queued_downloads || 0);
+            if (q > 0) startDownloadPoller();
+            showToast(q > 0 ? `Offline activado: descargando ${q} pista(s)...` : "Playlist disponible sin conexión");
+          } else {
+            showToast("Sincronización offline automática desactivada");
+          }
+        } catch (err) {
+          showToast(`Error: ${err.message}`);
+        }
+      };
+    }
 
     $("#btn-pl-edit", container).onclick = () => openEditPlaylistModal(pl);
     $("#btn-pl-delete", container).onclick = async () => {
@@ -1894,18 +1978,40 @@ async function renderSettingsView(container) {
             <option value="128" ${state.settings.download_bitrate === "128" ? "selected" : ""}>128 kbps (Ligero)</option>
           </select>
         </div>
+
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Caché inteligente de audio (LRU)</div>
+            <div class="settings-row-sub">Guarda automáticamente las pistas reproducidas para ahorrar datos y evitar cortes sin señal.</div>
+          </div>
+          <select id="set-audio-cache-mb" class="styled-select">
+            <option value="0" ${Number(state.settings.audio_cache_mb ?? 300) === 0 ? "selected" : ""}>Desactivado</option>
+            <option value="150" ${Number(state.settings.audio_cache_mb ?? 300) === 150 ? "selected" : ""}>150 MB</option>
+            <option value="300" ${Number(state.settings.audio_cache_mb ?? 300) === 300 ? "selected" : ""}>300 MB (Recomendado)</option>
+            <option value="500" ${Number(state.settings.audio_cache_mb ?? 300) === 500 ? "selected" : ""}>500 MB</option>
+            <option value="1000" ${Number(state.settings.audio_cache_mb ?? 300) === 1000 ? "selected" : ""}>1 GB</option>
+          </select>
+        </div>
       </section>
 
       <section class="settings-card ${activeSettingsTab === "system" ? "" : "settings-panel-hidden"}" data-settings-panel="system">
         <div class="settings-card-head">
           <h2>Estado del Motor (Diagnóstico)</h2>
-          <p>Salud del motor de audio, descargas y caché offline de letras.</p>
+          <p>Salud del motor de audio, descargas y caché offline de letras y audio.</p>
         </div>
         <div class="taste-stats-row" style="margin-bottom:12px">
           <span>Plataforma: <strong>${esc(diagRes?.platform || "Local")}</strong></span>
           <span>yt-dlp: <strong>${esc(diagRes?.yt_dlp_version || "—")}</strong></span>
           <span>Descargas locales: <strong>${diagRes?.downloads_count ?? state.downloadedTracks.length}</strong></span>
           <span>Letras offline: <strong>${diagRes?.lyrics_cached_count ?? 0}</strong></span>
+          <span id="diag-cache-stat">Caché audio: <strong>${diagRes?.audio_cache_mb_used ?? 0} MB (${diagRes?.audio_cache_count ?? 0})</strong></span>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Limpiar caché temporal de audio</div>
+            <div class="settings-row-sub">Libera espacio sin borrar tus descargas MP3 ni playlists.</div>
+          </div>
+          <button class="pill-btn ghost-pill" id="btn-clear-audio-cache"><i class="fa-solid fa-trash" aria-hidden="true"></i> Limpiar caché</button>
         </div>
         <div class="settings-row">
           <div class="settings-row-meta">
@@ -2049,6 +2155,30 @@ async function renderSettingsView(container) {
     showToast(nextVal ? "Censura activada: se priorizarán versiones Clean" : "Censura desactivada: reproducción sin censura");
     API.saveSettings({ censorship_filter: nextVal }).catch(() => {});
   };
+
+  const cacheSel = $("#set-audio-cache-mb", container);
+  if (cacheSel) {
+    cacheSel.onchange = () => {
+      const val = Number(cacheSel.value);
+      state.settings.audio_cache_mb = val;
+      API.saveSettings({ audio_cache_mb: val }).catch(() => {});
+      showToast(val > 0 ? `Caché de audio ajustado a ${val} MB` : "Caché de audio desactivado");
+    };
+  }
+
+  const clrCacheBtn = $("#btn-clear-audio-cache", container);
+  if (clrCacheBtn) {
+    clrCacheBtn.onclick = async () => {
+      try {
+        const res = await API.clearAudioCache();
+        const stEl = $("#diag-cache-stat", container);
+        if (stEl) stEl.innerHTML = `Caché audio: <strong>${res.mb ?? 0} MB (${res.count ?? 0})</strong>`;
+        showToast(`Caché limpiado (${res.removed || 0} archivo(s))`);
+      } catch (err) {
+        showToast(`Error: ${err.message}`);
+      }
+    };
+  }
 
   const probeBtn = $("#btn-diag-probe", container);
   if (probeBtn) {
@@ -3514,10 +3644,14 @@ function renderLyricsInto(container) {
   if (state.lyrics.synced.length) {
     container.innerHTML = `
       <div class="lyrics-container">
+        <div class="lyrics-hint-bar">
+          <i class="fa-solid fa-microphone-lines" aria-hidden="true"></i>
+          <span>Toca cualquier verso para saltar a ese momento</span>
+        </div>
         ${state.lyrics.synced
           .map(
             (l, i) => `
-          <div class="lyric-line ${i === state.activeLyricIdx ? "active" : ""}" data-lrc-idx="${i}" data-lrc-time="${l.time}">
+          <div class="lyric-line ${i === state.activeLyricIdx ? "active" : ""}" data-lrc-idx="${i}" data-lrc-time="${l.time}" role="button" tabindex="0">
             ${esc(l.text)}
           </div>`
           )
@@ -3716,16 +3850,16 @@ function openCreatePlaylistModal() {
 function openImportYoutubePlaylistModal() {
   openModal(`
     <div class="modal-header">
-      <h3>Importar Playlist de YouTube</h3>
+      <h3>Importar Playlist por Enlace</h3>
       <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
     </div>
     <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
-      Pega el enlace de cualquier playlist pública de YouTube o YouTube Music (hasta 100 canciones).
+      Pega el enlace público de cualquier playlist o álbum de <strong>Spotify</strong>, <strong>Deezer</strong> o <strong>YouTube / YouTube Music</strong> (hasta 60 canciones).
     </p>
     <form id="form-import-yt-pl">
       <div class="form-field">
-        <label>URL de Playlist de YouTube</label>
-        <input type="url" id="yt-pl-url" required placeholder="https://www.youtube.com/playlist?list=..." />
+        <label>URL de Spotify, Deezer o YouTube</label>
+        <input type="url" id="yt-pl-url" required placeholder="https://open.spotify.com/playlist/... o deezer.com o youtube.com" />
       </div>
       <div class="form-field">
         <label>Nombre personalizado (opcional)</label>
@@ -4911,7 +5045,14 @@ function bindGlobalEvents() {
 
     const lrcLine = e.target.closest("[data-lrc-time]");
     if (lrcLine) {
-      audio.currentTime = Number(lrcLine.dataset.lrcTime) || 0;
+      const targetSec = Number(lrcLine.dataset.lrcTime) || 0;
+      triggerHaptic("tick");
+      audio.currentTime = targetSec;
+      if (audio.paused && state.currentTrack && audio.src) {
+        audio.play().catch(() => {});
+      }
+      syncActiveLyric(targetSec);
+      audioEngine.syncPlaybackNotification(state.currentTrack, !audio.paused);
       return;
     }
 

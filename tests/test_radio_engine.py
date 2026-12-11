@@ -733,6 +733,106 @@ class TestRadioEngine(unittest.TestCase):
             self.assertEqual(mid1, mid2)
             mapp.db.close()
 
+    def test_blockC_features_and_parity(self) -> None:
+        import os
+        import time
+
+        # 1. Multi-platform safe playlist import URL allowlist (YouTube, Spotify, Deezer)
+        self.assertTrue(security.is_safe_playlist_import_url("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"))
+        self.assertTrue(security.is_safe_playlist_import_url("https://open.spotify.com/album/4LH4d3cOWNNsVw41Gqt2kv"))
+        self.assertTrue(security.is_safe_playlist_import_url("https://www.deezer.com/playlist/908622995"))
+        self.assertTrue(security.is_safe_playlist_import_url("https://www.youtube.com/playlist?list=PL12345"))
+        self.assertFalse(security.is_safe_playlist_import_url("http://127.0.0.1:8765/playlist/1"))
+        self.assertFalse(security.is_safe_playlist_import_url("https://evil.example.com/playlist/123"))
+        self.assertFalse(security.is_safe_playlist_import_url("file:///etc/passwd"))
+
+        # 2. Desktop DB: audio_cache_mb default & save, listening stats, auto_offline playlists
+        self.assertEqual(self.db.get_settings()["audio_cache_mb"], 300)
+        self.assertEqual(self.db.save_settings({"audio_cache_mb": 500})["audio_cache_mb"], 500)
+
+        t1 = _mk_track("dz_stat_1", "Daft Punk", "Instant Crush")
+        t2 = _mk_track("dz_stat_2", "Tame Impala", "Let It Happen")
+        self.db.record_play(t1)
+        self.db.record_play(t1)
+        self.db.record_play(t2)
+        self.db.toggle_like(t1)
+        stats = self.db.get_listening_stats()
+        self.assertEqual(stats["total_plays"], 3)
+        self.assertGreaterEqual(stats["total_minutes"], 10)
+        self.assertGreaterEqual(stats["streak_days"], 1)
+        self.assertEqual(stats["likes_count"], 1)
+        self.assertEqual(stats["top_artists"][0]["artist"], "Daft Punk")
+        self.assertEqual(stats["top_tracks"][0]["id"], "dz_stat_1")
+
+        pl = self.db.create_playlist("Offline Mix", "Auto sync test")
+        self.assertFalse(bool(pl.get("auto_offline")))
+        updated_pl = self.db.set_playlist_auto_offline(pl["id"], True)
+        self.assertTrue(bool(updated_pl["auto_offline"]))
+        self.assertTrue(bool(self.db.get_playlist(pl["id"])["auto_offline"]))
+
+        # 3. Desktop LRU audio cache enforcement & clear
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cache_tmp:
+            cache_dir = Path(cache_tmp)
+            f_old = cache_dir / "old_track.m4a"
+            f_new = cache_dir / "new_track.m4a"
+            f_old.write_bytes(b"A" * 700_000)
+            f_new.write_bytes(b"B" * 700_000)
+            now = time.time()
+            os.utime(f_old, (now - 100, now - 100))
+            os.utime(f_new, (now, now))
+            with patch.object(server, "AUDIO_CACHE_DIR", cache_dir):
+                server._enforce_audio_cache_lru(1)  # 1 MB max -> must evict oldest
+                self.assertFalse(f_old.exists())
+                self.assertTrue(f_new.exists())
+                st = server._audio_cache_stats()
+                self.assertEqual(st["count"], 1)
+                self.assertEqual(st["bytes"], 700_000)
+                cleared = server._clear_audio_cache()
+                self.assertEqual(cleared["removed"], 1)
+                self.assertEqual(server._audio_cache_stats()["count"], 0)
+
+        # 4. Desktop FastAPI endpoints: /api/stats, /api/cache/audio/clear, /api/playlists/{id}/offline, /api/diagnostics
+        with patch.object(server, "db", self.db), patch.object(server, "engine", self.engine):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cache_tmp:
+                with patch.object(server, "AUDIO_CACHE_DIR", Path(cache_tmp)):
+                    client = TestClient(server.app)
+                    r_stats = client.get("/api/stats")
+                    self.assertEqual(r_stats.status_code, 200)
+                    self.assertEqual(r_stats.json()["total_plays"], 3)
+
+                    r_off = client.post(f"/api/playlists/{pl['id']}/offline", json={"enabled": True})
+                    self.assertEqual(r_off.status_code, 200)
+                    self.assertTrue(r_off.json()["playlist"]["auto_offline"])
+
+                    r_clr = client.post("/api/cache/audio/clear")
+                    self.assertEqual(r_clr.status_code, 200)
+                    self.assertIn("removed", r_clr.json())
+
+                    r_diag = client.get("/api/diagnostics")
+                    self.assertEqual(r_diag.status_code, 200)
+                    self.assertIn("audio_cache_mb_used", r_diag.json())
+                    self.assertIn("audio_cache_count", r_diag.json())
+
+        # 5. Android MobileDB parity for stats, auto_offline, and audio_cache_mb
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            mdb = mobile_backend.MobileDB(Path(tmpdir) / "mob_blockC.db")
+            self.assertEqual(mdb.get_settings()["audio_cache_mb"], 300)
+            self.assertEqual(mdb.save_settings({"audio_cache_mb": 200})["audio_cache_mb"], 200)
+            mdb.record_play(t1)
+            mdb.record_play(t2)
+            mstats = mdb.get_listening_stats()
+            self.assertEqual(mstats["total_plays"], 2)
+            self.assertGreaterEqual(mstats["streak_days"], 1)
+            mpl = mdb.create_playlist("Mobile Offline", "")
+            updated_mpl = mdb.set_playlist_auto_offline(mpl["id"], True)
+            self.assertTrue(bool(updated_mpl["auto_offline"]))
+            mdb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

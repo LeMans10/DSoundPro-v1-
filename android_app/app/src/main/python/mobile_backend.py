@@ -773,11 +773,15 @@ class MobileDB:
                 );
                 """
             )
+            try:
+                c.execute("ALTER TABLE playlists ADD COLUMN auto_offline INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
             cnt = c.execute("SELECT COUNT(*) FROM playlists").fetchone()[0]
             if cnt == 0:
                 now = time.time()
                 c.executemany(
-                    "INSERT OR IGNORE INTO playlists VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO playlists (id, name, description, cover_gradient, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
                     [
                         ("pl-mix-movil", "Mi Mix Diario", "Tus canciones favoritas en el celular.", "linear-gradient(135deg, #1ed760 0%, #0e7a57 100%)", now, now),
                         ("pl-chill-movil", "Modo Enfoque & Chill", "Música relajante para cualquier momento.", "linear-gradient(135deg, #6366f1 0%, #3b0764 100%)", now, now),
@@ -941,6 +945,7 @@ class MobileDB:
                 ).fetchone()
                 pl["track_count"] = st["cnt"] if st else 0
                 pl["cover_url"] = (st["cov"] or "") if st else ""
+                pl["auto_offline"] = bool(pl.get("auto_offline"))
                 tids = c.execute(
                     "SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY position ASC",
                     (pl["id"],),
@@ -963,8 +968,91 @@ class MobileDB:
             tracks = [self._row_to_track(x, lk) for x in trows]
             pl["tracks"] = tracks
             pl["track_count"] = len(tracks)
+            pl["auto_offline"] = bool(pl.get("auto_offline"))
             pl["cover_url"] = next((t["cover_url"] for t in tracks if t.get("cover_url")), "")
             return pl
+
+    def set_playlist_auto_offline(self, pid: str, enabled: bool) -> dict[str, Any] | None:
+        with _DB_LOCK, self._conn() as c:
+            cur = c.execute(
+                "UPDATE playlists SET auto_offline=?, updated_at=? WHERE id=?",
+                (1 if enabled else 0, time.time(), pid),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_playlist(pid)
+
+    def get_listening_stats(self) -> dict[str, Any]:
+        with _DB_LOCK, self._conn() as c:
+            tot = c.execute(
+                """
+                SELECT COUNT(*) AS plays,
+                       COALESCE(SUM(CASE WHEN t.duration > 0 THEN t.duration ELSE 195 END), 0) AS total_sec
+                FROM play_history ph
+                LEFT JOIN tracks t ON t.id = ph.track_id
+                """
+            ).fetchone()
+            likes_cnt = int(c.execute("SELECT COUNT(*) FROM likes").fetchone()[0])
+            dl_cnt = int(c.execute("SELECT COUNT(*) FROM tracks WHERE is_downloaded=1 AND local_path != ''").fetchone()[0])
+            day_rows = c.execute(
+                "SELECT DISTINCT date(played_at, 'unixepoch', 'localtime') AS d FROM play_history ORDER BY d DESC"
+            ).fetchall()
+
+            import datetime as _dt
+            days = [str(r["d"]) for r in day_rows if r["d"]]
+            streak = 0
+            if days:
+                today = _dt.date.today()
+                cursor = today
+                day_set = set(days)
+                if cursor.isoformat() not in day_set and (today - _dt.timedelta(days=1)).isoformat() in day_set:
+                    cursor = today - _dt.timedelta(days=1)
+                while cursor.isoformat() in day_set:
+                    streak += 1
+                    cursor -= _dt.timedelta(days=1)
+
+            top_art = c.execute(
+                """
+                SELECT t.artist, COUNT(*) AS plays,
+                       MAX(CASE WHEN t.cover_url != '' THEN t.cover_url ELSE '' END) AS cover_url
+                FROM play_history ph
+                INNER JOIN tracks t ON t.id = ph.track_id
+                WHERE t.artist != ''
+                GROUP BY LOWER(t.artist)
+                ORDER BY plays DESC
+                LIMIT 5
+                """
+            ).fetchall()
+            top_tr = c.execute(
+                """
+                SELECT t.*, COUNT(*) AS plays
+                FROM play_history ph
+                INNER JOIN tracks t ON t.id = ph.track_id
+                GROUP BY ph.track_id
+                ORDER BY plays DESC, MAX(ph.played_at) DESC
+                LIMIT 5
+                """
+            ).fetchall()
+            lk = self.get_liked_ids()
+
+        total_plays = int(tot["plays"] or 0) if tot else 0
+        total_sec = int(tot["total_sec"] or 0) if tot else 0
+        top_tracks = []
+        for r in top_tr:
+            d = self._row_to_track(r, lk)
+            d["plays"] = int(r["plays"] or 0)
+            top_tracks.append(d)
+        return {
+            "total_plays": total_plays,
+            "total_minutes": round(total_sec / 60),
+            "total_hours": round(total_sec / 3600, 1),
+            "likes_count": likes_cnt,
+            "downloads_count": dl_cnt,
+            "streak_days": streak,
+            "active_days": len(days),
+            "top_artists": [{"artist": r["artist"], "plays": int(r["plays"] or 0), "cover_url": r["cover_url"] or ""} for r in top_art],
+            "top_tracks": top_tracks,
+        }
 
     def create_playlist(self, name: str, desc: str = "") -> dict[str, Any]:
         pid = f"pl-{uuid.uuid4().hex[:10]}"
@@ -975,7 +1063,10 @@ class MobileDB:
             "linear-gradient(135deg, #06b6d4 0%, #1d4ed8 100%)",
         ]
         with _DB_LOCK, self._conn() as c:
-            c.execute("INSERT INTO playlists VALUES (?, ?, ?, ?, ?, ?)", (pid, name.strip() or "Playlist", desc.strip(), grads[int(now) % len(grads)], now, now))
+            c.execute(
+                "INSERT INTO playlists (id, name, description, cover_gradient, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (pid, name.strip() or "Playlist", desc.strip(), grads[int(now) % len(grads)], now, now),
+            )
         return self.get_playlist(pid)  # type: ignore[return-value]
 
     def update_playlist(self, pid: str, name: str, desc: str) -> dict[str, Any] | None:
@@ -1190,7 +1281,7 @@ class MobileDB:
             raise ValueError("Archivo inválido")
         st = payload.get("settings")
         if isinstance(st, dict) and st:
-            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "normalize_volume", "censorship_filter", "autoplay_radio", "theme_color", "dynamic_ambient"}
+            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "normalize_volume", "censorship_filter", "audio_cache_mb", "autoplay_radio", "theme_color", "dynamic_ambient"}
             flt = {k: v for k, v in st.items() if k in allowed}
             if flt:
                 self.save_settings(flt)
@@ -1257,6 +1348,7 @@ class MobileDB:
             "crossfade": False,
             "normalize_volume": False,
             "censorship_filter": False,
+            "audio_cache_mb": 300,
             "autoplay_radio": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,
@@ -1314,7 +1406,8 @@ class MobileAppState:
         self.downloads_dir = files_dir / "downloads"
         self.uploads_dir = files_dir / "uploads"
         self.covers_dir = files_dir / "covers"
-        for d in (self.downloads_dir, self.uploads_dir, self.covers_dir):
+        self.audio_cache_dir = files_dir / "audio_cache"
+        for d in (self.downloads_dir, self.uploads_dir, self.covers_dir, self.audio_cache_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.db = MobileDB(files_dir / "dsoundpro.db")
         self.bridge = bridge
@@ -1325,6 +1418,59 @@ class MobileAppState:
         self.radio_cache: dict[str, dict[str, Any]] = {}
         self.for_you_cache: dict[str, Any] = {}
         self.jobs: dict[str, dict[str, Any]] = {}
+
+    def audio_cache_path(self, tid: str, censorship_filter: bool) -> Path:
+        key = hashlib.sha256(f"{tid}:{int(censorship_filter)}".encode("utf-8")).hexdigest()[:32]
+        return self.audio_cache_dir / f"{key}.m4a"
+
+    def audio_cache_stats(self) -> dict[str, Any]:
+        self.audio_cache_dir.mkdir(parents=True, exist_ok=True)
+        total, count = 0, 0
+        for f in self.audio_cache_dir.iterdir():
+            if f.is_file() and f.suffix == ".m4a":
+                try:
+                    total += f.stat().st_size
+                    count += 1
+                except OSError:
+                    pass
+        return {"count": count, "bytes": total, "mb": round(total / (1024 * 1024), 1)}
+
+    def enforce_audio_cache_lru(self, max_mb: int) -> None:
+        if max_mb <= 0:
+            return
+        limit_bytes = int(max_mb) * 1024 * 1024
+        files = []
+        total = 0
+        for f in self.audio_cache_dir.iterdir():
+            if f.is_file() and f.suffix == ".m4a":
+                try:
+                    st = f.stat()
+                    total += st.st_size
+                    files.append((st.st_mtime, st.st_size, f))
+                except OSError:
+                    pass
+        if total <= limit_bytes:
+            return
+        files.sort(key=lambda x: x[0])
+        for _mt, sz, p in files:
+            if total <= limit_bytes:
+                break
+            try:
+                p.unlink(missing_ok=True)
+                total -= sz
+            except OSError:
+                pass
+
+    def clear_audio_cache(self) -> dict[str, Any]:
+        removed = 0
+        for f in self.audio_cache_dir.iterdir():
+            if f.is_file() and f.suffix in (".m4a", ".part"):
+                try:
+                    f.unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    pass
+        return {"removed": removed, **self.audio_cache_stats()}
 
     def invalidate_radio_caches(self) -> None:
         self.radio_cache.clear()
@@ -1866,7 +2012,86 @@ class MobileAppState:
                 if " - " in raw and len(raw.split(" - ", 1)[0]) < 45:
                     artist, title = [p.strip() for p in raw.split(" - ", 1)]
                 tracks.append({"id": f"yt_{vid}", "title": title, "artist": artist, "album": info.get("title") or "YouTube Playlist", "duration": int(e.get("duration") or 0), "cover_url": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", "source": "youtube", "youtube_id": vid, "preview_url": ""})
-            return {"title": (info.get("title") or "Playlist de YouTube").strip()[:90], "tracks": tracks}
+            return {"title": (info.get("title") or "Playlist de YouTube").strip()[:90], "source": "YouTube", "tracks": tracks}
+
+    def extract_playlist_from_url(self, url: str, limit: int = 60) -> dict[str, Any]:
+        raw = (url or "").strip()
+        lower = raw.lower()
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").strip().lower()
+        if parsed.scheme.lower() != "https":
+            raise ValueError("Usa una URL HTTPS válida de YouTube, Spotify o Deezer.")
+
+        if host in {"deezer.com", "www.deezer.com", "deezer.page.link"}:
+            resolved_url = raw
+            if host == "deezer.page.link":
+                try:
+                    r = self.session.get(raw, allow_redirects=True, timeout=8)
+                    resolved_url = str(r.url)
+                except Exception:
+                    pass
+            m_pl = re.search(r"/playlist/(\d+)", resolved_url)
+            m_al = re.search(r"/album/(\d+)", resolved_url)
+            if m_pl:
+                d = self._dz_get(f"/playlist/{m_pl.group(1)}", {"limit": limit})
+                if not d or d.get("error"):
+                    raise RuntimeError("No se pudo leer esa playlist pública de Deezer.")
+                items = ((d.get("tracks") or {}).get("data") or [])[:limit]
+                return {"title": str(d.get("title") or "Playlist de Deezer"), "source": "Deezer", "tracks": [self._norm_dz(x) for x in items if isinstance(x, dict)]}
+            if m_al:
+                d = self._dz_get(f"/album/{m_al.group(1)}")
+                if not d or d.get("error"):
+                    raise RuntimeError("No se pudo leer ese álbum de Deezer.")
+                items = ((d.get("tracks") or {}).get("data") or [])[:limit]
+                cov = d.get("cover_xl") or d.get("cover_big") or ""
+                alb_title = str(d.get("title") or "Álbum de Deezer")
+                out = []
+                for x in items:
+                    if not isinstance(x, dict):
+                        continue
+                    nt = self._norm_dz(x)
+                    if not nt.get("cover_url"):
+                        nt["cover_url"] = cov
+                    if not nt.get("album"):
+                        nt["album"] = alb_title
+                    out.append(nt)
+                return {"title": alb_title, "source": "Deezer", "tracks": out}
+            raise RuntimeError("Enlace de Deezer no reconocido.")
+
+        if host in {"open.spotify.com", "play.spotify.com"}:
+            m_sp = re.search(r"/(playlist|album)/([A-Za-z0-9]+)", raw)
+            if not m_sp:
+                raise RuntimeError("Usa un enlace público de playlist o álbum de Spotify.")
+            kind, sp_id = m_sp.group(1), m_sp.group(2)
+            resp = self.session.get(f"https://open.spotify.com/embed/{kind}/{sp_id}", timeout=12)
+            if resp.status_code != 200:
+                raise RuntimeError("Spotify no devolvió la playlist (verifica que sea pública).")
+            m_nd = re.search(r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', resp.text, re.S)
+            if not m_nd:
+                raise RuntimeError("No se pudieron leer las pistas desde Spotify.")
+            payload = json.loads(m_nd.group(1))
+            entity = (((payload.get("props") or {}).get("pageProps") or {}).get("state") or {}).get("data", {}).get("entity", {})
+            pl_title = str(entity.get("name") or entity.get("title") or f"Spotify {kind.title()}")
+            raw_list = (entity.get("trackList") or [])[:limit]
+            if not raw_list:
+                raise RuntimeError("La playlist de Spotify está vacía o es privada.")
+            tracks = []
+            for item in raw_list:
+                if not isinstance(item, dict):
+                    continue
+                t_name = str(item.get("title") or "").strip()
+                t_art = str(item.get("subtitle") or "").strip()
+                if not t_name:
+                    continue
+                q = f"{t_art} {t_name}".strip()
+                dz = self._dz_get("/search/track", {"q": q, "limit": 2})
+                if dz and dz.get("data"):
+                    tracks.append(self._norm_dz(dz["data"][0]))
+                else:
+                    tracks.append({"id": _make_id("sp", f"{t_art}-{t_name}"), "title": t_name, "artist": t_art or "Artista", "album": pl_title, "duration": int((item.get("duration") or 0) // 1000), "cover_url": "", "source": "online", "youtube_id": "", "preview_url": ""})
+            return {"title": pl_title, "source": "Spotify", "tracks": tracks}
+
+        return self.extract_youtube_playlist(raw, limit=limit)
 
     def get_lyrics(self, track: dict[str, Any]) -> dict[str, Any]:
         tid = str(track["id"])
@@ -2270,14 +2495,19 @@ class DSoundHandler(BaseHTTPRequestHandler):
                     probe = {"catalog_ok": r.status_code == 200, "status_code": r.status_code}
                 except Exception as exc:
                     probe = {"catalog_ok": False, "error": str(exc)[:120]}
+            cache_st = APP.audio_cache_stats()
             return self._send_json({
                 "platform": "Android",
                 "yt_dlp_version": yt_ver,
                 "ffmpeg_available": False,
                 "downloads_count": len(APP.db.get_downloads()),
                 "lyrics_cached_count": APP.db.get_lyrics_cache_count(),
+                "audio_cache_mb_used": cache_st["mb"],
+                "audio_cache_count": cache_st["count"],
                 "probe": probe,
             })
+        if path == "/api/stats":
+            return self._send_json(APP.db.get_listening_stats())
         if path == "/api/settings":
             return self._send_json({"settings": APP.db.get_settings()})
         if path == "/api/network/info":
@@ -2323,6 +2553,16 @@ class DSoundHandler(BaseHTTPRequestHandler):
                 return self._serve_file_with_range(lp_obj)
         if retry:
             APP.invalidate_stream_cache(tid)
+        st_now = APP.db.get_settings()
+        cens_flag = bool(st_now.get("censorship_filter", False))
+        cache_limit_mb = int(st_now.get("audio_cache_mb", 300) or 0)
+        cache_file = APP.audio_cache_path(tid, cens_flag)
+        if not retry and cache_limit_mb > 0 and cache_file.is_file() and cache_file.stat().st_size > 16384:
+            try:
+                os.utime(cache_file, None)
+            except OSError:
+                pass
+            return self._serve_file_with_range(cache_file)
         try:
             resolved = APP.resolve_stream(track)
         except Exception as exc:
@@ -2351,14 +2591,63 @@ class DSoundHandler(BaseHTTPRequestHandler):
                 if up.headers.get(h):
                     self.send_header(h, up.headers[h])
             self.end_headers()
+
+            should_cache = False
+            expected_total = 0
+            if cache_limit_mb > 0 and not cache_file.is_file():
+                if up.status_code == 200:
+                    should_cache = True
+                    expected_total = int(up.headers.get("Content-Length") or 0)
+                elif up.status_code == 206:
+                    cr = up.headers.get("Content-Range") or ""
+                    m_cr = re.match(r"bytes\s+0-(\d+)/(\d+)", cr)
+                    if m_cr and int(m_cr.group(1)) + 1 == int(m_cr.group(2)):
+                        should_cache = True
+                        expected_total = int(m_cr.group(2))
+
+            part_path = cache_file.with_suffix(".part") if should_cache else None
+            fh = None
+            written = 0
+            completed = False
+            if part_path is not None:
+                try:
+                    APP.audio_cache_dir.mkdir(parents=True, exist_ok=True)
+                    fh = open(part_path, "wb")
+                except OSError:
+                    fh = None
             try:
                 for chunk in up.iter_content(chunk_size=65536):
                     if chunk:
+                        if fh is not None:
+                            try:
+                                fh.write(chunk)
+                                written += len(chunk)
+                            except OSError:
+                                try:
+                                    fh.close()
+                                except Exception:
+                                    pass
+                                fh = None
                         self.wfile.write(chunk)
+                completed = True
             except (BrokenPipeError, ConnectionResetError):
                 pass
             finally:
                 up.close()
+                if fh is not None:
+                    try:
+                        fh.close()
+                    except Exception:
+                        pass
+                if part_path is not None:
+                    if completed and written > 16384 and (expected_total == 0 or written >= expected_total):
+                        try:
+                            part_path.replace(cache_file)
+                            APP.enforce_audio_cache_lru(cache_limit_mb)
+                        except OSError:
+                            part_path.unlink(missing_ok=True)
+                    else:
+                        part_path.unlink(missing_ok=True)
         except Exception as exc:
             try:
                 self._send_json({"detail": str(exc)}, 502)
@@ -2400,19 +2689,22 @@ class DSoundHandler(BaseHTTPRequestHandler):
                         pass
                 threading.Thread(target=_bg_pf, args=(saved,), daemon=True).start()
             return self._send_json({"prefetching": True, "track_id": saved["id"]})
+        if path == "/api/cache/audio/clear":
+            return self._send_json(APP.clear_audio_cache())
         if path == "/api/playlists/import-url":
             try:
-                ext = APP.extract_youtube_playlist(body.get("url") or "", limit=60)
+                ext = APP.extract_playlist_from_url(body.get("url") or "", limit=60)
             except Exception as exc:
                 return self._send_json({"detail": str(exc)}, 400)
             tracks = ext.get("tracks") or []
             if not tracks:
                 return self._send_json({"detail": "Sin canciones en el enlace"}, 404)
+            src_label = ext.get("source") or "Enlace"
             pl_name = (body.get("name") or "").strip() or ext.get("title") or "Playlist Importada"
-            pl = APP.db.create_playlist(pl_name, f"Importada desde YouTube ({len(tracks)} canciones)")
+            pl = APP.db.create_playlist(pl_name, f"Importada desde {src_label} ({len(tracks)} canciones)")
             for t in tracks:
                 APP.db.add_playlist_track(pl["id"], t)
-            return self._send_json({"playlist": APP.db.get_playlist(pl["id"]) or pl, "imported_count": len(tracks)})
+            return self._send_json({"playlist": APP.db.get_playlist(pl["id"]) or pl, "imported_count": len(tracks), "source": src_label})
         if path == "/api/local/scan-device":
             scanned = 0
             if APP.bridge is not None and hasattr(APP.bridge, "scanDeviceMusic"):
@@ -2557,7 +2849,28 @@ class DSoundHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/playlists/") and path.endswith("/tracks"):
             pid = unquote(path[len("/api/playlists/"):-len("/tracks")])
             pl = APP.db.add_playlist_track(pid, body)
-            return self._send_json({"playlist": pl}) if pl else self._send_json({"detail": "No encontrada"}, 404)
+            if not pl:
+                return self._send_json({"detail": "No encontrada"}, 404)
+            auto_q = False
+            if pl.get("auto_offline"):
+                stored = APP.db.get_track(str(body.get("id") or "")) or body
+                if not stored.get("is_downloaded") and not stored.get("local_path"):
+                    APP.start_download(stored)
+                    auto_q = True
+            return self._send_json({"playlist": pl, "auto_download_queued": auto_q})
+        if path.startswith("/api/playlists/") and path.endswith("/offline"):
+            pid = unquote(path[len("/api/playlists/"):-len("/offline")])
+            enabled = bool(body.get("enabled", True))
+            pl = APP.db.set_playlist_auto_offline(pid, enabled)
+            if not pl:
+                return self._send_json({"detail": "No encontrada"}, 404)
+            queued = 0
+            if enabled:
+                for tr in pl.get("tracks") or []:
+                    if not tr.get("is_downloaded") and not tr.get("local_path"):
+                        APP.start_download(tr)
+                        queued += 1
+            return self._send_json({"playlist": pl, "queued_downloads": queued})
         if path == "/api/downloads/start":
             job = APP.start_download(body.get("track") or {})
             return self._send_json({"job": job})
