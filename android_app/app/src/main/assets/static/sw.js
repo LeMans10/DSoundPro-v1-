@@ -1,4 +1,4 @@
-const CACHE_NAME = "dsoundpro-shell-v17";
+const CACHE_NAME = "dsoundpro-shell-v18";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -8,6 +8,7 @@ const SHELL_ASSETS = [
   "/static/vendor/fontawesome/webfonts/fa-solid-900.woff2",
   "/static/vendor/fontawesome/webfonts/fa-regular-400.woff2",
   "/static/css/styles.css",
+  "/static/js/telemetry.js",
   "/static/js/api.js",
   "/static/js/audio_engine.js",
   "/static/js/app.js",

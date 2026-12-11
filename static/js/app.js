@@ -417,8 +417,18 @@ async function syncAllAppData(opts = {}) {
     audio_output_label: "",
     theme_color: DEFAULT_THEME_ID,
     dynamic_ambient: false,
+    telemetry_enabled: true,
+    telemetry_notice_seen: false,
+    telemetry_dsn: "",
+    telemetry_channel: "beta",
     ...(settingsRes.settings || {}),
   };
+  if (window.DSoundTelemetry) {
+    window.DSoundTelemetry.setEnabled(Boolean(state.settings.telemetry_enabled));
+    window.DSoundTelemetry.addBreadcrumb("app", "Settings loaded", {
+      channel: state.settings.telemetry_channel || "beta",
+    });
+  }
   audioEngine.setCrossfade(Boolean(state.settings.crossfade));
   audioEngine.setNormalizeVolume(Boolean(state.settings.normalize_volume));
   audioEngine.setCustomPresets(state.settings.custom_eq_presets || {});
@@ -446,6 +456,11 @@ async function syncAllAppData(opts = {}) {
   if (!state._sessionRestored && !state.currentTrack) {
     state._sessionRestored = true;
     restorePlaybackSession();
+  }
+
+  if (!state._telemetryNoticeChecked) {
+    state._telemetryNoticeChecked = true;
+    maybeShowTelemetryConsentModal();
   }
 
   // Load personalized "Recomendado para ti" & taste summary in parallel (non-blocking)
@@ -2072,6 +2087,46 @@ async function renderSettingsView(container) {
           <button class="pill-btn ghost-pill" id="btn-diag-probe"><i class="fa-solid fa-wave-square" aria-hidden="true"></i> Probar conexión</button>
         </div>
       </section>
+
+      <section class="settings-card ${activeSettingsTab === "system" ? "" : "settings-panel-hidden"}" data-settings-panel="system">
+        <div class="settings-card-head">
+          <h2>Telemetría y Reporte de Errores</h2>
+          <p>Envía errores técnicos anónimos a tu servidor GlitchTip para detectar patrones de fallos y mejorar DSoundPro. Nunca se envían archivos locales, rutas personales, tokens ni tu historial musical.</p>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Enviar reportes anónimos de errores</div>
+            <div class="settings-row-sub">Canal actual: <strong>${esc((state.settings.telemetry_channel || "beta").toUpperCase())}</strong> • Estado: <strong id="telemetry-status-label">${state.settings.telemetry_enabled ? "Activada" : "Desactivada"}</strong></div>
+          </div>
+          <button class="autoplay-switch ${state.settings.telemetry_enabled ? "on" : ""}" id="btn-set-telemetry-enabled" role="switch" aria-checked="${Boolean(state.settings.telemetry_enabled)}">
+            <span class="autoplay-knob"></span>
+          </button>
+        </div>
+        <div class="settings-row" style="flex-direction:column;align-items:stretch;gap:8px">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Servidor de Telemetría (DSN GlitchTip / Sentry)</div>
+            <div class="settings-row-sub">URL DSN obtenida en tu proyecto GlitchTip (ej. <code>https://&lt;clave&gt;@telemetry.tudominio.com/1</code>).</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input type="url" id="set-telemetry-dsn" class="styled-select" style="flex:1;min-width:220px" value="${esc(state.settings.telemetry_dsn || "")}" placeholder="https://<public_key>@telemetry.tudominio.com/1" />
+            <button class="pill-btn accent-pill" id="btn-save-telemetry-dsn">Guardar DSN</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Verificar conexión con GlitchTip</div>
+            <div class="settings-row-sub" id="telemetry-test-status">Envía un evento de prueba controlado para confirmar que tu servidor recibe telemetría.</div>
+          </div>
+          <button class="pill-btn ghost-pill" id="btn-telemetry-test"><i class="fa-solid fa-satellite-dish" aria-hidden="true"></i> Probar telemetría</button>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Reportar un problema o bug</div>
+            <div class="settings-row-sub">Envía una descripción del fallo adjuntando diagnóstico técnico anónimo y últimas acciones.</div>
+          </div>
+          <button class="pill-btn ghost-pill" id="btn-open-bug-report"><i class="fa-solid fa-bug" aria-hidden="true"></i> Reportar bug</button>
+        </div>
+      </section>
     </div>
   `;
 
@@ -2344,6 +2399,77 @@ async function renderSettingsView(container) {
         probeBtn.innerHTML = `<i class="fa-solid fa-wave-square" aria-hidden="true"></i> Probar conexión`;
       }
     };
+  }
+
+  const telToggleBtn = $("#btn-set-telemetry-enabled", container);
+  if (telToggleBtn) {
+    telToggleBtn.onclick = async () => {
+      const nextVal = !Boolean(state.settings.telemetry_enabled);
+      state.settings.telemetry_enabled = nextVal;
+      state.settings.telemetry_notice_seen = true;
+      if (window.DSoundTelemetry) window.DSoundTelemetry.setEnabled(nextVal);
+      syncSwitchEl("#btn-set-telemetry-enabled", nextVal);
+      const lbl = $("#telemetry-status-label", container);
+      if (lbl) lbl.textContent = nextVal ? "Activada" : "Desactivada";
+      try {
+        await API.saveSettings({ telemetry_enabled: nextVal, telemetry_notice_seen: true });
+        showToast(nextVal ? "Telemetría anónima activada" : "Telemetría desactivada");
+      } catch (err) {
+        showToast(`Error guardando telemetría: ${err.message}`);
+      }
+    };
+  }
+
+  const saveDsnBtn = $("#btn-save-telemetry-dsn", container);
+  if (saveDsnBtn) {
+    saveDsnBtn.onclick = async () => {
+      const dsnInput = $("#set-telemetry-dsn", container);
+      const val = (dsnInput?.value || "").trim();
+      if (val && !/^https?:\/\/.+/i.test(val)) {
+        showToast("El DSN debe empezar con https:// o http://");
+        return;
+      }
+      saveDsnBtn.disabled = true;
+      try {
+        const res = await API.saveSettings({ telemetry_dsn: val });
+        state.settings.telemetry_dsn = res?.settings?.telemetry_dsn ?? val;
+        showToast(val ? "DSN de telemetría guardado" : "DSN de telemetría limpiado");
+      } catch (err) {
+        showToast(`Error guardando DSN: ${err.message}`);
+      } finally {
+        saveDsnBtn.disabled = false;
+      }
+    };
+  }
+
+  const telTestBtn = $("#btn-telemetry-test", container);
+  if (telTestBtn) {
+    telTestBtn.onclick = async () => {
+      telTestBtn.disabled = true;
+      telTestBtn.textContent = "Enviando...";
+      const stEl = $("#telemetry-test-status", container);
+      try {
+        const res = await API.testTelemetry();
+        if (res.ok) {
+          if (stEl) stEl.textContent = `✓ Evento recibido por GlitchTip (ID: ${res.event_id}, plataforma: ${res.platform})`;
+          showToast("✓ Evento de prueba enviado a GlitchTip");
+        } else {
+          if (stEl) stEl.textContent = `⚠ ${res.detail || "No se pudo enviar el evento"}`;
+          showToast(res.detail || "No se pudo enviar el evento de prueba");
+        }
+      } catch (err) {
+        if (stEl) stEl.textContent = `Error: ${err.message}`;
+        showToast(`Error: ${err.message}`);
+      } finally {
+        telTestBtn.disabled = false;
+        telTestBtn.innerHTML = `<i class="fa-solid fa-satellite-dish" aria-hidden="true"></i> Probar telemetría`;
+      }
+    };
+  }
+
+  const bugBtn = $("#btn-open-bug-report", container);
+  if (bugBtn) {
+    bugBtn.onclick = () => openBugReportModal();
   }
 
   $$("[data-set-radio-mode]", container).forEach((btn) => {
@@ -3948,6 +4074,113 @@ function openModal(html) {
 
 function closeModal() {
   $("#modal-overlay").hidden = true;
+}
+
+function maybeShowTelemetryConsentModal() {
+  if (!state.settings || state.settings.telemetry_notice_seen) return;
+  const isProd = (state.settings.telemetry_channel || "beta") === "prod";
+  const title = isProd
+    ? "Ayúdanos a mejorar DSoundPro"
+    : "Telemetría de pruebas (Beta) activada";
+  const bodyText = isProd
+    ? "La telemetría está <strong>desactivada por defecto</strong>. Si deseas activarla, DSoundPro enviará únicamente reportes técnicos anónimos de errores para detectar y corregir bugs más rápido."
+    : "Esta versión de pruebas tiene activado por defecto el envío anónimo de errores y diagnóstico hacia el servidor de telemetría para detectar bugs y mejorar la estabilidad. Puedes desactivarlo ahora o en cualquier momento desde <strong>Configuración → Sistema</strong>.";
+  const primaryLabel = isProd ? "Activar telemetría" : "Entendido (mantener activa)";
+  const secondaryLabel = isProd ? "No, gracias" : "Desactivar ahora";
+
+  openModal(`
+    <div class="modal-header">
+      <h3><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> ${title}</h3>
+    </div>
+    <p style="color:var(--text-muted);line-height:1.5;margin:8px 0 12px">${bodyText}</p>
+    <div style="background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:0.86rem;color:var(--text-muted);margin-bottom:16px">
+      <strong>Privacidad garantizada:</strong> Nunca se envían tus canciones, historial musical, nombres de archivos locales, rutas personales, IPs ni tokens de sesión.
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
+      <button type="button" class="pill-btn ghost-pill" id="btn-tel-consent-disable">${secondaryLabel}</button>
+      <button type="button" class="pill-btn accent-pill" id="btn-tel-consent-enable">${primaryLabel}</button>
+    </div>
+  `);
+
+  const saveChoice = async (enableFlag) => {
+    state.settings.telemetry_enabled = enableFlag;
+    state.settings.telemetry_notice_seen = true;
+    if (window.DSoundTelemetry) window.DSoundTelemetry.setEnabled(enableFlag);
+    closeModal();
+    try {
+      await API.saveSettings({
+        telemetry_enabled: enableFlag,
+        telemetry_notice_seen: true,
+      });
+      showToast(enableFlag ? "Telemetría anónima activada" : "Telemetría desactivada");
+    } catch (_) {}
+  };
+
+  const btnEnable = $("#btn-tel-consent-enable");
+  const btnDisable = $("#btn-tel-consent-disable");
+  if (btnEnable) btnEnable.onclick = () => saveChoice(true);
+  if (btnDisable) btnDisable.onclick = () => saveChoice(false);
+}
+
+function openBugReportModal() {
+  openModal(`
+    <div class="modal-header">
+      <h3><i class="fa-solid fa-bug" aria-hidden="true"></i> Reportar un problema</h3>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <form id="form-bug-report">
+      <div class="form-field">
+        <label>Categoría</label>
+        <select id="bug-category" class="styled-select" style="width:100%">
+          <option value="audio">Reproducción / Audio / Ecualizador</option>
+          <option value="download">Descargas MP3 / M4A</option>
+          <option value="ui">Interfaz / Navegación</option>
+          <option value="network">Búsqueda / Catálogo / Red</option>
+          <option value="other">Otro problema</option>
+        </select>
+      </div>
+      <div class="form-field">
+        <label>¿Qué ocurrió? (pasos para reproducirlo)</label>
+        <textarea id="bug-description" rows="4" required minlength="3" maxlength="2000" placeholder="Ej. Al reproducir una playlist en modo aleatorio se detuvo al cambiar de canción..."></textarea>
+      </div>
+      <p style="font-size:0.82rem;color:var(--text-muted);margin:6px 0 14px">
+        Se adjuntará automáticamente la versión de DSoundPro, plataforma, versión de yt-dlp y las últimas acciones de interfaz (sin datos personales).
+      </p>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="pill-btn accent-pill" id="btn-bug-submit">Enviar reporte</button>
+      </div>
+    </form>
+  `);
+  $("#bug-description")?.focus();
+  $("#form-bug-report").onsubmit = async (e) => {
+    e.preventDefault();
+    const category = $("#bug-category").value;
+    const description = $("#bug-description").value.trim();
+    if (description.length < 3) return;
+    const submitBtn = $("#btn-bug-submit");
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Enviando...";
+    }
+    try {
+      const breadcrumbs = window.DSoundTelemetry ? window.DSoundTelemetry.getBreadcrumbs() : [];
+      const client_meta = window.DSoundTelemetry ? window.DSoundTelemetry.buildClientMeta() : {};
+      const res = await API.submitBugReport({ category, description, breadcrumbs, client_meta });
+      closeModal();
+      if (res.forwarded) {
+        showToast("✓ Reporte enviado. ¡Gracias por ayudar a mejorar DSoundPro!");
+      } else {
+        showToast("Reporte registrado localmente (activa la telemetría y configura un DSN para enviarlo)");
+      }
+    } catch (err) {
+      showToast(`Error enviando reporte: ${err.message}`);
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Enviar reporte";
+      }
+    }
+  };
 }
 
 function openCreatePlaylistModal() {
