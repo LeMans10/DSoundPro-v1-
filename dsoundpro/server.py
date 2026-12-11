@@ -66,14 +66,32 @@ downloader = DownloadManager(db)
 
 SESSION_TOKEN = secrets.token_urlsafe(24)
 AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac", ".webm"}
+_stream_http_client: httpx.AsyncClient | None = None
+
+
+def _get_stream_http_client() -> httpx.AsyncClient:
+    global _stream_http_client
+    if _stream_http_client is None or _stream_http_client.is_closed:
+        _stream_http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=10.0),
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        )
+    return _stream_http_client
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global _stream_http_client
     ensure_directories()
     _scan_downloads_folder_sync()
+    _get_stream_http_client()
     yield
+    if _stream_http_client is not None and not _stream_http_client.is_closed:
+        await _stream_http_client.aclose()
+        _stream_http_client = None
     await engine.close()
+    db.close()
 
 
 app = FastAPI(title="DSoundPro API", version=__version__, lifespan=lifespan)
@@ -503,7 +521,7 @@ async def api_stream_track(track_id: str, request: Request, retry: int = Query(0
     if range_header:
         upstream_headers["Range"] = range_header
 
-    client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=True)
+    client = _get_stream_http_client()
     req = client.build_request("GET", resolved["url"], headers=upstream_headers)
     upstream = await client.send(req, stream=True)
 
@@ -519,13 +537,11 @@ async def api_stream_track(track_id: str, request: Request, retry: int = Query(0
             req = client.build_request("GET", resolved["url"], headers=upstream_headers)
             upstream = await client.send(req, stream=True)
         except Exception as exc:
-            await client.aclose()
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     if upstream.status_code >= 400:
         status_code = upstream.status_code
         await upstream.aclose()
-        await client.aclose()
         raise HTTPException(status_code=502, detail=f"Fuente de audio respondió {status_code}")
 
     resp_headers: dict[str, str] = {
@@ -545,7 +561,6 @@ async def api_stream_track(track_id: str, request: Request, retry: int = Query(0
                 yield chunk
         finally:
             await upstream.aclose()
-            await client.aclose()
 
     return StreamingResponse(
         _body_iter(),

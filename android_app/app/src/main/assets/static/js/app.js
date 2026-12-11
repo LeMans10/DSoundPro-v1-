@@ -235,6 +235,17 @@ const COLLECTION_LIST_KEYS = new Set(["playlist", "likes", "downloads"]);
 function registerTrack(track) {
   if (!track || !track.id) return track;
   state.trackMap.set(track.id, track);
+  if (state.trackMap.size > 900) {
+    const keep = new Set(state.likedIds);
+    if (state.currentTrack?.id) keep.add(state.currentTrack.id);
+    for (const q of state.queue) {
+      if (q?.id) keep.add(q.id);
+    }
+    for (const key of state.trackMap.keys()) {
+      if (state.trackMap.size <= 650) break;
+      if (!keep.has(key)) state.trackMap.delete(key);
+    }
+  }
   return track;
 }
 
@@ -1011,11 +1022,19 @@ async function performSearch(query, mode = state.searchMode) {
   renderCurrentView();
   addSearchHistory(state.searchQuery);
 
+  if (state._searchAbortCtrl) {
+    try { state._searchAbortCtrl.abort(); } catch (_) {}
+  }
+  const abortCtrl = new AbortController();
+  state._searchAbortCtrl = abortCtrl;
+
   try {
-    const data = await API.search(state.searchQuery, state.searchMode);
+    const data = await API.search(state.searchQuery, state.searchMode, { signal: abortCtrl.signal });
+    if (abortCtrl.signal.aborted) return;
     state.searchResults = data;
     if (state.view === "search") renderCurrentView();
   } catch (err) {
+    if (err?.name === "AbortError" || abortCtrl.signal.aborted) return;
     showToast(`Error en búsqueda: ${err.message}`);
     state.searchResults = { tracks: [], artists: [] };
     if (state.view === "search") renderCurrentView();
@@ -1375,6 +1394,26 @@ async function renderAlbumView(container, albumId) {
   }
 }
 
+function renderDownloadJobsMarkup(activeJobs) {
+  if (!activeJobs || !activeJobs.length) return "";
+  return `
+    <div class="jobs-list">
+      ${activeJobs
+        .map(
+          (j) => `
+        <div class="job-card ${j.status === "error" ? "error" : ""}">
+          <img class="track-thumb" src="${esc(j.cover_url || FALLBACK_COVER)}" alt="" />
+          <div class="job-info">
+            <div class="track-row-title">${esc(j.title)} — <span style="color:var(--text-secondary)">${esc(j.artist)}</span></div>
+            <div style="font-size:0.76rem;color:var(--text-secondary);margin-top:2px">${esc(j.message)} (${j.progress}%)</div>
+            <div class="job-progress-bar"><div class="job-progress-fill" style="width:${j.progress}%"></div></div>
+          </div>
+        </div>`
+        )
+        .join("")}
+    </div>`;
+}
+
 // --- DOWNLOADS VIEW (Universal Offline MP3/M4A Manager) ---
 async function renderDownloadsView(container) {
   const res = await API.getDownloads();
@@ -1428,26 +1467,7 @@ async function renderDownloadsView(container) {
         </div>
       </div>
 
-      ${
-        activeJobs.length
-          ? `
-        <div class="jobs-list">
-          ${activeJobs
-            .map(
-              (j) => `
-            <div class="job-card ${j.status === "error" ? "error" : ""}">
-              <img class="track-thumb" src="${esc(j.cover_url || FALLBACK_COVER)}" alt="" />
-              <div class="job-info">
-                <div class="track-row-title">${esc(j.title)} — <span style="color:var(--text-secondary)">${esc(j.artist)}</span></div>
-                <div style="font-size:0.76rem;color:var(--text-secondary);margin-top:2px">${esc(j.message)} (${j.progress}%)</div>
-                <div class="job-progress-bar"><div class="job-progress-fill" style="width:${j.progress}%"></div></div>
-              </div>
-            </div>`
-            )
-            .join("")}
-        </div>`
-          : ""
-      }
+      <div id="dl-jobs-section">${renderDownloadJobsMarkup(activeJobs)}</div>
 
       ${state.downloadedTracks.length ? renderCollectionToolbar("downloads") : ""}
       ${
@@ -1765,11 +1785,16 @@ async function renderSettingsView(container) {
   `;
 
   $$("[data-pick-theme]", container).forEach((btn) => {
-    btn.onclick = async () => {
+    btn.onclick = () => {
       const id = btn.dataset.pickTheme;
       state.settings.theme_color = id;
       const theme = applyThemeColor(id);
-      renderSettingsView(container);
+      $$("[data-pick-theme]", container).forEach((b) => {
+        const active = b.dataset.pickTheme === id;
+        b.classList.toggle("active", active);
+        const check = b.querySelector(".theme-swatch-check");
+        if (check) check.textContent = active ? "✓" : "";
+      });
       showToast(`Tema aplicado: ${theme.name}`);
       API.saveSettings({ theme_color: id }).catch(() => {});
     };
@@ -1819,48 +1844,55 @@ async function renderSettingsView(container) {
   $("#btn-wifi-sync", container).onclick = openWifiSyncModal;
   $("#btn-import-profile", container).onclick = () => $("#profile-import-input").click();
 
-  $("#btn-set-dynamic-ambient", container).onclick = async () => {
+  const syncSwitchEl = (sel, isOn) => {
+    const el = $(sel, container);
+    if (!el) return;
+    el.classList.toggle("on", Boolean(isOn));
+    el.setAttribute("aria-checked", String(Boolean(isOn)));
+  };
+
+  $("#btn-set-dynamic-ambient", container).onclick = () => {
     const nextVal = !Boolean(state.settings.dynamic_ambient);
     state.settings.dynamic_ambient = nextVal;
     setAmbientFromTrack(state.currentTrack);
-    renderSettingsView(container);
+    syncSwitchEl("#btn-set-dynamic-ambient", nextVal);
     showToast(nextVal ? "Brillo dinámico por canción activado" : "Brillo sincronizado con tu color de tema");
     API.saveSettings({ dynamic_ambient: nextVal }).catch(() => {});
   };
 
-  $("#btn-set-autoplay", container).onclick = async () => {
+  $("#btn-set-autoplay", container).onclick = () => {
     const nextVal = !(state.settings.autoplay_radio !== false);
     state.settings.autoplay_radio = nextVal;
-    renderSettingsView(container);
+    syncSwitchEl("#btn-set-autoplay", nextVal);
     renderRightPanelIfOpen();
     renderFsExtraIfOpen();
     showToast(nextVal ? "Radio automática activada" : "Radio automática desactivada");
     API.saveSettings({ autoplay_radio: nextVal }).catch(() => {});
   };
 
-  $("#btn-set-crossfade", container).onclick = async () => {
+  $("#btn-set-crossfade", container).onclick = () => {
     const nextVal = !Boolean(state.settings.crossfade);
     state.settings.crossfade = nextVal;
     audioEngine.setCrossfade(nextVal);
-    renderSettingsView(container);
+    syncSwitchEl("#btn-set-crossfade", nextVal);
     showToast(nextVal ? "Crossfade doble deck activado" : "Crossfade desactivado");
     API.saveSettings({ crossfade: nextVal }).catch(() => {});
   };
 
-  $("#btn-set-normalize", container).onclick = async () => {
+  $("#btn-set-normalize", container).onclick = () => {
     const nextVal = !Boolean(state.settings.normalize_volume);
     state.settings.normalize_volume = nextVal;
     audioEngine.ensureGraph();
     audioEngine.setNormalizeVolume(nextVal);
-    renderSettingsView(container);
+    syncSwitchEl("#btn-set-normalize", nextVal);
     showToast(nextVal ? "Normalización de volumen activada" : "Normalización de volumen desactivada");
     API.saveSettings({ normalize_volume: nextVal }).catch(() => {});
   };
 
-  $("#btn-set-censorship", container).onclick = async () => {
+  $("#btn-set-censorship", container).onclick = () => {
     const nextVal = !Boolean(state.settings.censorship_filter);
     state.settings.censorship_filter = nextVal;
-    renderSettingsView(container);
+    syncSwitchEl("#btn-set-censorship", nextVal);
     showToast(nextVal ? "Censura activada: se priorizarán versiones Clean" : "Censura desactivada: reproducción sin censura");
     API.saveSettings({ censorship_filter: nextVal }).catch(() => {});
   };
@@ -1892,7 +1924,9 @@ async function renderSettingsView(container) {
   $$("[data-set-radio-mode]", container).forEach((btn) => {
     btn.onclick = () => {
       state.radio.mode = btn.dataset.setRadioMode;
-      renderSettingsView(container);
+      $$("[data-set-radio-mode]", container).forEach((b) =>
+        b.classList.toggle("active", b.dataset.setRadioMode === state.radio.mode)
+      );
       renderRightPanelIfOpen();
       renderFsExtraIfOpen();
       showToast(`Estilo de radio: ${btn.textContent}`);
@@ -2693,10 +2727,26 @@ window.__dsoundMediaAction = (action, value) => {
     renderFsExtraIfOpen();
     audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
     showToast(`Temporizador: ${audioEngine.sleepLabel}`);
+  } else if (action === "sleep_timer_expired") {
+    audioEngine.setSleepTimer("off");
+    audio.pause();
+    renderRightPanelIfOpen();
+    renderFsExtraIfOpen();
+    audioEngine.syncPlaybackNotification(state.currentTrack, false);
+    showToast("Temporizador finalizado — audio en pausa");
   }
 };
 
 function bindAudioEvents() {
+  const elTimeCur = $("#time-current");
+  const elTimeDur = $("#time-duration");
+  const elFsTimeCur = $("#fs-time-current");
+  const elFsTimeDur = $("#fs-time-duration");
+  const elSeek1 = $("#seek-slider");
+  const elSeek2 = $("#fs-seek-slider");
+  const elMiniFill = $("#mini-progress-fill");
+  let lastCurStr = "";
+  let lastDurStr = "";
   audio.addEventListener("playing", () => {
     state.isPlaying = true;
     state.isBuffering = false;
@@ -2741,19 +2791,27 @@ function bindAudioEvents() {
     if (isSeeking) return;
     const cur = audio.currentTime || 0;
     const dur = Number.isFinite(audio.duration) ? audio.duration : state.currentTrack?.duration || 0;
-    $("#time-current").textContent = fmtTime(cur);
-    $("#time-duration").textContent = fmtTime(dur);
-    $("#fs-time-current").textContent = fmtTime(cur);
-    $("#fs-time-duration").textContent = fmtTime(dur);
+    const curStr = fmtTime(cur);
+    const durStr = fmtTime(dur);
+    if (curStr !== lastCurStr) {
+      lastCurStr = curStr;
+      elTimeCur.textContent = curStr;
+      if (state.fsOpen) elFsTimeCur.textContent = curStr;
+    }
+    if (durStr !== lastDurStr) {
+      lastDurStr = durStr;
+      elTimeDur.textContent = durStr;
+      if (state.fsOpen) elFsTimeDur.textContent = durStr;
+    }
 
     const pct = dur > 0 ? (cur / dur) * 100 : 0;
-    const s1 = $("#seek-slider");
-    const s2 = $("#fs-seek-slider");
-    s1.value = pct;
-    s2.value = pct;
-    updateSliderFill(s1);
-    updateSliderFill(s2);
-    $("#mini-progress-fill").style.width = `${pct}%`;
+    elSeek1.value = pct;
+    updateSliderFill(elSeek1);
+    if (state.fsOpen) {
+      elSeek2.value = pct;
+      updateSliderFill(elSeek2);
+    }
+    elMiniFill.style.width = `${pct}%`;
 
     syncActiveLyric(cur);
     savePlaybackSession(false);
@@ -3031,8 +3089,10 @@ function maybeStartDownloadPolling() {
       state.downloadJobs = res.jobs || [];
       updateDownloadBadge();
 
+      let anyNewlyFinished = false;
       for (const j of state.downloadJobs) {
         if (j.status === "completed" && !prevCompleted.has(j.track_id)) {
+          anyNewlyFinished = true;
           showToast(`✓ Descarga lista: ${j.title} (${(j.format || "MP3").toUpperCase()})`);
           const t = state.trackMap.get(j.track_id);
           if (t) {
@@ -3045,7 +3105,13 @@ function maybeStartDownloadPolling() {
       }
 
       if (state.view === "downloads") {
-        renderDownloadsView($("#main-content"));
+        const jobsHost = $("#dl-jobs-section");
+        if (!anyNewlyFinished && jobsHost) {
+          const active = state.downloadJobs.filter((j) => j.status !== "completed");
+          jobsHost.innerHTML = renderDownloadJobsMarkup(active);
+        } else {
+          renderDownloadsView($("#main-content"));
+        }
       }
 
       const stillActive = state.downloadJobs.some((j) =>
@@ -3988,6 +4054,16 @@ function bindGlobalEvents() {
     fsEl.style.borderRadius = "";
     fsEl.classList.add("open");
     fsEl.setAttribute("aria-hidden", "false");
+    const cur = audio.currentTime || 0;
+    const dur = Number.isFinite(audio.duration) ? audio.duration : state.currentTrack?.duration || 0;
+    const pct = dur > 0 ? (cur / dur) * 100 : 0;
+    $("#fs-time-current").textContent = fmtTime(cur);
+    $("#fs-time-duration").textContent = fmtTime(dur);
+    const fsSl = $("#fs-seek-slider");
+    if (fsSl) {
+      fsSl.value = pct;
+      updateSliderFill(fsSl);
+    }
   };
   const closeFs = () => {
     state.fsOpen = false;

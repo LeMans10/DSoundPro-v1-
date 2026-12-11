@@ -5,6 +5,8 @@ import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.graphics.Color;
@@ -271,7 +273,7 @@ public class MainActivity extends AppCompatActivity {
         new Thread(() -> {
             try {
                 File staticDir = new File(getFilesDir(), "static");
-                copyAssetsFolder("static", staticDir);
+                syncStaticAssetsIfNeeded(staticDir);
 
                 if (!Python.isStarted()) {
                     Python.start(new AndroidPlatform(this));
@@ -305,6 +307,25 @@ public class MainActivity extends AppCompatActivity {
             return code == 200;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    private void syncStaticAssetsIfNeeded(File staticDir) throws Exception {
+        SharedPreferences prefs = getSharedPreferences("dsoundpro_assets", MODE_PRIVATE);
+        long currentStamp = 0L;
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            currentStamp = pi.lastUpdateTime;
+        } catch (Exception ignored) {}
+        long savedStamp = prefs.getLong("static_stamp", -1L);
+        File marker = new File(staticDir, "index.html");
+        File faMarker = new File(staticDir, "vendor/fontawesome/css/fontawesome.min.css");
+        if (currentStamp > 0L && savedStamp == currentStamp && marker.isFile() && faMarker.isFile()) {
+            return;
+        }
+        copyAssetsFolder("static", staticDir);
+        if (currentStamp > 0L) {
+            prefs.edit().putLong("static_stamp", currentStamp).apply();
         }
     }
 
@@ -472,6 +493,22 @@ public class MainActivity extends AppCompatActivity {
                 svc.putExtra(AudioKeepAliveService.EXTRA_PLAYBACK_RATE, playbackRate);
                 svc.putExtra(AudioKeepAliveService.EXTRA_IS_LIKED, isLiked);
                 svc.putExtra(AudioKeepAliveService.EXTRA_SLEEP_LABEL, sleepLabel != null ? sleepLabel : "Apagado");
+                try {
+                    startService(svc);
+                } catch (Exception e) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(svc);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void setNativeSleepTimer(long durationMs) {
+            try {
+                Intent svc = new Intent(MainActivity.this, AudioKeepAliveService.class);
+                svc.setAction(AudioKeepAliveService.ACTION_SET_SLEEP_TIMER);
+                svc.putExtra(AudioKeepAliveService.EXTRA_SLEEP_DURATION_MS, Math.max(0L, durationMs));
                 try {
                     startService(svc);
                 } catch (Exception e) {

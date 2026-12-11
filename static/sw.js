@@ -1,4 +1,4 @@
-const CACHE_NAME = "dsoundpro-shell-v11";
+const CACHE_NAME = "dsoundpro-shell-v12";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",

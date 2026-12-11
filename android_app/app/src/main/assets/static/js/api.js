@@ -2,19 +2,39 @@
 
 const API = {
   async request(url, options = {}) {
-    const resp = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-      ...options,
-    });
-    if (!resp.ok) {
-      let msg = `Error ${resp.status}`;
-      try {
-        const data = await resp.json();
-        if (data.detail) msg = data.detail;
-      } catch (_) {}
-      throw new Error(msg);
+    const { timeoutMs = 20000, signal: externalSignal, headers, ...rest } = options;
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
-    return resp.json();
+    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const resp = await fetch(url, {
+        headers: { "Content-Type": "application/json", ...(headers || {}) },
+        signal: controller.signal,
+        ...rest,
+      });
+      if (!resp.ok) {
+        let msg = `Error ${resp.status}`;
+        try {
+          const data = await resp.json();
+          if (data.detail) msg = data.detail;
+        } catch (_) {}
+        throw new Error(msg);
+      }
+      return await resp.json();
+    } catch (err) {
+      if (err?.name === "AbortError") {
+        if (externalSignal?.aborted) throw err;
+        throw new Error("Tiempo de espera agotado al conectar con el servidor");
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   },
 
   cleanTrack(track) {
@@ -40,8 +60,8 @@ const API = {
     return this.request(`/api/for-you?limit=${encodeURIComponent(limit)}`);
   },
 
-  search(q, mode = "all") {
-    return this.request(`/api/search?q=${encodeURIComponent(q)}&mode=${encodeURIComponent(mode)}`);
+  search(q, mode = "all", opts = {}) {
+    return this.request(`/api/search?q=${encodeURIComponent(q)}&mode=${encodeURIComponent(mode)}`, opts);
   },
 
   getRadioUpNext(seed, { exclude_ids = [], exclude_keys = [], mode = "mix", limit = 18 } = {}) {

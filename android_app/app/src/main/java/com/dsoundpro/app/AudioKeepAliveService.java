@@ -1,5 +1,6 @@
 package com.dsoundpro.app;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -20,7 +21,9 @@ import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.SystemClock;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -43,6 +46,8 @@ public class AudioKeepAliveService extends Service {
     public static final String ACTION_NEXT = "com.dsoundpro.app.ACTION_NEXT";
     public static final String ACTION_TOGGLE_LIKE = "com.dsoundpro.app.ACTION_TOGGLE_LIKE";
     public static final String ACTION_CYCLE_TIMER = "com.dsoundpro.app.ACTION_CYCLE_TIMER";
+    public static final String ACTION_SET_SLEEP_TIMER = "com.dsoundpro.app.ACTION_SET_SLEEP_TIMER";
+    public static final String ACTION_SLEEP_TIMER_FIRED = "com.dsoundpro.app.ACTION_SLEEP_TIMER_FIRED";
 
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_ARTIST = "artist";
@@ -54,6 +59,7 @@ public class AudioKeepAliveService extends Service {
     public static final String EXTRA_PLAYBACK_RATE = "playback_rate";
     public static final String EXTRA_IS_LIKED = "is_liked";
     public static final String EXTRA_SLEEP_LABEL = "sleep_label";
+    public static final String EXTRA_SLEEP_DURATION_MS = "sleep_duration_ms";
 
     public interface MediaActionListener {
         void onMediaAction(String action, long value);
@@ -101,6 +107,7 @@ public class AudioKeepAliveService extends Service {
 
     private volatile String cachedCoverUrl = "";
     private volatile Bitmap cachedCoverBitmap = null;
+    private Bitmap defaultArtBitmap = null;
 
     @Override
     public void onCreate() {
@@ -165,12 +172,48 @@ public class AudioKeepAliveService extends Service {
         MediaActionListener listener = actionListener;
         if (listener != null) {
             listener.onMediaAction(action, value);
+        } else {
+            try {
+                Intent launch = new Intent(this, MainActivity.class);
+                launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                startActivity(launch);
+            } catch (Exception ignored) {}
         }
+    }
+
+    private PendingIntent sleepTimerAlarmIntent() {
+        Intent i = new Intent(this, AudioKeepAliveService.class);
+        i.setAction(ACTION_SLEEP_TIMER_FIRED);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return PendingIntent.getForegroundService(this, 8799, i, flags);
+        }
+        return PendingIntent.getService(this, 8799, i, flags);
+    }
+
+    private void scheduleNativeSleepTimer(long durationMs) {
+        AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        PendingIntent pi = sleepTimerAlarmIntent();
+        try {
+            am.cancel(pi);
+            if (durationMs > 0L) {
+                long triggerAt = SystemClock.elapsedRealtime() + durationMs;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+                } else {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
+        if (!isForeground && !ACTION_UPDATE_MEDIA.equals(action)) {
+            publishNotification();
+        }
 
         if (ACTION_PREV.equals(action)) {
             dispatchAction("prev", 0L);
@@ -190,6 +233,19 @@ public class AudioKeepAliveService extends Service {
         }
         if (ACTION_CYCLE_TIMER.equals(action)) {
             dispatchAction("cycle_sleep_timer", 0L);
+            return START_STICKY;
+        }
+        if (ACTION_SET_SLEEP_TIMER.equals(action) && intent != null) {
+            long durMs = intent.getLongExtra(EXTRA_SLEEP_DURATION_MS, 0L);
+            scheduleNativeSleepTimer(durMs);
+            return START_STICKY;
+        }
+        if (ACTION_SLEEP_TIMER_FIRED.equals(action)) {
+            currentSleepLabel = "Apagado";
+            currentIsPlaying = false;
+            dispatchAction("sleep_timer_expired", 0L);
+            updateSessionState();
+            publishNotification();
             return START_STICKY;
         }
 
@@ -269,9 +325,31 @@ public class AudioKeepAliveService extends Service {
             conn.setDoInput(true);
             conn.connect();
             if (conn.getResponseCode() != 200) return null;
-            try (InputStream in = conn.getInputStream()) {
-                return BitmapFactory.decodeStream(in);
+            byte[] data;
+            try (InputStream in = conn.getInputStream();
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[16384];
+                int n;
+                int total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > 4 * 1024 * 1024) return null;
+                    out.write(buf, 0, n);
+                }
+                data = out.toByteArray();
             }
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            int sample = 1;
+            while (maxDim / sample > 320) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
         } catch (Exception ignored) {
             return null;
         } finally {
@@ -280,10 +358,13 @@ public class AudioKeepAliveService extends Service {
     }
 
     private Bitmap getArtworkBitmap() {
-        if (cachedCoverBitmap != null && currentCoverUrl.equals(cachedCoverUrl)) {
+        if (cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled() && currentCoverUrl.equals(cachedCoverUrl)) {
             return cachedCoverBitmap;
         }
-        return BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+        if (defaultArtBitmap == null || defaultArtBitmap.isRecycled()) {
+            defaultArtBitmap = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+        }
+        return defaultArtBitmap;
     }
 
     private void updateSessionMetadata() {
@@ -480,6 +561,7 @@ public class AudioKeepAliveService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        scheduleNativeSleepTimer(0L);
         if (noisyRegistered) {
             try {
                 unregisterReceiver(noisyReceiver);

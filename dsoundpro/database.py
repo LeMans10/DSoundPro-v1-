@@ -154,6 +154,7 @@ class Database:
             self._write_profiles_registry(reg)
             self.active_profile_id = target["id"]
             self.db_path = self._profile_db_path(target)
+            self.close()
             self._init_schema()
             return target
 
@@ -170,6 +171,7 @@ class Database:
                 reg["active_id"] = "default"
                 self.active_profile_id = "default"
                 self.db_path = self.default_db_path
+                self.close()
                 self._init_schema()
             self._write_profiles_registry(reg)
             db_file = self._profile_db_path(target)
@@ -182,17 +184,50 @@ class Database:
                     pass
             return True
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def close(self) -> None:
+        with _DB_LOCK:
+            conn = getattr(self, "_shared_conn", None)
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                self._shared_conn = None
+                self._shared_conn_path = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def _get_shared_conn(self) -> sqlite3.Connection:
+        conn = getattr(self, "_shared_conn", None)
+        conn_path = getattr(self, "_shared_conn_path", None)
+        if conn is not None and conn_path == self.db_path:
+            return conn
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
-        try:
+        conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        self._shared_conn = conn
+        self._shared_conn_path = self.db_path
+        return conn
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with _DB_LOCK:
+            conn = self._get_shared_conn()
             with conn:
                 yield conn
-        finally:
-            conn.close()
 
     def _init_schema(self) -> None:
         with _DB_LOCK, self._connect() as conn:

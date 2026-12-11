@@ -185,16 +185,27 @@ class AudioEngine {
    * overlaps & fades out while the primary deck loads and fades in the next track.
    */
   handoffToFadeDeck(durationSec = 2.6) {
-    if (!this.crossfade || !this.ctx || !this.fadeDeckGain || !this.audio.src || this.audio.paused) {
+    if (
+      !this.crossfade ||
+      !this.ctx ||
+      !this.fadeDeckGain ||
+      !this.audio.src ||
+      this.audio.paused ||
+      this.audio.readyState < 3
+    ) {
       return false;
     }
     try {
       this.stopFadeDeck();
-      this.fadeDeck.src = this.audio.src;
+      const srcToClone = this.audio.src;
+      this.fadeDeck.src = srcToClone;
       this.fadeDeck.volume = this.audio.volume;
       this.fadeDeck.playbackRate = this.audio.playbackRate || 1.0;
       const curPos = this.audio.currentTime || 0;
+      let started = false;
       const startOverlap = () => {
+        if (started || this.fadeDeck.src !== srcToClone) return;
+        started = true;
         try {
           if (curPos > 0 && Number.isFinite(this.fadeDeck.duration) && curPos < this.fadeDeck.duration - 0.2) {
             this.fadeDeck.currentTime = curPos;
@@ -203,12 +214,20 @@ class AudioEngine {
           this.fadeDeckGain.gain.cancelScheduledValues(now);
           this.fadeDeckGain.gain.setValueAtTime(1.0, now);
           this.fadeDeckGain.gain.exponentialRampToValueAtTime(0.001, now + Math.max(0.5, durationSec));
-          this.fadeDeck.play().catch(() => {});
+          this.fadeDeck.play().catch(() => this.stopFadeDeck());
           this._fadeCleanupTimer = setTimeout(() => this.stopFadeDeck(), Math.round(durationSec * 1000) + 180);
-        } catch (_) {}
+        } catch (_) {
+          this.stopFadeDeck();
+        }
       };
-      if (this.fadeDeck.readyState >= 1) startOverlap();
-      else this.fadeDeck.addEventListener("loadedmetadata", startOverlap, { once: true });
+      if (this.fadeDeck.readyState >= 1) {
+        startOverlap();
+      } else {
+        this.fadeDeck.addEventListener("loadedmetadata", startOverlap, { once: true });
+        this._fadeCleanupTimer = setTimeout(() => {
+          if (!started) this.stopFadeDeck();
+        }, 1800);
+      }
       return true;
     } catch (_) {
       return false;
@@ -307,6 +326,14 @@ class AudioEngine {
     this._isTrackLikedResolver = typeof fn === "function" ? fn : null;
   }
 
+  _syncNativeSleepTimer(durationMs) {
+    if (window.DSoundAndroid && typeof window.DSoundAndroid.setNativeSleepTimer === "function") {
+      try {
+        window.DSoundAndroid.setNativeSleepTimer(Math.max(0, Math.round(durationMs || 0)));
+      } catch (_) {}
+    }
+  }
+
   setSleepTimer(minutes, onTrigger) {
     if (this.sleepTimeout) {
       clearTimeout(this.sleepTimeout);
@@ -317,23 +344,28 @@ class AudioEngine {
     if (minutes === "off") {
       this.sleepMode = "off";
       this.sleepLabel = "Apagado";
+      this._syncNativeSleepTimer(0);
       return;
     }
     if (minutes === "eot") {
       this.sleepMode = "eot";
       this.sleepEndOfTrack = true;
       this.sleepLabel = "Al terminar la canción";
+      this._syncNativeSleepTimer(0);
       return;
     }
     const mins = Number(minutes);
+    const ms = mins * 60 * 1000;
     this.sleepMode = String(mins);
     this.sleepLabel = `${mins} min`;
+    this._syncNativeSleepTimer(ms);
     this.sleepTimeout = setTimeout(() => {
       this.audio.pause();
       this.sleepMode = "off";
       this.sleepLabel = "Apagado";
+      this._syncNativeSleepTimer(0);
       if (onTrigger) onTrigger();
-    }, mins * 60 * 1000);
+    }, ms);
   }
 
   registerVisualizer(canvas) {

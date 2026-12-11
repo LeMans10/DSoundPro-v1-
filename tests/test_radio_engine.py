@@ -86,6 +86,8 @@ class TestRadioEngine(unittest.TestCase):
         self.seed = _mk_track("dz_seed", "Tame Impala", "The Less I Know The Better")
 
     def tearDown(self) -> None:
+        if self.db is not None:
+            self.db.close()
         self.db = None
         self.engine = None
         self.radio = None
@@ -544,6 +546,7 @@ class TestRadioEngine(unittest.TestCase):
             mdb.add_playlist_track(mpl["id"], t3)
             m_re = mdb.reorder_playlist_tracks(mpl["id"], ["dz_3", "dz_2", "dz_1"])
             self.assertEqual([t["id"] for t in m_re["tracks"]], ["dz_3", "dz_2", "dz_1"])
+            mdb.close()
 
     def test_block2_and_block3_backend_features(self) -> None:
         # 1. Custom EQ presets & normalize_volume persistence + snapshot backup
@@ -596,6 +599,7 @@ class TestRadioEngine(unittest.TestCase):
             m_list = mdb.list_playlists()
             self.assertIn("dz_m1", next(p for p in m_list if p["id"] == mpl["id"])["track_ids"])
             self.assertEqual(mdb.get_lyrics_cache_count(), 0)
+            mdb.close()
 
     def test_youtube_collab_and_remix_matching(self) -> None:
         from dsoundpro.music_engine import is_resolved_audio_mismatched, score_youtube_candidate
@@ -682,6 +686,52 @@ class TestRadioEngine(unittest.TestCase):
             mdb = mobile_backend.MobileDB(Path(tmpdir) / "mob_cens.db")
             self.assertFalse(mdb.get_settings()["censorship_filter"])
             self.assertTrue(mdb.save_settings({"censorship_filter": True})["censorship_filter"])
+            mdb.close()
+
+    def test_stream_cache_invalidation_and_persistent_db(self) -> None:
+        # 1. Desktop MusicEngine.invalidate_stream_cache evicts :0, :1, and bare keys
+        self.engine._stream_cache["dz_99"] = {"url": "old"}
+        self.engine._stream_cache["dz_99:0"] = {"url": "old_uncens"}
+        self.engine._stream_cache["dz_99:1"] = {"url": "old_cens"}
+        self.engine._stream_cache["dz_other:0"] = {"url": "keep"}
+        self.engine.invalidate_stream_cache("dz_99")
+        self.assertNotIn("dz_99", self.engine._stream_cache)
+        self.assertNotIn("dz_99:0", self.engine._stream_cache)
+        self.assertNotIn("dz_99:1", self.engine._stream_cache)
+        self.assertIn("dz_other:0", self.engine._stream_cache)
+
+        # 2. Persistent SQLite connection reuse + clean close on profile switch
+        with self.db._connect() as c1:
+            id1 = id(c1)
+        with self.db._connect() as c2:
+            id2 = id(c2)
+        self.assertEqual(id1, id2)
+
+        # 3. MobileApp.invalidate_stream_cache & MobileDB persistent connection parity
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            static_dir = Path(tmpdir) / "static"
+            static_dir.mkdir(parents=True, exist_ok=True)
+            mapp = mobile_backend.MobileAppState(Path(tmpdir), static_dir, None)
+            mapp.stream_cache["dz_77:0"] = {"url": "expired0"}
+            mapp.stream_cache["dz_77:1"] = {"url": "expired1"}
+            mapp.stream_cache["dz_77"] = {"url": "expired_bare"}
+            mapp.stream_cache["dz_keep:0"] = {"url": "alive"}
+            mapp.invalidate_stream_cache("dz_77")
+            self.assertNotIn("dz_77:0", mapp.stream_cache)
+            self.assertNotIn("dz_77:1", mapp.stream_cache)
+            self.assertNotIn("dz_77", mapp.stream_cache)
+            self.assertIn("dz_keep:0", mapp.stream_cache)
+            with mapp.db._conn() as mc1:
+                mid1 = id(mc1)
+            with mapp.db._conn() as mc2:
+                mid2 = id(mc2)
+            self.assertEqual(mid1, mid2)
+            mapp.db.close()
 
 
 if __name__ == "__main__":

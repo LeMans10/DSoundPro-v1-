@@ -621,6 +621,7 @@ class MobileDB:
             self._write_profiles(reg)
             self.active_profile_id = target["id"]
             self.db_path = self._profile_db(target)
+            self.close()
             self._init_schema()
             return target
 
@@ -637,6 +638,7 @@ class MobileDB:
                 reg["active_id"] = "default"
                 self.active_profile_id = "default"
                 self.db_path = self.default_db_path
+                self.close()
                 self._init_schema()
             self._write_profiles(reg)
             dbf = self._profile_db(target)
@@ -647,17 +649,50 @@ class MobileDB:
                     pass
             return True
 
-    @contextmanager
-    def _conn(self) -> Iterator[sqlite3.Connection]:
+    def close(self) -> None:
+        with _DB_LOCK:
+            c = getattr(self, "_shared_conn", None)
+            if c is not None:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+                self._shared_conn = None
+                self._shared_conn_path = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def _get_shared_conn(self) -> sqlite3.Connection:
+        c = getattr(self, "_shared_conn", None)
+        cp = getattr(self, "_shared_conn_path", None)
+        if c is not None and cp == self.db_path:
+            return c
+        if c is not None:
+            try:
+                c.close()
+            except Exception:
+                pass
         c = sqlite3.connect(str(self.db_path), check_same_thread=False)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL;")
+        c.execute("PRAGMA synchronous=NORMAL;")
         c.execute("PRAGMA foreign_keys=ON;")
-        try:
+        c.execute("PRAGMA busy_timeout=5000;")
+        c.execute("PRAGMA temp_store=MEMORY;")
+        self._shared_conn = c
+        self._shared_conn_path = self.db_path
+        return c
+
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
+        with _DB_LOCK:
+            c = self._get_shared_conn()
             with c:
                 yield c
-        finally:
-            c.close()
 
     def _init_schema(self) -> None:
         with _DB_LOCK, self._conn() as c:
@@ -1716,6 +1751,11 @@ class MobileAppState:
         self.for_you_cache[pid] = {"tracks": res["tracks"], "subtitle": sub, "based_on": based, "exp": now + 600}
         return {"tracks": res["tracks"], "subtitle": sub, "based_on": based}
 
+    def invalidate_stream_cache(self, tid: str) -> None:
+        key_base = str(tid or "")
+        for k in (key_base, f"{key_base}:0", f"{key_base}:1"):
+            self.stream_cache.pop(k, None)
+
     def resolve_stream(self, track: dict[str, Any]) -> dict[str, Any]:
         tid = str(track["id"])
         censorship_filter = bool(self.db.get_settings().get("censorship_filter", False))
@@ -2282,7 +2322,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
             if _is_path_within(lp_obj, allowed_dirs) and lp_obj.suffix.lower() in allowed_audio_exts and lp_obj.is_file():
                 return self._serve_file_with_range(lp_obj)
         if retry:
-            APP.stream_cache.pop(tid, None)
+            APP.invalidate_stream_cache(tid)
         try:
             resolved = APP.resolve_stream(track)
         except Exception as exc:
@@ -2296,7 +2336,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
             up = APP.session.get(resolved["url"], headers=hdrs, stream=True, timeout=25)
             if up.status_code in (403, 410):
                 up.close()
-                APP.stream_cache.pop(tid, None)
+                APP.invalidate_stream_cache(tid)
                 resolved = APP.resolve_stream(track)
                 hdrs = dict(resolved.get("headers") or {})
                 if self.headers.get("Range"):

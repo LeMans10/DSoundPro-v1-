@@ -6,7 +6,9 @@ import android.appwidget.AppWidgetProvider;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.os.Build;
 import android.widget.RemoteViews;
 
 /**
@@ -14,15 +16,31 @@ import android.widget.RemoteViews;
  */
 public class DSoundWidgetProvider extends AppWidgetProvider {
 
-    private static volatile String lastTitle = "DSoundPro";
-    private static volatile String lastArtist = "Toca para escuchar música";
+    private static final String PREFS_NAME = "dsoundpro_widget";
+    private static final String KEY_TITLE = "title";
+    private static final String KEY_ARTIST = "artist";
+    private static final String KEY_PLAYING = "playing";
+
+    private static volatile String lastTitle = "";
+    private static volatile String lastArtist = "";
     private static volatile boolean lastPlaying = false;
     private static volatile Bitmap lastArtwork = null;
 
     @Override
     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String title = (lastTitle != null && !lastTitle.isEmpty())
+                ? lastTitle
+                : prefs.getString(KEY_TITLE, "DSoundPro");
+        String artist = (lastArtist != null && !lastArtist.isEmpty())
+                ? lastArtist
+                : prefs.getString(KEY_ARTIST, "Toca para escuchar música");
+        boolean playing = (lastTitle != null && !lastTitle.isEmpty())
+                ? lastPlaying
+                : prefs.getBoolean(KEY_PLAYING, false);
+
         for (int widgetId : appWidgetIds) {
-            RemoteViews views = buildViews(context, lastTitle, lastArtist, lastPlaying, lastArtwork);
+            RemoteViews views = buildViews(context, title, artist, playing, lastArtwork);
             appWidgetManager.updateAppWidget(widgetId, views);
         }
     }
@@ -38,6 +56,15 @@ public class DSoundWidgetProvider extends AppWidgetProvider {
         if (artist != null && !artist.isEmpty()) lastArtist = artist;
         lastPlaying = isPlaying;
         lastArtwork = artwork;
+
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TITLE, lastTitle.isEmpty() ? "DSoundPro" : lastTitle)
+                    .putString(KEY_ARTIST, lastArtist.isEmpty() ? "DSoundPro Hi-Fi" : lastArtist)
+                    .putBoolean(KEY_PLAYING, lastPlaying)
+                    .apply();
+        } catch (Exception ignored) {}
 
         try {
             AppWidgetManager mgr = AppWidgetManager.getInstance(context);
@@ -57,8 +84,8 @@ public class DSoundWidgetProvider extends AppWidgetProvider {
             Bitmap artwork
     ) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_dsoundpro);
-        views.setTextViewText(R.id.widget_title, title != null ? title : "DSoundPro");
-        views.setTextViewText(R.id.widget_artist, artist != null ? artist : "DSoundPro Hi-Fi");
+        views.setTextViewText(R.id.widget_title, (title != null && !title.isEmpty()) ? title : "DSoundPro");
+        views.setTextViewText(R.id.widget_artist, (artist != null && !artist.isEmpty()) ? artist : "DSoundPro Hi-Fi");
         views.setImageViewResource(
                 R.id.widget_play_pause,
                 isPlaying ? R.drawable.ic_notif_pause : R.drawable.ic_notif_play
@@ -96,6 +123,9 @@ public class DSoundWidgetProvider extends AppWidgetProvider {
     private static PendingIntent servicePi(Context context, String action, int reqCode, int flags) {
         Intent i = new Intent(context, AudioKeepAliveService.class);
         i.setAction(action);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return PendingIntent.getForegroundService(context, reqCode, i, flags);
+        }
         return PendingIntent.getService(context, reqCode, i, flags);
     }
 }

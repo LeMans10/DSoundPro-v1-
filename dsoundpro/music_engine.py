@@ -944,7 +944,9 @@ class MusicEngine:
         return await asyncio.to_thread(_run)
 
     def invalidate_stream_cache(self, track_id: str) -> None:
-        self._stream_cache.pop(track_id, None)
+        tid = str(track_id or "")
+        for key in (tid, f"{tid}:0", f"{tid}:1"):
+            self._stream_cache.pop(key, None)
 
     # ------------------------------------------------------------------
     # Synced & Plain Lyrics (LRCLIB)
