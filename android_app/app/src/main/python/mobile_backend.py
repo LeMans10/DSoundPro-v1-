@@ -8,6 +8,8 @@ Android's public Music/DSoundPro/ folder with embedded cover art & metadata.
 
 from __future__ import annotations
 
+APP_VERSION = "V11.12.26"
+
 import hashlib
 import ipaddress
 import json
@@ -2424,7 +2426,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
 
         if path == "/api/health":
-            return self._send_json({"status": "ok", "app": "DSoundPro Android"})
+            return self._send_json({"status": "ok", "app": "DSoundPro Android", "version": APP_VERSION})
         if path == "/api/home":
             return self._send_json(APP.get_home())
         if path == "/api/for-you":
@@ -2498,6 +2500,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
             cache_st = APP.audio_cache_stats()
             return self._send_json({
                 "platform": "Android",
+                "version": APP_VERSION,
                 "yt_dlp_version": yt_ver,
                 "ffmpeg_available": False,
                 "downloads_count": len(APP.db.get_downloads()),

@@ -2000,6 +2000,7 @@ async function renderSettingsView(container) {
           <p>Salud del motor de audio, descargas y caché offline de letras y audio.</p>
         </div>
         <div class="taste-stats-row" style="margin-bottom:12px">
+          <span>Versión: <strong>${esc(diagRes?.version || "V11.12.26")}</strong></span>
           <span>Plataforma: <strong>${esc(diagRes?.platform || "Local")}</strong></span>
           <span>yt-dlp: <strong>${esc(diagRes?.yt_dlp_version || "—")}</strong></span>
           <span>Descargas locales: <strong>${diagRes?.downloads_count ?? state.downloadedTracks.length}</strong></span>

@@ -1,13 +1,15 @@
-"""Build script to compile, sign, and verify DSoundPro_v1.0_Android.apk with embedded Python 3.15."""
+"""Build script to compile, sign, and verify DSoundPro_Vdd.mm.yy_Android.apk with embedded Python 3.15."""
 
 from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -171,7 +173,41 @@ def ensure_keystore(java_home: Path) -> None:
     print(f"[OK] Keystore de firma creado: {KEYSTORE.name}")
 
 
+def compute_date_version() -> tuple[str, int]:
+    """Return (Vdd.mm.yy, yymmdd_int) for Android versionName and monotonic versionCode."""
+    now = datetime.now()
+    return f"V{now.strftime('%d.%m.%y')}", int(now.strftime("%y%m%d"))
+
+
+def sync_android_version(version_tag: str, version_code: int) -> None:
+    """Sync versionName/versionCode in build.gradle and APP_VERSION in mobile_backend.py."""
+    gradle_file = ANDROID_DIR / "app" / "build.gradle"
+    if gradle_file.is_file():
+        src = gradle_file.read_text(encoding="utf-8")
+        src = re.sub(r'versionCode\s+\d+', f'versionCode {version_code}', src, count=1)
+        src = re.sub(r'versionName\s+"[^"]*"', f'versionName "{version_tag}"', src, count=1)
+        gradle_file.write_text(src, encoding="utf-8")
+
+    backend_file = APP_MAIN / "python" / "mobile_backend.py"
+    if backend_file.is_file():
+        src = backend_file.read_text(encoding="utf-8")
+        updated = re.sub(r'APP_VERSION\s*=\s*"[^"]*"', f'APP_VERSION = "{version_tag}"', src, count=1)
+        if updated != src:
+            backend_file.write_text(updated, encoding="utf-8")
+
+    init_file = ROOT / "dsoundpro" / "__init__.py"
+    if init_file.is_file():
+        src = init_file.read_text(encoding="utf-8")
+        updated = re.sub(r'__version__\s*=\s*"[^"]*"', f'__version__ = "{version_tag}"', src, count=1)
+        if updated != src:
+            init_file.write_text(updated, encoding="utf-8")
+
+
 def main() -> None:
+    version_tag, version_code = compute_date_version()
+    sync_android_version(version_tag, version_code)
+    print(f"[INFO] Versión Android: {version_tag} (versionCode {version_code})")
+
     java_home = find_java_home()
     gradle_bat = find_gradle_bat()
 
@@ -221,7 +257,12 @@ def main() -> None:
         raise SystemExit("La verificación de firma APK falló.")
 
     RELEASE_DIR.mkdir(parents=True, exist_ok=True)
-    final_apk = RELEASE_DIR / "DSoundPro_v1.0_Android.apk"
+    apk_name = f"DSoundPro_{version_tag}_Android.apk"
+    for old_apk in RELEASE_DIR.glob("DSoundPro_*_Android.apk"):
+        if old_apk.name != apk_name:
+            old_apk.unlink(missing_ok=True)
+
+    final_apk = RELEASE_DIR / apk_name
     shutil.copy2(apk_built, final_apk)
     apk_hash = sha256_file(final_apk)
     apk_mb = final_apk.stat().st_size / (1024 * 1024)
@@ -232,14 +273,14 @@ def main() -> None:
     if sums_file.is_file():
         existing_lines = [
             ln for ln in sums_file.read_text(encoding="utf-8").splitlines()
-            if ln.strip() and "DSoundPro_v1.0_Android.apk" not in ln
+            if ln.strip() and "_Android.apk" not in ln
         ]
-    existing_lines.append(f"{apk_hash}  DSoundPro_v1.0_Android.apk")
+    existing_lines.append(f"{apk_hash}  {apk_name}")
     sums_file.write_text("\n".join(existing_lines) + "\n", encoding="utf-8")
 
     # Write Android friend guide
     guide = f"""============================================================
-       DSoundPro v1.0 para Android (APK Independiente)
+       DSoundPro {version_tag} para Android (APK Independiente)
 ============================================================
 
 Esta app funciona 100% independiente en tu teléfono Android
@@ -247,7 +288,7 @@ Esta app funciona 100% independiente en tu teléfono Android
 
 CÓMO INSTALAR EN TU CELULAR ANDROID
 ------------------------------------------------------------
-1. Copia "DSoundPro_v1.0_Android.apk" a tu celular (por WhatsApp,
+1. Copia "{apk_name}" a tu celular (por WhatsApp,
    Telegram, Google Drive o cable USB).
 2. Toca el archivo APK en tu teléfono para instalarlo.
 3. Si Android pregunta por "Instalar apps desconocidas", habilita
@@ -267,7 +308,7 @@ CARACTERÍSTICAS EN ANDROID
 
 VERIFICACIÓN DE SEGURIDAD (SHA-256)
 ------------------------------------------------------------
-SHA-256 de DSoundPro_v1.0_Android.apk:
+SHA-256 de {apk_name}:
 {apk_hash}
 """
     (RELEASE_DIR / "LEEME_ANDROID.txt").write_text(guide, encoding="utf-8")

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -18,6 +20,21 @@ ICONS_DIR = STATIC_DIR / "icons"
 RELEASE_DIR = ROOT / "release"
 DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build"
+
+
+def compute_date_version() -> str:
+    """Return date-based version tag in Vdd.mm.yy format (e.g. V11.12.26)."""
+    return f"V{datetime.now().strftime('%d.%m.%y')}"
+
+
+def sync_version_metadata(version_tag: str) -> None:
+    """Keep dsoundpro/__init__.py in sync with the date-based release version."""
+    init_file = ROOT / "dsoundpro" / "__init__.py"
+    if init_file.is_file():
+        src = init_file.read_text(encoding="utf-8")
+        updated = re.sub(r'__version__\s*=\s*"[^"]*"', f'__version__ = "{version_tag}"', src, count=1)
+        if updated != src:
+            init_file.write_text(updated, encoding="utf-8")
 
 
 def generate_icons() -> Path:
@@ -97,9 +114,9 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def write_friend_readme(dest: Path, exe_hash: str) -> None:
+def write_friend_readme(dest: Path, exe_hash: str, version_tag: str) -> None:
     text = f"""============================================================
-          DSoundPro v1.0 — Tu Música Sin Límites
+          DSoundPro {version_tag} — Tu Música Sin Límites
 ============================================================
 
 ¡Hola! Gracias por probar DSoundPro.
@@ -149,6 +166,9 @@ SHA-256 esperado de DSoundPro.exe:
 
 
 def main() -> None:
+    version_tag = compute_date_version()
+    sync_version_metadata(version_tag)
+    print(f"[INFO] Versión de compilación: {version_tag}")
     ico_path = generate_icons()
 
     cmd = [
@@ -228,7 +248,13 @@ def main() -> None:
 
     exe_hash = sha256_file(final_exe)
     readme_path = RELEASE_DIR / "LEEME.txt"
-    write_friend_readme(readme_path, exe_hash)
+    write_friend_readme(readme_path, exe_hash, version_tag)
+
+    zip_name = f"DSoundPro_{version_tag}_Windows.zip"
+    # Remove older Windows release ZIPs so release/ stays clean
+    for old_zip in RELEASE_DIR.glob("DSoundPro_*_Windows.zip"):
+        if old_zip.name != zip_name:
+            old_zip.unlink(missing_ok=True)
 
     checksum_path = RELEASE_DIR / "SHA256SUMS.txt"
     other_checksum_lines: list[str] = []
@@ -238,14 +264,14 @@ def main() -> None:
             for ln in checksum_path.read_text(encoding="utf-8").splitlines()
             if ln.strip()
             and "DSoundPro.exe" not in ln
-            and "DSoundPro_v1.0_Windows.zip" not in ln
+            and "_Windows.zip" not in ln
         ]
 
     # Temporary single-exe checksum for inside the Windows ZIP
     zip_checksum_text = f"{exe_hash}  DSoundPro.exe\n"
 
     # Package clean ZIP ready to share safely (contains zero personal data)
-    zip_path = RELEASE_DIR / "DSoundPro_v1.0_Windows.zip"
+    zip_path = RELEASE_DIR / zip_name
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         zf.write(final_exe, "DSoundPro/DSoundPro.exe")
         zf.write(readme_path, "DSoundPro/LEEME.txt")
@@ -254,7 +280,7 @@ def main() -> None:
     zip_hash = sha256_file(zip_path)
     all_lines = [
         f"{exe_hash}  DSoundPro.exe",
-        f"{zip_hash}  DSoundPro_v1.0_Windows.zip",
+        f"{zip_hash}  {zip_name}",
         *other_checksum_lines,
     ]
     checksum_path.write_text("\n".join(all_lines) + "\n", encoding="utf-8")

@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 import uvicorn
 
+from dsoundpro import __version__
 from dsoundpro.config import (
     DEFAULT_HOST,
     DEFAULT_PORT,
@@ -117,11 +118,11 @@ def print_banner(port: int) -> None:
         try:
             import ctypes
 
-            ctypes.windll.kernel32.SetConsoleTitleW("DSoundPro — Tu Música Sin Límites")
+            ctypes.windll.kernel32.SetConsoleTitleW(f"DSoundPro {__version__} — Tu Música Sin Límites")
         except Exception:
             pass
     print(f"\n{line}")
-    print("   DSoundPro — Tu Música Sin Límites (PC + Celular + MP3)")
+    print(f"   DSoundPro {__version__} — Tu Música Sin Límites (PC + Celular + MP3)")
     print(line)
     print(f"   Ordenador : http://localhost:{port}")
     print(f"   Celular   : http://{local_ip}:{port}  (mismo Wi-Fi)")

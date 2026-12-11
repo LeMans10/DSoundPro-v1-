@@ -1210,6 +1210,7 @@ async def api_diagnostics(test: int = Query(0)) -> dict[str, Any]:
     cache_st = _audio_cache_stats()
     return {
         "platform": "Desktop",
+        "version": __version__,
         "yt_dlp_version": yt_ver,
         "ffmpeg_available": ffmpeg_ok,
         "downloads_count": len(db.get_downloaded_tracks()),
