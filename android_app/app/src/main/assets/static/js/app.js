@@ -1120,7 +1120,7 @@ async function renderLikedView(container) {
           <div class="hero-actions">
             <button class="pill-btn accent-pill" id="btn-play-likes">▶ Reproducir</button>
             <button class="pill-btn ghost-pill" id="btn-shuffle-likes">🔀 Aleatorio</button>
-            ${state.likedTracks.length ? `<button class="pill-btn ghost-pill" id="btn-dl-all-likes">⬇ Descargar todas (MP3)</button>` : ""}
+            ${state.likedTracks.length ? `<button class="pill-btn ghost-pill" id="btn-dl-all-likes"><i class="fa-solid fa-download" aria-hidden="true"></i> Descargar todas (MP3)</button>` : ""}
           </div>
         </div>
       </div>
@@ -1183,8 +1183,8 @@ async function renderPlaylistView(container, playlistId) {
           <p class="hero-desc">${esc(pl.description || "Tu playlist personalizada en DSoundPro")} • ${tracks.length} canciones</p>
           <div class="hero-actions">
             <button class="pill-btn accent-pill" id="btn-pl-play">▶ Reproducir</button>
-            ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-pl-dl-all">⬇ Descargar Playlist (MP3)</button>` : ""}
-            <button class="pill-btn ghost-pill" id="btn-pl-edit">✎ Editar</button>
+            ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-pl-dl-all"><i class="fa-solid fa-download" aria-hidden="true"></i> Descargar Playlist (MP3)</button>` : ""}
+            <button class="pill-btn ghost-pill" id="btn-pl-edit"><i class="fa-solid fa-pen" aria-hidden="true"></i> Editar</button>
             <button class="pill-btn danger-pill" id="btn-pl-delete">Eliminar</button>
           </div>
         </div>
@@ -1254,7 +1254,7 @@ async function renderArtistView(container, artistRef) {
           <p class="hero-desc">${esc(fmtFans(artist.fans))}</p>
           <div class="hero-actions">
             ${topTracks.length ? `<button class="pill-btn accent-pill" id="btn-art-play">▶ Reproducir</button>` : ""}
-            ${topTracks.length ? `<button class="pill-btn ghost-pill" id="btn-art-radio">📻 Radio del artista</button>` : ""}
+            ${topTracks.length ? `<button class="pill-btn ghost-pill" id="btn-art-radio"><i class="fa-solid fa-radio" aria-hidden="true"></i> Radio del artista</button>` : ""}
           </div>
         </div>
       </div>
@@ -1355,7 +1355,7 @@ async function renderAlbumView(container, albumId) {
           </p>
           <div class="hero-actions">
             ${tracks.length ? `<button class="pill-btn accent-pill" id="btn-alb-play">▶ Reproducir Álbum</button>` : ""}
-            ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-alb-dl">⬇ Descargar Todo</button>` : ""}
+            ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-alb-dl"><i class="fa-solid fa-download" aria-hidden="true"></i> Descargar Todo</button>` : ""}
           </div>
         </div>
       </div>
@@ -1403,9 +1403,9 @@ async function renderDownloadsView(container) {
           <p class="hero-desc">Archivos estándar MP3/M4A con portada y metadatos ID3 incrustados. Úsalos en VLC, celulares, USB de auto o cualquier reproductor.</p>
           <div class="hero-actions">
             ${shown.length ? `<button class="pill-btn accent-pill" id="btn-dl-play-all">▶ Reproducir Offline</button>` : ""}
-            <button class="pill-btn ghost-pill" id="btn-dl-scan-device">🔍 Escanear Música Local</button>
-            <button class="pill-btn ghost-pill" id="btn-dl-upload">⬆ Importar MP3 / WAV</button>
-            <button class="pill-btn ghost-pill" id="btn-dl-open-folder">📁 Carpeta</button>
+            <button class="pill-btn ghost-pill" id="btn-dl-scan-device"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Escanear Música Local</button>
+            <button class="pill-btn ghost-pill" id="btn-dl-upload"><i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i> Importar MP3 / WAV</button>
+            <button class="pill-btn ghost-pill" id="btn-dl-open-folder"><i class="fa-solid fa-folder-open" aria-hidden="true"></i> Carpeta</button>
           </div>
         </div>
       </div>
@@ -1477,7 +1477,7 @@ async function renderDownloadsView(container) {
           await renderDownloadsView(container);
         } catch (err) {
           scanBtn.disabled = false;
-          scanBtn.textContent = "🔍 Escanear Música Local";
+          scanBtn.innerHTML = `<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Escanear Música Local`;
           showToast(`No se pudo escanear: ${err.message}`);
         }
       };
@@ -1635,9 +1635,9 @@ async function renderSettingsView(container) {
             <div class="settings-row-sub">Sincroniza por Wi-Fi con 1 clic o exporta tus gustos, Me Gusta, playlists y tema en <code>.json</code>.</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="pill-btn accent-pill" id="btn-wifi-sync">🔄 Sincronizar por Wi-Fi</button>
-            <button class="pill-btn ghost-pill" id="btn-export-profile">⬇ Exportar (.json)</button>
-            <button class="pill-btn ghost-pill" id="btn-import-profile">⬆ Importar (.json)</button>
+            <button class="pill-btn accent-pill" id="btn-wifi-sync"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Sincronizar por Wi-Fi</button>
+            <button class="pill-btn ghost-pill" id="btn-export-profile"><i class="fa-solid fa-download" aria-hidden="true"></i> Exportar (.json)</button>
+            <button class="pill-btn ghost-pill" id="btn-import-profile"><i class="fa-solid fa-upload" aria-hidden="true"></i> Importar (.json)</button>
           </div>
         </div>
       </section>
@@ -1758,7 +1758,7 @@ async function renderSettingsView(container) {
             <div class="settings-row-title">Comprobar conectividad del catálogo</div>
             <div class="settings-row-sub" id="diag-probe-status">Verifica acceso en vivo al catálogo HD y motor de streaming.</div>
           </div>
-          <button class="pill-btn ghost-pill" id="btn-diag-probe">🔍 Probar conexión</button>
+          <button class="pill-btn ghost-pill" id="btn-diag-probe"><i class="fa-solid fa-wave-square" aria-hidden="true"></i> Probar conexión</button>
         </div>
       </section>
     </div>
@@ -1884,7 +1884,7 @@ async function renderSettingsView(container) {
         if (statusEl) statusEl.textContent = `Error: ${err.message}`;
       } finally {
         probeBtn.disabled = false;
-        probeBtn.textContent = "🔍 Probar conexión";
+        probeBtn.innerHTML = `<i class="fa-solid fa-wave-square" aria-hidden="true"></i> Probar conexión`;
       }
     };
   }
@@ -2061,15 +2061,15 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
     : activeJob
     ? `<button class="icon-btn active" title="${esc(activeJob.message)} (${activeJob.progress}%)"><div class="mini-spinner" style="border-top-color:var(--accent);border-color:rgba(255,255,255,0.2)"></div></button>`
     : `<button class="icon-btn" data-dl-track="${esc(track.id)}" title="Descargar MP3 con portada y metadatos">
-         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
+         <i class="fa-solid fa-download" aria-hidden="true"></i>
        </button>`;
 
   const extraBtn = extra.isDownloadsView
     ? `<button class="icon-btn" data-save-file="${esc(track.id)}" title="Descargar archivo a este dispositivo (Celular / PC)">
-         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round"/></svg>
+         <i class="fa-solid fa-download" aria-hidden="true"></i>
        </button>
        <button class="icon-btn" data-del-dl="${esc(track.id)}" title="Eliminar descarga">
-         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2m-1 0v14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V6" stroke-linecap="round"/></svg>
+         <i class="fa-solid fa-trash" aria-hidden="true"></i>
        </button>`
     : extra.playlistId
     ? `<div class="reorder-btns">
@@ -2095,11 +2095,11 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
       <div class="track-album">${esc(track.album || "")}</div>
       <div class="track-actions">
         <button class="icon-btn ${isLiked ? "liked" : ""}" data-like-track="${esc(track.id)}" title="Me gusta">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>
+          <i class="${isLiked ? "fa-solid" : "fa-regular"} fa-heart" aria-hidden="true"></i>
         </button>
         ${extra.isDownloadsView ? extraBtn : `${downloadBtn}${extraBtn}`}
         <button class="icon-btn" data-open-ctx="${esc(track.id)}" title="Más opciones">
-          <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+          <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
         </button>
       </div>
       <div class="track-dur">${track.duration ? fmtTime(track.duration) : "—"}</div>
@@ -2872,12 +2872,22 @@ function updatePlayerMetaUI() {
   pArt.classList.add("clickable");
   pArt.dataset.openArtistName = t.artist || "";
   pArt.dataset.openArtistId = t.artist_id || "";
-  $("#btn-player-like").classList.toggle("liked", liked);
+  const syncHeartBtn = (btn, isLiked) => {
+    if (!btn) return;
+    btn.classList.toggle("liked", isLiked);
+    const icon = btn.querySelector("i.fa-heart");
+    if (icon) {
+      icon.classList.toggle("fa-solid", isLiked);
+      icon.classList.toggle("fa-regular", !isLiked);
+    }
+  };
+
+  syncHeartBtn($("#btn-player-like"), liked);
 
   $("#mini-cover").src = cover;
   $("#mini-title").textContent = t.title;
   $("#mini-artist").textContent = t.artist;
-  $("#btn-mini-like").classList.toggle("liked", liked);
+  syncHeartBtn($("#btn-mini-like"), liked);
   $("#mobile-mini-player").hidden = false;
 
   $("#fs-cover").src = cover;
@@ -2887,7 +2897,7 @@ function updatePlayerMetaUI() {
   fsArt.dataset.openArtistName = t.artist || "";
   fsArt.dataset.openArtistId = t.artist_id || "";
   $("#fs-album").textContent = t.album || "DSoundPro Hi-Fi";
-  $("#btn-fs-like").classList.toggle("liked", liked);
+  syncHeartBtn($("#btn-fs-like"), liked);
 }
 
 function updatePlayPauseUI() {
@@ -2954,9 +2964,14 @@ async function toggleLikeTrack(track) {
     await refreshSidebarAndMeta();
     if (["liked", "library"].includes(state.view)) renderCurrentView();
     else {
-      $$(`[data-like-track="${CSS.escape(track.id)}"]`).forEach((b) =>
-        b.classList.toggle("liked", res.is_liked)
-      );
+      $$(`[data-like-track="${CSS.escape(track.id)}"]`).forEach((b) => {
+        b.classList.toggle("liked", res.is_liked);
+        const icon = b.querySelector("i.fa-heart");
+        if (icon) {
+          icon.classList.toggle("fa-solid", res.is_liked);
+          icon.classList.toggle("fa-regular", !res.is_liked);
+        }
+      });
     }
   } catch (err) {
     showToast(`Error: ${err.message}`);
@@ -3321,7 +3336,7 @@ function renderStudioInto(container) {
     <div class="studio-card">
       <div class="studio-card-head-row">
         <h4>Ecualizador 5 Bandas</h4>
-        <button class="section-link" data-save-eq-preset="1">💾 Guardar preset</button>
+        <button class="section-link" data-save-eq-preset="1"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Guardar preset</button>
       </div>
       <div class="preset-chips">
         ${presets
@@ -3713,16 +3728,16 @@ function showContextMenu(track, x, y) {
   const isLocal = track.is_downloaded || track.has_local_file;
 
   menu.innerHTML = `
-    <button class="ctx-item" data-ctx-act="play">▶ Reproducir ahora</button>
-    <button class="ctx-item" data-ctx-act="radio">📻 Iniciar radio desde aquí</button>
-    <button class="ctx-item" data-ctx-act="next">⏭ Reproducir a continuación</button>
-    <button class="ctx-item" data-ctx-act="queue">➕ Añadir a la cola</button>
+    <button class="ctx-item" data-ctx-act="play"><i class="fa-solid fa-play fa-fw" aria-hidden="true"></i><span>Reproducir ahora</span></button>
+    <button class="ctx-item" data-ctx-act="radio"><i class="fa-solid fa-radio fa-fw" aria-hidden="true"></i><span>Iniciar radio desde aquí</span></button>
+    <button class="ctx-item" data-ctx-act="next"><i class="fa-solid fa-forward-step fa-fw" aria-hidden="true"></i><span>Reproducir a continuación</span></button>
+    <button class="ctx-item" data-ctx-act="queue"><i class="fa-solid fa-plus fa-fw" aria-hidden="true"></i><span>Añadir a la cola</span></button>
     <div class="ctx-divider"></div>
-    <button class="ctx-item" data-ctx-act="like">${isLiked ? "💔 Quitar de Me Gusta" : "💚 Añadir a Me Gusta"}</button>
-    <button class="ctx-item" data-ctx-act="playlist">🎵 Añadir a Playlist...</button>
+    <button class="ctx-item" data-ctx-act="like"><i class="${isLiked ? "fa-solid fa-heart-crack" : "fa-solid fa-heart"} fa-fw" aria-hidden="true"></i><span>${isLiked ? "Quitar de Me Gusta" : "Añadir a Me Gusta"}</span></button>
+    <button class="ctx-item" data-ctx-act="playlist"><i class="fa-solid fa-music fa-fw" aria-hidden="true"></i><span>Añadir a Playlist...</span></button>
     <div class="ctx-divider"></div>
-    <button class="ctx-item" data-ctx-act="download">⬇ ${isLocal ? "Guardar archivo MP3 en dispositivo" : "Descargar MP3 (Universal)"}</button>
-    <button class="ctx-item" data-ctx-act="artist">🎤 Ver más de ${esc(track.artist)}</button>
+    <button class="ctx-item" data-ctx-act="download"><i class="fa-solid fa-download fa-fw" aria-hidden="true"></i><span>${isLocal ? "Guardar archivo MP3 en dispositivo" : "Descargar MP3 (Universal)"}</span></button>
+    <button class="ctx-item" data-ctx-act="artist"><i class="fa-solid fa-microphone-lines fa-fw" aria-hidden="true"></i><span>Ver más de ${esc(track.artist)}</span></button>
   `;
 
   menu.hidden = false;
@@ -3919,13 +3934,23 @@ function bindGlobalEvents() {
 
   // Volume
   const volSlider = $("#volume-slider");
+  const updateVolumeIcon = (vol) => {
+    const vIcon = $("#vol-icon");
+    if (!vIcon) return;
+    vIcon.classList.remove("fa-volume-high", "fa-volume-low", "fa-volume-xmark");
+    if (vol <= 0.001) vIcon.classList.add("fa-volume-xmark");
+    else if (vol < 0.5) vIcon.classList.add("fa-volume-low");
+    else vIcon.classList.add("fa-volume-high");
+  };
   updateSliderFill(volSlider);
+  updateVolumeIcon(Number(volSlider.value));
   volSlider.addEventListener("input", () => {
     const v = Number(volSlider.value);
     audio.volume = v;
     state.isMuted = v === 0;
     if (v > 0) state.lastVolume = v;
     updateSliderFill(volSlider);
+    updateVolumeIcon(v);
   });
   $("#btn-mute").onclick = () => {
     if (audio.volume > 0) {
@@ -3937,6 +3962,7 @@ function bindGlobalEvents() {
       volSlider.value = audio.volume;
     }
     updateSliderFill(volSlider);
+    updateVolumeIcon(audio.volume);
   };
 
   // Right panel controls
@@ -3992,14 +4018,15 @@ function bindGlobalEvents() {
 
     menu.innerHTML = `
       <button class="ctx-item" data-fs-menu-act="${inEq ? "player" : "eq"}">
-        ${inEq ? "💿 Volver a Portada" : `🎛️ Ecualizador (${esc(audioEngine.eqPreset)})`}
+        <i class="fa-solid ${inEq ? "fa-compact-disc" : "fa-sliders"} fa-fw" aria-hidden="true"></i>
+        <span>${inEq ? "Volver a Portada" : `Ecualizador (${esc(audioEngine.eqPreset)})`}</span>
       </button>
-      <button class="ctx-item" data-fs-menu-act="speed">⚡ Velocidad (${audioEngine.playbackRate}x)</button>
-      <button class="ctx-item" data-fs-menu-act="timer">⏱️ Temporizador (${esc(audioEngine.sleepLabel)})</button>
+      <button class="ctx-item" data-fs-menu-act="speed"><i class="fa-solid fa-gauge-high fa-fw" aria-hidden="true"></i><span>Velocidad (${audioEngine.playbackRate}x)</span></button>
+      <button class="ctx-item" data-fs-menu-act="timer"><i class="fa-solid fa-stopwatch fa-fw" aria-hidden="true"></i><span>Temporizador (${esc(audioEngine.sleepLabel)})</span></button>
       ${
         track
           ? `<div class="ctx-divider"></div>
-             <button class="ctx-item" data-fs-menu-act="playlist">🎵 Añadir a Playlist...</button>`
+             <button class="ctx-item" data-fs-menu-act="playlist"><i class="fa-solid fa-music fa-fw" aria-hidden="true"></i><span>Añadir a Playlist...</span></button>`
           : ""
       }
     `;

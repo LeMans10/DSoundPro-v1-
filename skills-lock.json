@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "font-awesome": {
+      "commit": "135286a7b3975a72066559e97378b33db3cc7ab6",
+      "computedHash": "2d5b744356632b6752d8b13e9d0254e6a0046084afda2406f54191c786825fd4",
+      "skillPath": "plugins/icons/skills/font-awesome/SKILL.md",
+      "source": "FortAwesome/fontawesome-agent-tools",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

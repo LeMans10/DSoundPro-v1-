@@ -12,6 +12,9 @@
   <link rel="icon" type="image/png" href="/static/icons/icon-192.png?v=3" />
   <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico?v=3" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png?v=3" />
+  <link rel="stylesheet" href="/static/vendor/fontawesome/css/fontawesome.min.css" />
+  <link rel="stylesheet" href="/static/vendor/fontawesome/css/solid.min.css" />
+  <link rel="stylesheet" href="/static/vendor/fontawesome/css/regular.min.css" />
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
@@ -34,24 +37,24 @@
 
         <nav class="main-nav">
           <button class="nav-item active" data-view="home">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.71 2.29a1 1 0 0 0-1.42 0l-9 9a1 1 0 0 0 .71 1.71H5v8a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-5h2v5a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-8h2a1 1 0 0 0 .71-1.71z"/></svg>
+            <i class="fa-solid fa-house fa-fw" aria-hidden="true"></i>
             <span>Inicio</span>
           </button>
           <button class="nav-item" data-view="search">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7.5"/><path d="M20 20l-4.2-4.2" stroke-linecap="round"/></svg>
+            <i class="fa-solid fa-magnifying-glass fa-fw" aria-hidden="true"></i>
             <span>Buscar</span>
           </button>
           <button class="nav-item" data-view="library">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M4 6v14M9 4v16M14 6l5 14" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i class="fa-solid fa-lines-leaning fa-fw" aria-hidden="true"></i>
             <span>Tu Biblioteca</span>
           </button>
           <button class="nav-item" data-view="downloads">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i class="fa-solid fa-download fa-fw" aria-hidden="true"></i>
             <span>Descargas MP3</span>
             <span class="nav-badge" id="nav-dl-badge" hidden>0</span>
           </button>
           <button class="nav-item" data-view="settings">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i class="fa-solid fa-gear fa-fw" aria-hidden="true"></i>
             <span>Configuración</span>
           </button>
         </nav>
@@ -61,13 +64,13 @@
         <div class="sidebar-section-header">
           <span>TUS PLAYLISTS</span>
           <button class="icon-btn-sm" id="btn-new-playlist-side" title="Crear Playlist">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
           </button>
         </div>
 
         <button class="playlist-mini-item" data-view="liked">
           <div class="playlist-mini-art liked-art">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>
+            <i class="fa-solid fa-heart" aria-hidden="true"></i>
           </div>
           <div class="playlist-mini-meta">
             <span class="playlist-mini-title">Tus Me Gusta</span>
@@ -80,7 +83,7 @@
 
       <div class="sidebar-footer">
         <button class="connect-phone-btn" id="btn-open-qr">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><circle cx="12" cy="18" r="1" fill="currentColor"/></svg>
+          <i class="fa-solid fa-mobile-screen-button" aria-hidden="true"></i>
           <span>Conectar Celular (QR)</span>
         </button>
       </div>
@@ -100,20 +103,20 @@
 
           <div class="history-btns">
             <button class="circle-btn" id="btn-nav-back" title="Atrás">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 18l-6-6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
             </button>
           </div>
 
           <div class="topbar-search-wrap" id="topbar-search-wrap">
-            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7.5"/><path d="M20 20l-4.2-4.2" stroke-linecap="round"/></svg>
+            <i class="fa-solid fa-magnifying-glass search-icon" aria-hidden="true"></i>
             <input type="text" id="global-search-input" placeholder="¿Qué quieres escuchar o descargar hoy?" autocomplete="off" />
-            <button class="search-clear-btn" id="btn-clear-search" hidden>&times;</button>
+            <button class="search-clear-btn" id="btn-clear-search" hidden><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
           </div>
         </div>
 
         <div class="topbar-right">
           <button class="pill-btn ghost-pill" id="btn-import-top" title="Importar MP3/M4A/WAV locales">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>
             <span class="hide-sm">Importar</span>
           </button>
           <button class="profile-pill-btn" id="btn-profile-pill" title="Cambiar perfil local">
@@ -121,10 +124,10 @@
             <span class="hide-sm" id="topbar-profile-name">Principal</span>
           </button>
           <button class="circle-btn" id="btn-open-settings" title="Configuración y Apariencia">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i class="fa-solid fa-gear" aria-hidden="true"></i>
           </button>
           <button class="pill-btn accent-pill mobile-qr-trigger" id="btn-open-qr-top" title="Conectar celular o instalar App">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 18v3" stroke-linecap="round"/></svg>
+            <i class="fa-solid fa-qrcode" aria-hidden="true"></i>
             <span class="hide-sm">Celular</span>
           </button>
         </div>
@@ -163,7 +166,7 @@
         <div class="player-cover-wrap" id="btn-open-fullscreen">
           <img id="player-cover" src="/static/icons/icon-192.png" alt="Portada" />
           <div class="cover-expand-hint">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" stroke-linecap="round"/></svg>
+            <i class="fa-solid fa-up-right-and-down-left-from-center" aria-hidden="true"></i>
           </div>
         </div>
         <div class="player-meta">
@@ -171,10 +174,10 @@
           <div class="player-artist" id="player-artist">DSoundPro Hi-Fi</div>
         </div>
         <button class="icon-btn" id="btn-player-like" title="Me gusta">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>
+          <i class="fa-regular fa-heart" aria-hidden="true"></i>
         </button>
         <button class="icon-btn" id="btn-player-download" title="Descargar MP3 para otros reproductores">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <i class="fa-solid fa-download" aria-hidden="true"></i>
         </button>
       </div>
 
@@ -182,10 +185,10 @@
       <div class="player-center">
         <div class="player-controls">
           <button class="icon-btn" id="btn-shuffle" title="Aleatorio (S)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i class="fa-solid fa-shuffle" aria-hidden="true"></i>
           </button>
           <button class="icon-btn" id="btn-prev" title="Anterior">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+            <i class="fa-solid fa-backward-step" aria-hidden="true"></i>
           </button>
           <button class="play-circle-btn play-toggle-btn" id="btn-play-pause" title="Reproducir / Pausar (Espacio)">
             <svg id="icon-play" class="play-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
@@ -193,10 +196,10 @@
             <div id="icon-buffering" class="mini-spinner buffer-spinner"></div>
           </button>
           <button class="icon-btn" id="btn-next" title="Siguiente">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zm-10 0l8.5 6L6 18z"/></svg>
+            <i class="fa-solid fa-forward-step" aria-hidden="true"></i>
           </button>
           <button class="icon-btn" id="btn-repeat" title="Repetir (R)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i class="fa-solid fa-repeat" aria-hidden="true"></i>
             <span class="repeat-one-dot" id="repeat-one-badge" hidden>1</span>
           </button>
         </div>
@@ -213,17 +216,17 @@
       <!-- Right: Lyrics, Queue, EQ, Volume -->
       <div class="player-right">
         <button class="icon-btn" id="btn-toggle-lyrics" title="Letra sincronizada (L)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8" stroke-linecap="round"/></svg>
+          <i class="fa-solid fa-microphone-lines" aria-hidden="true"></i>
         </button>
         <button class="icon-btn" id="btn-toggle-queue" title="Cola de reproducción">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M4 6h16M4 12h10M4 18h10M18 12v7m0 0l2.5-2.5M18 19l-2.5-2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <i class="fa-solid fa-bars-staggered" aria-hidden="true"></i>
         </button>
         <button class="icon-btn" id="btn-toggle-studio" title="Ecualizador, Visualizador y Temporizador">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" stroke-linecap="round"/></svg>
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i>
         </button>
         <div class="volume-control">
           <button class="icon-btn" id="btn-mute" title="Silenciar (M)">
-            <svg id="vol-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i id="vol-icon" class="fa-solid fa-volume-high" aria-hidden="true"></i>
           </button>
           <div class="slider-wrap volume-slider-wrap">
             <input type="range" id="volume-slider" min="0" max="1" step="0.01" value="0.85" />
@@ -243,7 +246,7 @@
       </div>
       <div class="mini-actions">
         <button class="icon-btn" id="btn-mini-like" title="Me gusta">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>
+          <i class="fa-regular fa-heart" aria-hidden="true"></i>
         </button>
         <button class="icon-btn mini-play-btn play-toggle-btn" id="btn-mini-play" title="Reproducir / Pausar">
           <svg id="mini-icon-play" class="play-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
@@ -259,19 +262,19 @@
     <!-- MOBILE BOTTOM TAB NAVIGATION -->
     <nav class="mobile-bottom-nav" id="mobile-bottom-nav">
       <button class="mnav-item active" data-view="home">
-        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.71 2.29a1 1 0 0 0-1.42 0l-9 9a1 1 0 0 0 .71 1.71H5v8a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-5h2v5a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-8h2a1 1 0 0 0 .71-1.71z"/></svg>
+        <i class="fa-solid fa-house" aria-hidden="true"></i>
         <span>Inicio</span>
       </button>
       <button class="mnav-item" data-view="search">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7.5"/><path d="M20 20l-4.2-4.2" stroke-linecap="round"/></svg>
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
         <span>Buscar</span>
       </button>
       <button class="mnav-item" data-view="library">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M4 6v14M9 4v16M14 6l5 14" stroke-linecap="round"/></svg>
+        <i class="fa-solid fa-lines-leaning" aria-hidden="true"></i>
         <span>Biblioteca</span>
       </button>
       <button class="mnav-item" data-view="downloads">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <i class="fa-solid fa-download" aria-hidden="true"></i>
         <span>Descargas</span>
       </button>
     </nav>
@@ -283,14 +286,14 @@
     <div class="fs-inner">
       <div class="fs-header">
         <button class="icon-btn" id="btn-close-fs" title="Minimizar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
         </button>
         <div class="fs-header-info">
           <span class="fs-kicker">REPRODUCIENDO DESDE DSOUNDPRO</span>
           <span class="fs-album" id="fs-album">—</span>
         </div>
         <button class="icon-btn" id="btn-fs-menu" title="Opciones">
-          <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+          <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
         </button>
       </div>
 
@@ -313,10 +316,10 @@
           </div>
           <div class="fs-track-quick">
             <button class="icon-btn" id="btn-fs-like" title="Me gusta">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg>
+              <i class="fa-regular fa-heart" aria-hidden="true"></i>
             </button>
             <button class="icon-btn" id="btn-fs-download" title="Descargar MP3">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <i class="fa-solid fa-download" aria-hidden="true"></i>
             </button>
           </div>
         </div>
@@ -333,10 +336,10 @@
 
         <div class="fs-controls">
           <button class="icon-btn" id="btn-fs-shuffle" title="Aleatorio">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i class="fa-solid fa-shuffle" aria-hidden="true"></i>
           </button>
           <button class="icon-btn fs-skip" id="btn-fs-prev" title="Anterior">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+            <i class="fa-solid fa-backward-step" aria-hidden="true"></i>
           </button>
           <button class="fs-play-btn play-toggle-btn" id="btn-fs-play" title="Reproducir / Pausar">
             <svg id="fs-icon-play" class="play-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
@@ -344,10 +347,10 @@
             <div id="fs-icon-buffering" class="mini-spinner buffer-spinner"></div>
           </button>
           <button class="icon-btn fs-skip" id="btn-fs-next" title="Siguiente">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zm-10 0l8.5 6L6 18z"/></svg>
+            <i class="fa-solid fa-forward-step" aria-hidden="true"></i>
           </button>
           <button class="icon-btn" id="btn-fs-repeat" title="Repetir">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <i class="fa-solid fa-repeat" aria-hidden="true"></i>
           </button>
         </div>
       </div>

@@ -13,6 +13,9 @@ import ipaddress
 import json
 import math
 import mimetypes
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("application/javascript", ".js")
 import os
 import random
 import re

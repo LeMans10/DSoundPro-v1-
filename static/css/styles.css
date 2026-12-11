@@ -3157,3 +3157,116 @@ body.is-android-app #btn-import-top {
   width: 16px;
   height: 16px;
 }
+
+/* ==========================================================================
+   FONT AWESOME 7 ICON HARMONY & ALIGNMENT
+   ========================================================================== */
+
+.nav-item i {
+  font-size: 1.05rem;
+  width: 22px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.mnav-item i {
+  font-size: 1.16rem;
+  line-height: 1;
+}
+
+.icon-btn i,
+.icon-btn-sm i {
+  font-size: 0.98rem;
+  line-height: 1;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.icon-btn.liked i {
+  color: var(--accent);
+}
+
+.icon-btn.fs-skip i {
+  font-size: 1.35rem;
+}
+
+.fs-track-quick .icon-btn i {
+  font-size: 1.15rem;
+}
+
+.fs-controls .icon-btn i {
+  font-size: 1.08rem;
+}
+
+.fs-controls .icon-btn.fs-skip i {
+  font-size: 1.42rem;
+}
+
+.circle-btn i {
+  font-size: 0.96rem;
+  line-height: 1;
+}
+
+.pill-btn i {
+  font-size: 0.88rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.connect-phone-btn i {
+  font-size: 0.98rem;
+  line-height: 1;
+}
+
+.topbar-search-wrap .search-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.playlist-mini-art i {
+  font-size: 1rem;
+  color: #fff;
+}
+
+.cover-expand-hint i {
+  font-size: 0.85rem;
+  color: #fff;
+}
+
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ctx-item i {
+  font-size: 0.92rem;
+  width: 18px;
+  text-align: center;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: color 0.15s ease;
+}
+
+.ctx-item:hover i {
+  color: var(--accent-light, var(--accent));
+}
+
+.ctx-item i.fa-heart.fa-solid {
+  color: var(--accent);
+}
+
+.section-link i {
+  font-size: 0.85rem;
+  margin-right: 4px;
+}
+
+.collection-filter-wrap i {
+  position: absolute;
+  left: 12px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}

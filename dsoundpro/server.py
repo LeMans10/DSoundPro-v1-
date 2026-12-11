@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import mimetypes
+mimetypes.add_type("font/woff2", ".woff2")
 import os
 import secrets
 import subprocess

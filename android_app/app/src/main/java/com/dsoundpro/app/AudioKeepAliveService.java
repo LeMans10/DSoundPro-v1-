@@ -305,6 +305,24 @@ public class AudioKeepAliveService extends Service {
                 && !"Apagado".equalsIgnoreCase(currentSleepLabel);
     }
 
+    private int getSleepTimerIconRes() {
+        if (!isSleepTimerActive()) return R.drawable.ic_notif_timer;
+        String lbl = currentSleepLabel.trim().toLowerCase();
+        if (lbl.startsWith("15")) return R.drawable.ic_notif_timer_15;
+        if (lbl.startsWith("30")) return R.drawable.ic_notif_timer_30;
+        if (lbl.startsWith("45")) return R.drawable.ic_notif_timer_45;
+        if (lbl.startsWith("60")) return R.drawable.ic_notif_timer_60;
+        if (lbl.contains("terminar") || lbl.contains("canc")) return R.drawable.ic_notif_timer_eot;
+        return R.drawable.ic_notif_timer_active;
+    }
+
+    private String getSleepTimerActionTitle() {
+        if (!isSleepTimerActive()) return "Temporizador";
+        String lbl = currentSleepLabel.trim().toLowerCase();
+        if (lbl.contains("terminar") || lbl.contains("canc")) return "Fin tema";
+        return currentSleepLabel.trim();
+    }
+
     private void updateSessionState() {
         if (mediaSession == null) return;
         long actions = PlaybackState.ACTION_PLAY
@@ -315,7 +333,6 @@ public class AudioKeepAliveService extends Service {
                 | PlaybackState.ACTION_SEEK_TO;
         int state = currentIsPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
         float speed = currentIsPlaying ? Math.max(0.25f, currentPlaybackRate) : 0f;
-        boolean timerActive = isSleepTimerActive();
 
         PlaybackState.CustomAction likeCustomAction = new PlaybackState.CustomAction.Builder(
                 ACTION_TOGGLE_LIKE,
@@ -325,8 +342,8 @@ public class AudioKeepAliveService extends Service {
 
         PlaybackState.CustomAction timerCustomAction = new PlaybackState.CustomAction.Builder(
                 ACTION_CYCLE_TIMER,
-                timerActive ? ("Temporizador: " + currentSleepLabel) : "Temporizador",
-                timerActive ? R.drawable.ic_notif_timer_active : R.drawable.ic_notif_timer
+                getSleepTimerActionTitle(),
+                getSleepTimerIconRes()
         ).build();
 
         PlaybackState ps = new PlaybackState.Builder()
@@ -392,11 +409,8 @@ public class AudioKeepAliveService extends Service {
         ).build();
 
         Notification.Action timerAction = new Notification.Action.Builder(
-                Icon.createWithResource(
-                        this,
-                        timerActive ? R.drawable.ic_notif_timer_active : R.drawable.ic_notif_timer
-                ),
-                timerActive ? ("Temporizador: " + currentSleepLabel) : "Temporizador",
+                Icon.createWithResource(this, getSleepTimerIconRes()),
+                getSleepTimerActionTitle(),
                 serviceActionIntent(ACTION_CYCLE_TIMER, 5)
         ).build();
 
