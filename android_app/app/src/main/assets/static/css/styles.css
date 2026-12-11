@@ -248,9 +248,9 @@ img {
 }
 
 .brand-tag {
-  font-size: 0.62rem;
+  font-size: 0.7rem;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.1em;
   color: var(--text-muted);
   margin-top: 2px;
 }
@@ -1926,9 +1926,9 @@ img {
 
 .fs-kicker {
   display: block;
-  font-size: 0.64rem;
+  font-size: 0.7rem;
   font-weight: 800;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.08em;
   color: rgba(255, 255, 255, 0.65);
 }
 
@@ -3269,4 +3269,301 @@ body.is-android-app #btn-import-top {
   font-size: 0.82rem;
   color: var(--text-muted);
   pointer-events: none;
+}
+
+/* ==========================================================================
+   BLOCK B: ACCESSIBILITY (:focus-visible, reduced-motion), SKELETONS,
+   HOME FEATURED HERO, TABBED SETTINGS & FULLSCREEN DRAG HANDLE
+   ========================================================================== */
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent-light, var(--accent));
+  outline-offset: 2px;
+}
+
+/* Fullscreen Sheet Drag Handle Pill */
+.fs-drag-handle {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 10px;
+  flex-shrink: 0;
+}
+
+.fs-drag-handle span {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.fs-album {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fs-track-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.fs-track-meta h2,
+.fs-track-meta p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Home Featured Hero ("One Element Wins") */
+.home-resume-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 20px 22px;
+  margin-bottom: 22px;
+  border-radius: 20px;
+  background: linear-gradient(
+    130deg,
+    rgba(var(--accent-rgb), 0.32) 0%,
+    rgba(var(--accent-bright-rgb), 0.12) 48%,
+    rgba(20, 20, 26, 0.92) 100%
+  );
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
+  overflow: hidden;
+}
+
+.home-resume-art {
+  width: 96px;
+  height: 96px;
+  border-radius: 14px;
+  object-fit: cover;
+  flex-shrink: 0;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
+}
+
+.home-resume-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.home-resume-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--accent-light, var(--accent));
+  margin-bottom: 6px;
+}
+
+.home-resume-title {
+  font-size: clamp(1.15rem, 2.3vw, 1.55rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  margin: 0 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-resume-artist {
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  margin: 0 0 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-resume-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Tabbed Settings Navigation Bar */
+.settings-tabs-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 18px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+
+.settings-tabs-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.settings-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.16s, color 0.16s, border-color 0.16s;
+}
+
+.settings-tab-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-primary);
+}
+
+.settings-tab-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.settings-panel-hidden {
+  display: none !important;
+}
+
+/* Skeleton Loaders (Zero CLS) */
+@keyframes skelShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.skel-box {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.05) 25%,
+    rgba(255, 255, 255, 0.11) 50%,
+    rgba(255, 255, 255, 0.05) 75%
+  );
+  background-size: 200% 100%;
+  animation: skelShimmer 1.35s ease-in-out infinite;
+  border-radius: 10px;
+}
+
+.skel-hero {
+  height: 156px;
+  border-radius: 20px;
+  margin-bottom: 22px;
+}
+
+.skel-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  margin-bottom: 26px;
+}
+
+.skel-quick {
+  height: 60px;
+  border-radius: 12px;
+}
+
+.skel-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.skel-card {
+  height: 224px;
+  border-radius: 14px;
+}
+
+.skel-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.skel-row {
+  height: 58px;
+  border-radius: 10px;
+}
+
+/* Contextual Error State with Retry */
+.error-state-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 40px 24px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  max-width: 460px;
+  margin: 28px auto;
+}
+
+.error-state-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+  font-size: 1.2rem;
+}
+
+.error-state-card h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.error-state-card p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+@media (max-width: 768px) {
+  .home-resume-hero {
+    padding: 16px;
+    gap: 14px;
+  }
+
+  .home-resume-art {
+    width: 76px;
+    height: 76px;
+    border-radius: 12px;
+  }
+
+  .skel-quick-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .skel-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

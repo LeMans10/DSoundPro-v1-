@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -517,6 +518,20 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void haptic(String style) {
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (webView == null) return;
+                int code = HapticFeedbackConstants.CLOCK_TICK;
+                if ("confirm".equals(style) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    code = HapticFeedbackConstants.CONFIRM;
+                } else if ("tap".equals(style)) {
+                    code = HapticFeedbackConstants.CONTEXT_CLICK;
+                }
+                webView.performHapticFeedback(code);
+            });
         }
 
         @JavascriptInterface

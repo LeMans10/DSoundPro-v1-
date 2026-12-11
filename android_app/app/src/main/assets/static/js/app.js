@@ -79,6 +79,7 @@ const DEFAULT_THEME_ID = "indigo";
 const state = {
   view: "home",
   viewHistory: [],
+  settingsTab: "appearance",
   activePlaylistId: null,
   activeArtist: null,
   activeAlbumId: null,
@@ -221,6 +222,49 @@ function fmtBytes(bytes) {
   if (!bytes) return "";
   const mb = bytes / (1024 * 1024);
   return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
+}
+
+function triggerHaptic(style = "tick") {
+  if (window.DSoundAndroid && typeof window.DSoundAndroid.haptic === "function") {
+    try {
+      window.DSoundAndroid.haptic(style);
+    } catch (_) {}
+  }
+}
+
+function renderSkeletonMarkup(kind = "collection") {
+  if (kind === "home") {
+    return `
+      <div class="skel-box skel-hero"></div>
+      <div class="skel-quick-grid">${'<div class="skel-box skel-quick"></div>'.repeat(6)}</div>
+      <div class="skel-cards-grid">${'<div class="skel-box skel-card"></div>'.repeat(6)}</div>
+    `;
+  }
+  if (kind === "search") {
+    return `
+      <div class="skel-cards-grid">${'<div class="skel-box skel-card"></div>'.repeat(4)}</div>
+      <div class="skel-rows">${'<div class="skel-box skel-row"></div>'.repeat(6)}</div>
+    `;
+  }
+  return `
+    <div class="skel-box skel-hero"></div>
+    <div class="skel-rows">${'<div class="skel-box skel-row"></div>'.repeat(7)}</div>
+  `;
+}
+
+function renderErrorCard(container, title, detail, onRetry) {
+  container.innerHTML = `
+    <div class="error-state-card">
+      <div class="error-state-icon"><i class="fa-solid fa-wifi" aria-hidden="true"></i></div>
+      <h3>${esc(title)}</h3>
+      <p>${esc(detail || "No se pudo completar la solicitud.")}</p>
+      ${onRetry ? `<button class="pill-btn accent-pill" id="btn-retry-view"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Reintentar</button>` : ""}
+    </div>
+  `;
+  const retryBtn = $("#btn-retry-view", container);
+  if (retryBtn && typeof onRetry === "function") {
+    retryBtn.onclick = () => onRetry();
+  }
 }
 
 function getGreeting() {
@@ -624,19 +668,19 @@ function renderHomeView(container) {
   const quickCards = [
     {
       title: "Tus Me Gusta",
-      artHtml: `<div class="quick-card-art liked-art"><svg viewBox="0 0 24 24" fill="currentColor" style="width:24px;height:24px"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z"/></svg></div>`,
+      artHtml: `<div class="quick-card-art liked-art"><i class="fa-solid fa-heart" aria-hidden="true" style="font-size:1.25rem;color:#fff"></i></div>`,
       attrs: `data-quick-view="liked"`,
     },
     {
       title: "Descargas Offline (MP3)",
-      artHtml: `<div class="quick-card-art" style="background:linear-gradient(135deg,var(--accent),var(--accent-deep))"><svg viewBox="0 0 24 24" fill="none" stroke="var(--accent-contrast)" stroke-width="2.4" style="width:26px;height:26px"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke-linecap="round"/></svg></div>`,
+      artHtml: `<div class="quick-card-art" style="background:linear-gradient(135deg,var(--accent),var(--accent-deep))"><i class="fa-solid fa-download" aria-hidden="true" style="font-size:1.25rem;color:var(--accent-contrast)"></i></div>`,
       attrs: `data-quick-view="downloads"`,
     },
     ...state.playlists.slice(0, 2).map((pl) => ({
       title: pl.name,
       artHtml: pl.cover_url
         ? `<div class="quick-card-art"><img src="${esc(pl.cover_url)}" alt=""/></div>`
-        : `<div class="quick-card-art" style="background:${esc(pl.cover_gradient)}"><span style="font-size:1.3rem">♫</span></div>`,
+        : `<div class="quick-card-art" style="background:${esc(pl.cover_gradient)}"><i class="fa-solid fa-music" aria-hidden="true" style="font-size:1.15rem;color:#fff"></i></div>`,
       attrs: `data-open-playlist="${esc(pl.id)}"`,
     })),
     ...recent.slice(0, 2).map((t) => ({
@@ -646,13 +690,51 @@ function renderHomeView(container) {
     })),
   ].slice(0, 6);
 
+  const heroTrack = state.currentTrack || recent[0] || forYouTracks[0] || trending[0] || null;
+  if (heroTrack) registerTrack(heroTrack);
+  const heroIsCur = Boolean(state.currentTrack && heroTrack && state.currentTrack.id === heroTrack.id);
+  const heroEyebrow = heroIsCur
+    ? state.isPlaying
+      ? "Reproduciendo ahora"
+      : "Continuar escuchando"
+    : recent.length
+    ? "Tu última escucha"
+    : "Destacado para ti";
+
   container.innerHTML = `
     <div class="greeting-header">
       <div>
         <h1 class="greeting-title">${getGreeting()}</h1>
-        <p class="greeting-sub">Escucha en streaming Hi-Fi o descarga tus canciones en MP3 para cualquier reproductor.</p>
+        <p class="greeting-sub">Tu música en audio oficial y sin conexión.</p>
       </div>
     </div>
+
+    ${
+      heroTrack
+        ? `
+      <section class="home-resume-hero">
+        <img class="home-resume-art" src="${esc(heroTrack.cover_url || FALLBACK_COVER)}" alt="${esc(heroTrack.title)}" />
+        <div class="home-resume-meta">
+          <div class="home-resume-eyebrow">
+            <i class="fa-solid ${heroIsCur && state.isPlaying ? "fa-wave-square" : "fa-headphones"}" aria-hidden="true"></i>
+            <span>${esc(heroEyebrow)}</span>
+          </div>
+          <h2 class="home-resume-title">${esc(heroTrack.title)}</h2>
+          <p class="home-resume-artist">${esc(heroTrack.artist)}</p>
+          <div class="home-resume-actions">
+            <button class="pill-btn accent-pill" id="btn-home-hero-play">
+              <i class="fa-solid ${heroIsCur && state.isPlaying ? "fa-pause" : "fa-play"}" aria-hidden="true"></i>
+              <span>${heroIsCur ? (state.isPlaying ? "Pausar" : "Reanudar") : "Reproducir"}</span>
+            </button>
+            <button class="pill-btn ghost-pill" id="btn-home-hero-radio">
+              <i class="fa-solid fa-radio" aria-hidden="true"></i>
+              <span>Mix similar</span>
+            </button>
+          </div>
+        </div>
+      </section>`
+        : ""
+    }
 
     <div class="quick-grid">
       ${quickCards
@@ -661,7 +743,7 @@ function renderHomeView(container) {
         <div class="quick-card" ${c.attrs}>
           ${c.artHtml}
           <span class="quick-card-title">${esc(c.title)}</span>
-          <span class="floating-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg></span>
+          <span class="floating-play"><i class="fa-solid fa-play" aria-hidden="true"></i></span>
         </div>`
         )
         .join("")}
@@ -753,6 +835,26 @@ function renderHomeView(container) {
         : ""
     }
   `;
+
+  const heroPlayBtn = $("#btn-home-hero-play", container);
+  if (heroPlayBtn && heroTrack) {
+    heroPlayBtn.onclick = () => {
+      triggerHaptic("tap");
+      if (state.currentTrack && state.currentTrack.id === heroTrack.id) {
+        togglePlayPause();
+      } else {
+        playTrack(heroTrack, null, { startRadio: true });
+      }
+    };
+  }
+  const heroRadioBtn = $("#btn-home-hero-radio", container);
+  if (heroRadioBtn && heroTrack) {
+    heroRadioBtn.onclick = () => {
+      triggerHaptic("tap");
+      playTrack(heroTrack, null, { startRadio: true, forceRadio: true });
+      showToast(`Iniciando mix similar a "${heroTrack.title}"`);
+    };
+  }
 
   const playForYouBtn = $("#btn-play-for-you", container);
   if (playForYouBtn) {
@@ -948,9 +1050,18 @@ function renderSearchView(container) {
   }
 
   if (!res || res.loading) {
-    container.innerHTML = `
-      ${modeBar}
-      <div class="loading-splash"><div class="spinner"></div><p>Buscando "${esc(state.searchQuery)}"...</p></div>`;
+    container.innerHTML = `${modeBar}${renderSkeletonMarkup("search")}`;
+    return;
+  }
+
+  if (res.error) {
+    container.innerHTML = `${modeBar}<div id="search-error-host"></div>`;
+    renderErrorCard(
+      $("#search-error-host", container),
+      "No se pudo completar la búsqueda",
+      res.error,
+      () => performSearch(state.searchQuery, state.searchMode)
+    );
     return;
   }
 
@@ -1035,8 +1146,7 @@ async function performSearch(query, mode = state.searchMode) {
     if (state.view === "search") renderCurrentView();
   } catch (err) {
     if (err?.name === "AbortError" || abortCtrl.signal.aborted) return;
-    showToast(`Error en búsqueda: ${err.message}`);
-    state.searchResults = { tracks: [], artists: [] };
+    state.searchResults = { tracks: [], artists: [], error: err.message };
     if (state.view === "search") renderCurrentView();
   }
 }
@@ -1252,7 +1362,7 @@ async function renderArtistView(container, artistRef) {
     navigate("home");
     return;
   }
-  container.innerHTML = `<div class="loading-splash"><div class="spinner"></div><p>Cargando artista...</p></div>`;
+  container.innerHTML = renderSkeletonMarkup("collection");
   try {
     const data = await API.getArtist({ id: artistRef.id || "", name: artistRef.name || "" });
     const artist = data.artist || { name: artistRef.name || "Artista" };
@@ -1343,7 +1453,9 @@ async function renderArtistView(container, artistRef) {
       };
     }
   } catch (err) {
-    container.innerHTML = `<div class="empty-state"><h3>No se pudo cargar el artista</h3><p>${esc(err.message)}</p></div>`;
+    renderErrorCard(container, "No se pudo cargar el artista", err.message, () =>
+      renderArtistView(container, artistRef)
+    );
   }
 }
 
@@ -1352,7 +1464,7 @@ async function renderAlbumView(container, albumId) {
     navigate("home");
     return;
   }
-  container.innerHTML = `<div class="loading-splash"><div class="spinner"></div><p>Cargando álbum...</p></div>`;
+  container.innerHTML = renderSkeletonMarkup("collection");
   try {
     const data = await API.getAlbum(albumId);
     const al = data.album || {};
@@ -1390,7 +1502,9 @@ async function renderAlbumView(container, albumId) {
     const dlBtn = $("#btn-alb-dl", container);
     if (dlBtn) dlBtn.onclick = () => downloadBatch(tracks);
   } catch (err) {
-    container.innerHTML = `<div class="empty-state"><h3>No se pudo cargar el álbum</h3><p>${esc(err.message)}</p></div>`;
+    renderErrorCard(container, "No se pudo cargar el álbum", err.message, () =>
+      renderAlbumView(container, albumId)
+    );
   }
 }
 
@@ -1552,16 +1666,36 @@ async function renderSettingsView(container) {
   const stats = tasteRes.stats || {};
   const activeProf = getActiveProfileObj();
 
+  const activeSettingsTab = state.settingsTab || "appearance";
+  const settingsTabs = [
+    { id: "appearance", label: "Apariencia", icon: "fa-palette" },
+    { id: "audio", label: "Audio", icon: "fa-sliders" },
+    { id: "profiles", label: "Perfiles y Sync", icon: "fa-user" },
+    { id: "system", label: "Sistema", icon: "fa-wave-square" },
+  ];
+
   container.innerHTML = `
     <div class="greeting-header">
       <div>
-        <h1 class="greeting-title">Configuración y Personalización</h1>
-        <p class="greeting-sub">Personaliza colores, administra perfiles locales independientes y respalda tus gustos.</p>
+        <h1 class="greeting-title">Configuración</h1>
+        <p class="greeting-sub">Personaliza colores, audio, perfiles privados y diagnóstico.</p>
       </div>
     </div>
 
+    <div class="settings-tabs-bar" role="tablist" aria-label="Secciones de configuración">
+      ${settingsTabs
+        .map(
+          (tab) => `
+        <button class="settings-tab-btn ${activeSettingsTab === tab.id ? "active" : ""}" data-settings-tab="${tab.id}" role="tab" aria-selected="${activeSettingsTab === tab.id}">
+          <i class="fa-solid ${tab.icon}" aria-hidden="true"></i>
+          <span>${tab.label}</span>
+        </button>`
+        )
+        .join("")}
+    </div>
+
     <div class="settings-layout">
-      <section class="settings-card">
+      <section class="settings-card ${activeSettingsTab === "appearance" ? "" : "settings-panel-hidden"}" data-settings-panel="appearance">
         <div class="settings-card-head">
           <h2>Apariencia y Color de Acento</h2>
           <p>Elige el color principal de botones, controles, visualizador y resplandor ambiental.</p>
@@ -1598,7 +1732,7 @@ async function renderSettingsView(container) {
         </div>
       </section>
 
-      <section class="settings-card">
+      <section class="settings-card ${activeSettingsTab === "profiles" ? "" : "settings-panel-hidden"}" data-settings-panel="profiles">
         <div class="settings-card-head" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
           <div>
             <h2>Perfiles Locales y Algoritmo de Gustos</h2>
@@ -1662,7 +1796,7 @@ async function renderSettingsView(container) {
         </div>
       </section>
 
-      <section class="settings-card">
+      <section class="settings-card ${activeSettingsTab === "audio" ? "" : "settings-panel-hidden"}" data-settings-panel="audio">
         <div class="settings-card-head">
           <h2>Reproducción y Radio "A continuación"</h2>
           <p>Controla cómo se construye tu lista automática al elegir cualquier canción.</p>
@@ -1732,7 +1866,7 @@ async function renderSettingsView(container) {
         </div>
       </section>
 
-      <section class="settings-card">
+      <section class="settings-card ${activeSettingsTab === "audio" ? "" : "settings-panel-hidden"}" data-settings-panel="audio">
         <div class="settings-card-head">
           <h2>Descargas Universales (Sin DRM)</h2>
           <p>Formato y calidad predeterminados al guardar canciones en tu dispositivo.</p>
@@ -1762,7 +1896,7 @@ async function renderSettingsView(container) {
         </div>
       </section>
 
-      <section class="settings-card">
+      <section class="settings-card ${activeSettingsTab === "system" ? "" : "settings-panel-hidden"}" data-settings-panel="system">
         <div class="settings-card-head">
           <h2>Estado del Motor (Diagnóstico)</h2>
           <p>Salud del motor de audio, descargas y caché offline de letras.</p>
@@ -1783,6 +1917,24 @@ async function renderSettingsView(container) {
       </section>
     </div>
   `;
+
+  $$("[data-settings-tab]", container).forEach((tabBtn) => {
+    tabBtn.onclick = () => {
+      const targetTab = tabBtn.dataset.settingsTab;
+      state.settingsTab = targetTab;
+      triggerHaptic("tick");
+      $$("[data-settings-tab]", container).forEach((b) => {
+        const isAct = b.dataset.settingsTab === targetTab;
+        b.classList.toggle("active", isAct);
+        b.setAttribute("aria-selected", String(isAct));
+      });
+      $$("[data-settings-panel]", container).forEach((panel) => {
+        const show = panel.dataset.settingsPanel === targetTab;
+        panel.classList.toggle("settings-panel-hidden", !show);
+        if (show) triggerTabAnimation(panel, "subtab-enter");
+      });
+    };
+  });
 
   $$("[data-pick-theme]", container).forEach((btn) => {
     btn.onclick = () => {
@@ -1845,6 +1997,7 @@ async function renderSettingsView(container) {
   $("#btn-import-profile", container).onclick = () => $("#profile-import-input").click();
 
   const syncSwitchEl = (sel, isOn) => {
+    triggerHaptic("tick");
     const el = $(sel, container);
     if (!el) return;
     el.classList.toggle("on", Boolean(isOn));
@@ -2394,6 +2547,7 @@ function maybeRefillRadioQueue() {
 }
 
 function togglePlayPause() {
+  triggerHaptic("tap");
   if (!state.currentTrack) {
     const first = state.homeData?.trending?.[0] || state.downloadedTracks[0];
     if (first) playTrack(first, null, { startRadio: true });
@@ -3003,6 +3157,7 @@ function highlightPlayingRows() {
 
 async function toggleLikeTrack(track) {
   if (!track) return;
+  triggerHaptic("confirm");
   try {
     const res = await API.toggleLike(track);
     if (res.is_liked) {
@@ -4226,6 +4381,7 @@ function bindGlobalEvents() {
       const passed = Math.abs(dx) >= 52 || (velocity > 0.35 && Math.abs(dx) >= 26);
 
       if (passed && dx < 0) {
+        triggerHaptic("tap");
         targetEl.style.transition = "transform 0.16s ease-out, opacity 0.16s ease-out";
         targetEl.style.transform = "translateX(-110%)";
         targetEl.style.opacity = "0";
@@ -4234,6 +4390,7 @@ function bindGlobalEvents() {
           triggerSlideIn("next");
         }, 150);
       } else if (passed && dx > 0) {
+        triggerHaptic("tap");
         targetEl.style.transition = "transform 0.16s ease-out, opacity 0.16s ease-out";
         targetEl.style.transform = "translateX(110%)";
         targetEl.style.opacity = "0";
@@ -4381,7 +4538,10 @@ function bindGlobalEvents() {
 
     const snapOrDismiss = (dismiss) => {
       fsEl.style.transition = "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.24s ease";
-      if (dismiss) closeFs();
+      if (dismiss) {
+        triggerHaptic("tick");
+        closeFs();
+      }
       fsEl.style.transform = "";
       fsEl.style.borderRadius = "";
       setTimeout(() => {
