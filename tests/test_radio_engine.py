@@ -1123,6 +1123,27 @@ class TestRadioEngine(unittest.TestCase):
                 self.assertEqual(r.content, fake_jpeg)
                 self.assertTrue((cov_dir / "dz_off_cov_1.jpg").is_file())
 
+            # Android external scanned music (/storage/emulated/0/...) cover extraction parity
+            mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+            if str(mobile_dir) not in sys.path:
+                sys.path.insert(0, str(mobile_dir))
+            import mobile_backend
+
+            ext_dir = tmp / "ext_music"
+            ext_dir.mkdir()
+            ext_mp3 = ext_dir / "external_song.mp3"
+            ext_mp3.write_bytes(mp3_path.read_bytes())
+
+            fake_app = type("FakeApp", (), {"covers_dir": cov_dir, "downloads_dir": dl_dir, "uploads_dir": dl_dir})()
+            with patch.object(mobile_backend, "APP", fake_app), patch.object(
+                mobile_backend, "_is_path_within", return_value=True
+            ):
+                cov_out = mobile_backend.DSoundHandler._ensure_local_track_cover(
+                    {"id": "local:abc123def456", "local_path": str(ext_mp3), "cover_url": ""}
+                )
+                self.assertIsNotNone(cov_out)
+                self.assertEqual(cov_out.read_bytes(), fake_jpeg)
+
     def test_ytdlp_self_updater_and_date_version(self) -> None:
         import io
         import re

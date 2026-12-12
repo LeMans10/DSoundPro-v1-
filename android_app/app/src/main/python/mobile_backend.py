@@ -3183,7 +3183,14 @@ class DSoundHandler(BaseHTTPRequestHandler):
         local_path_str = track.get("local_path") or ""
         if local_path_str:
             lp = Path(local_path_str)
-            if _is_path_within(lp, (APP.downloads_dir, APP.uploads_dir)) and lp.is_file():
+            allowed_dirs = (
+                APP.downloads_dir,
+                APP.uploads_dir,
+                Path("/storage/emulated/0"),
+                Path("/sdcard"),
+                Path("/storage"),
+            )
+            if _is_path_within(lp, allowed_dirs) and lp.suffix.lower() in AUDIO_EXTS and lp.is_file():
                 art: bytes | None = None
                 try:
                     af = MutagenFile(str(lp))
@@ -3197,6 +3204,12 @@ class DSoundHandler(BaseHTTPRequestHandler):
                                     break
                         if art is None and "covr" in tags and tags["covr"]:
                             art = bytes(tags["covr"][0])
+                        if art is None and "metadata_block_picture" in tags and tags["metadata_block_picture"]:
+                            import base64
+                            from mutagen.flac import Picture
+
+                            raw_pic = base64.b64decode(tags["metadata_block_picture"][0])
+                            art = bytes(Picture(raw_pic).data)
                     if art is None and af is not None and hasattr(af, "pictures") and af.pictures:
                         data = getattr(af.pictures[0], "data", None)
                         if data:

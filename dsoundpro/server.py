@@ -998,6 +998,12 @@ def _extract_embedded_cover(file_path: Path) -> bytes | None:
                             return bytes(data)
                 if "covr" in tags and tags["covr"]:
                     return bytes(tags["covr"][0])
+                if "metadata_block_picture" in tags and tags["metadata_block_picture"]:
+                    import base64
+                    from mutagen.flac import Picture
+
+                    raw_pic = base64.b64decode(tags["metadata_block_picture"][0])
+                    return bytes(Picture(raw_pic).data)
             if hasattr(audio, "pictures") and audio.pictures:
                 data = getattr(audio.pictures[0], "data", None)
                 if data:
