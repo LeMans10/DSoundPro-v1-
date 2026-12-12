@@ -508,6 +508,7 @@ class MusicEngine:
         self.db = db
         # Cache of resolved direct stream URLs: track_id -> {url, mime, expires_at, youtube_id, headers}
         self._stream_cache: dict[str, dict[str, Any]] = {}
+        self._resolve_locks: dict[str, asyncio.Lock] = {}
         # Cache of home charts: {data, expires_at}
         self._home_cache: dict[str, Any] = {}
         self._http = httpx.AsyncClient(
@@ -790,6 +791,16 @@ class MusicEngine:
         if cached and time.time() < cached["expires_at"]:
             return cached
 
+        lock = self._resolve_locks.setdefault(cache_key, asyncio.Lock())
+        async with lock:
+            cached = self._stream_cache.get(cache_key)
+            if cached and time.time() < cached["expires_at"]:
+                return cached
+            return await self._resolve_stream_locked(track, track_id, censorship_filter, cache_key)
+
+    async def _resolve_stream_locked(
+        self, track: dict[str, Any], track_id: str, censorship_filter: bool, cache_key: str
+    ) -> dict[str, Any]:
         pinned = self.db.get_pinned_source(track_id)
         is_pinned = bool(pinned and pinned.get("youtube_id"))
         youtube_id = (pinned["youtube_id"] if is_pinned else (track.get("youtube_id") or "")).strip()

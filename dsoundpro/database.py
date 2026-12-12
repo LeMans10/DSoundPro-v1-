@@ -823,6 +823,95 @@ class Database:
         self.record_feedback(saved, "add_playlist")
         return self.get_playlist(playlist_id)
 
+    def add_tracks_to_playlist_batch(
+        self, playlist_id: str, tracks: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Upsert tracks and append them to a playlist in one atomic SQLite transaction."""
+        if not tracks:
+            return self.get_playlist(playlist_id)
+        now = time.time()
+        with _DB_LOCK, self._connect() as conn:
+            exists = conn.execute("SELECT 1 FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
+            if not exists:
+                return None
+            pos_row = conn.execute(
+                "SELECT COALESCE(MAX(position), 0) FROM playlist_tracks WHERE playlist_id = ?",
+                (playlist_id,),
+            ).fetchone()
+            pos = int(pos_row[0]) if pos_row else 0
+            for track in tracks:
+                if not isinstance(track, dict) or not track.get("id"):
+                    continue
+                tid = str(track["id"])
+                ex = conn.execute("SELECT 1 FROM tracks WHERE id = ?", (tid,)).fetchone()
+                if ex:
+                    conn.execute(
+                        """
+                        UPDATE tracks SET
+                            title = COALESCE(NULLIF(?, ''), title),
+                            artist = COALESCE(NULLIF(?, ''), artist),
+                            album = COALESCE(NULLIF(?, ''), album),
+                            duration = CASE WHEN ? > 0 THEN ? ELSE duration END,
+                            cover_url = COALESCE(NULLIF(?, ''), cover_url),
+                            source = COALESCE(NULLIF(?, ''), source),
+                            youtube_id = COALESCE(NULLIF(?, ''), youtube_id),
+                            preview_url = COALESCE(NULLIF(?, ''), preview_url),
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            track.get("title") or "",
+                            track.get("artist") or "",
+                            track.get("album") or "",
+                            int(track.get("duration") or 0),
+                            int(track.get("duration") or 0),
+                            track.get("cover_url") or "",
+                            track.get("source") or "",
+                            track.get("youtube_id") or "",
+                            track.get("preview_url") or "",
+                            now,
+                            tid,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO tracks (
+                            id, title, artist, album, duration, cover_url, source,
+                            youtube_id, preview_url, local_path, file_format, file_size,
+                            is_downloaded, is_local_import, play_count, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                        """,
+                        (
+                            tid,
+                            track.get("title") or "Sin título",
+                            track.get("artist") or "Artista desconocido",
+                            track.get("album") or "",
+                            int(track.get("duration") or 0),
+                            track.get("cover_url") or "",
+                            track.get("source") or "online",
+                            track.get("youtube_id") or "",
+                            track.get("preview_url") or "",
+                            track.get("local_path") or "",
+                            track.get("file_format") or "",
+                            int(track.get("file_size") or 0),
+                            1 if track.get("is_downloaded") else 0,
+                            1 if track.get("is_local_import") else 0,
+                            now,
+                            now,
+                        ),
+                    )
+                pos += 1
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (playlist_id, tid, pos, now),
+                )
+            conn.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", (now, playlist_id))
+        return self.get_playlist(playlist_id)
+
     def remove_track_from_playlist(self, playlist_id: str, track_id: str) -> dict[str, Any] | None:
         with _DB_LOCK, self._connect() as conn:
             conn.execute(
@@ -1073,6 +1162,7 @@ class Database:
         with _DB_LOCK, self._connect() as conn:
             aff = [dict(r) for r in conn.execute("SELECT * FROM artist_affinity").fetchall()]
             fb = [dict(r) for r in conn.execute("SELECT * FROM track_feedback").fetchall()]
+            pinned = [dict(r) for r in conn.execute("SELECT track_id, youtube_id, resolved_title FROM pinned_sources").fetchall()]
 
         def _strip_local(tr: dict[str, Any]) -> dict[str, Any]:
             return {
@@ -1102,6 +1192,7 @@ class Database:
                     "name": pl.get("name", "Playlist"),
                     "description": pl.get("description", ""),
                     "cover_gradient": pl.get("cover_gradient", ""),
+                    "auto_offline": bool(pl.get("auto_offline")),
                     "tracks": [_strip_local(t) for t in (pl.get("tracks") or [])],
                 }
                 for pl in playlists_full
@@ -1109,6 +1200,7 @@ class Database:
             "history": [_strip_local(t) for t in self.get_recently_played(50)],
             "artist_affinity": aff,
             "track_feedback": fb,
+            "pinned_sources": pinned,
         }
 
     def import_profile_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1128,6 +1220,8 @@ class Database:
                 "normalize_volume",
                 "censorship_filter",
                 "audio_cache_mb",
+                "audio_output_id",
+                "audio_output_label",
                 "autoplay_radio",
                 "theme_color",
                 "dynamic_ambient",
@@ -1162,9 +1256,11 @@ class Database:
                 )
                 pid = created["id"]
                 existing_pl_by_name[pname.lower()] = pid
-            for tr in pl.get("tracks") or []:
-                if isinstance(tr, dict) and tr.get("id"):
-                    self.add_track_to_playlist(pid, tr)
+                if pl.get("auto_offline"):
+                    self.set_playlist_auto_offline(pid, True)
+            pl_tracks = [tr for tr in (pl.get("tracks") or []) if isinstance(tr, dict) and tr.get("id")]
+            if pl_tracks:
+                self.add_tracks_to_playlist_batch(pid, pl_tracks)
             playlists_imported += 1
 
         artists_imported = 0
@@ -1215,6 +1311,26 @@ class Database:
                         int(fb.get("dismissed") or 0),
                         now,
                     ),
+                )
+
+            for ps in payload.get("pinned_sources") or []:
+                if not isinstance(ps, dict):
+                    continue
+                tid = str(ps.get("track_id") or "").strip()
+                yt_id = str(ps.get("youtube_id") or "").strip()
+                if not tid or not yt_id:
+                    continue
+                r_title = str(ps.get("resolved_title") or "")[:160]
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO pinned_sources (track_id, youtube_id, resolved_title, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (tid, yt_id, r_title, now),
+                )
+                conn.execute(
+                    "UPDATE tracks SET youtube_id = ?, updated_at = ? WHERE id = ?",
+                    (yt_id, now, tid),
                 )
 
         return {

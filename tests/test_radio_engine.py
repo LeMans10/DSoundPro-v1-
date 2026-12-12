@@ -943,6 +943,103 @@ class TestRadioEngine(unittest.TestCase):
                 self.assertEqual(len(m_csv["tracks"]), 2)
             mapp.db.close()
 
+    def test_block1_optimizations(self) -> None:
+        import asyncio
+        import hashlib
+        from dsoundpro import downloader as dl_mod
+
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        # 1. Batch playlist insertion (Desktop + MobileDB)
+        batch_tracks = [_mk_track(f"dz_b_{i}", f"Artist {i}", f"Track {i}") for i in range(15)]
+        pl = self.db.create_playlist("Batch Test", "15 tracks")
+        full = self.db.add_tracks_to_playlist_batch(pl["id"], batch_tracks)
+        self.assertEqual(len(full["tracks"]), 15)
+        self.assertEqual(full["tracks"][0]["id"], "dz_b_0")
+        self.assertEqual(full["tracks"][14]["id"], "dz_b_14")
+
+        # 2. pinned_sources + auto_offline preserved in export/import snapshot
+        self.db.set_playlist_auto_offline(pl["id"], True)
+        self.db.set_pinned_source("dz_b_0", "Yhwal9i1uyw", "Pinned Studio")
+        snap = self.db.export_profile_snapshot()
+        self.assertTrue(any(p.get("auto_offline") for p in snap["playlists"] if p["name"] == "Batch Test"))
+        self.assertTrue(any(ps["track_id"] == "dz_b_0" and ps["youtube_id"] == "Yhwal9i1uyw" for ps in snap["pinned_sources"]))
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp2:
+            db2 = Database(Path(tmp2) / "restore.db")
+            db2.import_profile_snapshot(snap)
+            self.assertEqual(db2.get_pinned_source("dz_b_0")["youtube_id"], "Yhwal9i1uyw")
+            pl2 = next(p for p in db2.list_playlists() if p["name"] == "Batch Test")
+            self.assertTrue(bool(db2.get_playlist(pl2["id"])["auto_offline"]))
+            self.assertEqual(len(db2.get_playlist(pl2["id"])["tracks"]), 15)
+            db2.close()
+
+        # 3. Downloader reuses audio_cache & pinned_sources without invoking yt-dlp
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as dl_tmp:
+            data_dir = Path(dl_tmp) / "data"
+            dl_dir = Path(dl_tmp) / "downloads"
+            cache_dir = data_dir / "audio_cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            tr_c = _mk_track("dz_cache_dl", "Cache Artist", "Cached Song")
+            self.db.upsert_track(tr_c)
+            ckey = hashlib.sha256(b"dz_cache_dl:0").hexdigest()[:32]
+            (cache_dir / f"{ckey}.m4a").write_bytes(b"FAKE_M4A" * 3000)
+
+            dm = dl_mod.DownloadManager(self.db)
+            called = {"ffmpeg": False}
+
+            def _fake_sub(*args, **kwargs):
+                called["ffmpeg"] = True
+                Path(args[0][-1]).write_bytes(b"MP3OUT")
+                return type("R", (), {"returncode": 0})()
+
+            with patch.object(dl_mod, "DATA_DIR", data_dir), patch.object(
+                dl_mod, "DOWNLOADS_DIR", dl_dir
+            ), patch.object(dl_mod, "get_ffmpeg_path", return_value="ffmpeg"), patch.object(
+                dl_mod.subprocess, "run", side_effect=_fake_sub
+            ), patch.object(
+                dl_mod.yt_dlp, "YoutubeDL", side_effect=AssertionError("Should NOT call yt_dlp when cached")
+            ), patch.object(dm, "_download_cover_jpeg", return_value=None), patch.object(
+                dm, "_embed_metadata", return_value=None
+            ):
+                job = {"format": "mp3", "bitrate": "320", "status": "queued", "progress": 0, "message": ""}
+                dm._download_sync(tr_c, job)
+                self.assertTrue(called["ffmpeg"])
+                self.assertEqual(job["status"], "completed")
+
+        # 4. In-flight resolve lock deduplicates concurrent resolve_stream calls
+        calls = {"n": 0}
+
+        def _slow_yt(qid, is_vid):
+            calls["n"] += 1
+            return {"url": "https://cdn.example.com/a.m4a", "mime": "audio/mp4", "youtube_id": "v1", "resolved_title": "Test", "duration": 200, "headers": {}, "expires_at": 9999999999.0}
+
+        async def _run_concurrent():
+            tr_lk = _mk_track("dz_lock_test", "Artist", "Title", youtube_id="v1")
+            with patch.object(self.engine, "_resolve_yt_audio_sync", side_effect=_slow_yt), patch(
+                "dsoundpro.music_engine.is_resolved_audio_mismatched", return_value=False
+            ):
+                await asyncio.gather(self.engine.resolve_stream(tr_lk), self.engine.resolve_stream(tr_lk))
+
+        asyncio.run(_run_concurrent())
+        self.assertEqual(calls["n"], 1)
+
+        # 5. Android lazy _get_yt_dlp + MobileDB batch insert & backup parity
+        self.assertTrue(callable(mobile_backend._get_yt_dlp))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_m:
+            mdb = mobile_backend.MobileDB(Path(tmp_m) / "m_b1.db")
+            mpl = mdb.create_playlist("Mob Batch", "")
+            mfull = mdb.add_playlist_tracks_batch(mpl["id"], batch_tracks)
+            self.assertEqual(len(mfull["tracks"]), 15)
+            mdb.set_pinned_source("dz_b_0", "Yhwal9i1uyw", "Studio")
+            msnap = mdb.export_profile_snapshot()
+            self.assertEqual(msnap["pinned_sources"][0]["youtube_id"], "Yhwal9i1uyw")
+            mdb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

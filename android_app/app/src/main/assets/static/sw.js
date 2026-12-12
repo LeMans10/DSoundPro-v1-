@@ -1,4 +1,4 @@
-const CACHE_NAME = "dsoundpro-shell-v19";
+const CACHE_NAME = "dsoundpro-shell-v20";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -33,9 +33,37 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
   if (url.pathname.startsWith("/api/")) return;
+
+  // Cache-First for immutable/versioned static assets (fonts, icons, CSS, JS)
+  if (url.pathname.startsWith("/static/")) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((resp) => {
+          if (resp && resp.ok) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+          }
+          return resp;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-First with cache fallback for SPA shell root/manifest
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request)
+      .then((resp) => {
+        if (resp && resp.ok && url.pathname === "/") {
+          const copy = resp.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+        }
+        return resp;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

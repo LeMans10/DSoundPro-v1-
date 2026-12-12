@@ -42,11 +42,24 @@ from typing import Any, Iterator
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import requests
-import yt_dlp
 from mutagen import File as MutagenFile
 from mutagen.id3 import APIC, COMM, ID3, TALB, TIT2, TPE1, error as ID3Error
 from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
+
+_YT_DLP_MOD: Any = None
+_YT_DLP_LOCK = threading.Lock()
+
+
+def _get_yt_dlp() -> Any:
+    """Lazy-import yt_dlp so Android cold boot & offline UI become ready faster."""
+    global _YT_DLP_MOD
+    if _YT_DLP_MOD is None:
+        with _YT_DLP_LOCK:
+            if _YT_DLP_MOD is None:
+                import yt_dlp as _mod
+                _YT_DLP_MOD = _mod
+    return _YT_DLP_MOD
 
 USER_AGENT = (
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
@@ -449,7 +462,7 @@ def _find_best_yt_id(track: dict[str, Any], censorship_filter: bool = False) -> 
 
     def _run_flat(query: str, count: int) -> None:
         try:
-            with yt_dlp.YoutubeDL(flat_opts) as ydl:
+            with _get_yt_dlp().YoutubeDL(flat_opts) as ydl:
                 info = ydl.extract_info(f"ytsearch{count}:{query}", download=False)
                 for e in (info or {}).get("entries") or []:
                     if e and e.get("id") and str(e["id"]) not in seen_ids:
@@ -1164,6 +1177,61 @@ class MobileDB:
         self.record_feedback(saved, "add_playlist")
         return self.get_playlist(pid)
 
+    def add_playlist_tracks_batch(self, pid: str, tracks: list[dict[str, Any]]) -> dict[str, Any] | None:
+        if not tracks:
+            return self.get_playlist(pid)
+        now = time.time()
+        with _DB_LOCK, self._conn() as c:
+            if not c.execute("SELECT 1 FROM playlists WHERE id=?", (pid,)).fetchone():
+                return None
+            pos = int(c.execute("SELECT COALESCE(MAX(position),0) FROM playlist_tracks WHERE playlist_id=?", (pid,)).fetchone()[0] or 0)
+            for track in tracks:
+                if not isinstance(track, dict) or not track.get("id"):
+                    continue
+                tid = str(track["id"])
+                ex = c.execute("SELECT 1 FROM tracks WHERE id=?", (tid,)).fetchone()
+                if ex:
+                    c.execute(
+                        """
+                        UPDATE tracks SET
+                            title = COALESCE(NULLIF(?, ''), title),
+                            artist = COALESCE(NULLIF(?, ''), artist),
+                            album = COALESCE(NULLIF(?, ''), album),
+                            duration = CASE WHEN ? > 0 THEN ? ELSE duration END,
+                            cover_url = COALESCE(NULLIF(?, ''), cover_url),
+                            source = COALESCE(NULLIF(?, ''), source),
+                            youtube_id = COALESCE(NULLIF(?, ''), youtube_id),
+                            preview_url = COALESCE(NULLIF(?, ''), preview_url),
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            track.get("title") or "", track.get("artist") or "", track.get("album") or "",
+                            int(track.get("duration") or 0), int(track.get("duration") or 0),
+                            track.get("cover_url") or "", track.get("source") or "",
+                            track.get("youtube_id") or "", track.get("preview_url") or "", now, tid,
+                        ),
+                    )
+                else:
+                    c.execute(
+                        "INSERT INTO tracks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                        (
+                            tid, track.get("title") or "Sin título", track.get("artist") or "Artista",
+                            track.get("album") or "", int(track.get("duration") or 0),
+                            track.get("cover_url") or "", track.get("source") or "online",
+                            track.get("youtube_id") or "", track.get("preview_url") or "",
+                            track.get("local_path") or "", track.get("file_format") or "",
+                            int(track.get("file_size") or 0),
+                            1 if track.get("is_downloaded") else 0,
+                            1 if track.get("is_local_import") else 0,
+                            now, now,
+                        ),
+                    )
+                pos += 1
+                c.execute("INSERT OR IGNORE INTO playlist_tracks VALUES (?, ?, ?, ?)", (pid, tid, pos, now))
+            c.execute("UPDATE playlists SET updated_at=? WHERE id=?", (now, pid))
+        return self.get_playlist(pid)
+
     def remove_playlist_track(self, pid: str, tid: str) -> dict[str, Any] | None:
         with _DB_LOCK, self._conn() as c:
             c.execute("DELETE FROM playlist_tracks WHERE playlist_id=? AND track_id=?", (pid, tid))
@@ -1333,6 +1401,7 @@ class MobileDB:
         with _DB_LOCK, self._conn() as c:
             aff = [dict(r) for r in c.execute("SELECT * FROM artist_affinity").fetchall()]
             fb = [dict(r) for r in c.execute("SELECT * FROM track_feedback").fetchall()]
+            pinned = [dict(r) for r in c.execute("SELECT track_id, youtube_id, resolved_title FROM pinned_sources").fetchall()]
 
         def _clean(t: dict[str, Any]) -> dict[str, Any]:
             return {
@@ -1347,10 +1416,11 @@ class MobileDB:
             "profile": {"name": prof.get("name", "Principal"), "avatar_color": _sanitize_hex_color(prof.get("avatar_color", "#1e4fa3"))},
             "settings": self.get_settings(),
             "likes": [_clean(t) for t in self.get_likes()],
-            "playlists": [{"name": p["name"], "description": p.get("description", ""), "cover_gradient": p.get("cover_gradient", ""), "tracks": [_clean(t) for t in (p.get("tracks") or [])]} for p in pls],
+            "playlists": [{"name": p["name"], "description": p.get("description", ""), "cover_gradient": p.get("cover_gradient", ""), "auto_offline": bool(p.get("auto_offline")), "tracks": [_clean(t) for t in (p.get("tracks") or [])]} for p in pls],
             "history": [_clean(t) for t in self.get_recent(50)],
             "artist_affinity": aff,
             "track_feedback": fb,
+            "pinned_sources": pinned,
         }
 
     def import_profile_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1358,7 +1428,7 @@ class MobileDB:
             raise ValueError("Archivo inválido")
         st = payload.get("settings")
         if isinstance(st, dict) and st:
-            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "normalize_volume", "censorship_filter", "audio_cache_mb", "autoplay_radio", "theme_color", "dynamic_ambient"}
+            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "normalize_volume", "censorship_filter", "audio_cache_mb", "audio_output_id", "audio_output_label", "autoplay_radio", "theme_color", "dynamic_ambient"}
             flt = {k: v for k, v in st.items() if k in allowed}
             if flt:
                 self.save_settings(flt)
@@ -1379,9 +1449,11 @@ class MobileDB:
             if not pid:
                 pid = self.create_playlist(nm, str(pl.get("description") or ""))["id"]
                 by_name[nm.lower()] = pid
-            for tr in pl.get("tracks") or []:
-                if isinstance(tr, dict) and tr.get("id"):
-                    self.add_playlist_track(pid, tr)
+                if pl.get("auto_offline"):
+                    self.set_playlist_auto_offline(pid, True)
+            pl_tracks = [tr for tr in (pl.get("tracks") or []) if isinstance(tr, dict) and tr.get("id")]
+            if pl_tracks:
+                self.add_playlist_tracks_batch(pid, pl_tracks)
             pls_n += 1
         art_n = 0
         now = time.time()
@@ -1408,6 +1480,17 @@ class MobileDB:
                 tid = str(fb.get("track_id") or "").strip()
                 if tid:
                     c.execute("INSERT OR REPLACE INTO track_feedback VALUES (?, ?, ?, ?, ?)", (tid, int(fb.get("completes") or 0), int(fb.get("skips") or 0), int(fb.get("dismissed") or 0), now))
+            for ps in payload.get("pinned_sources") or []:
+                if not isinstance(ps, dict):
+                    continue
+                tid, yt_id = str(ps.get("track_id") or "").strip(), str(ps.get("youtube_id") or "").strip()
+                if not tid or not yt_id:
+                    continue
+                c.execute(
+                    "INSERT OR REPLACE INTO pinned_sources (track_id, youtube_id, resolved_title, updated_at) VALUES (?, ?, ?, ?)",
+                    (tid, yt_id, str(ps.get("resolved_title") or "")[:160], now),
+                )
+                c.execute("UPDATE tracks SET youtube_id=?, updated_at=? WHERE id=?", (yt_id, now, tid))
         return {"imported": True, "likes_imported": likes_n, "playlists_imported": pls_n, "artists_imported": art_n}
 
     def get_lyrics_cache_count(self) -> int:
@@ -1494,6 +1577,10 @@ class MobileAppState:
         self.session.headers.update({"User-Agent": USER_AGENT})
         self.home_cache: dict[str, Any] = {}
         self.stream_cache: dict[str, dict[str, Any]] = {}
+        self._resolve_locks: dict[str, threading.Lock] = {}
+        self._resolve_locks_guard = threading.Lock()
+        self._audio_cache_warming: set[str] = set()
+        self._warm_lock = threading.Lock()
         self.radio_cache: dict[str, dict[str, Any]] = {}
         self.for_you_cache: dict[str, Any] = {}
         self.jobs: dict[str, dict[str, Any]] = {}
@@ -1560,6 +1647,47 @@ class MobileAppState:
             except OSError:
                 pass
 
+    def schedule_audio_cache_warm(
+        self, tid: str, resolved: dict[str, Any], censorship_filter: bool, cache_limit_mb: int
+    ) -> None:
+        url = (resolved or {}).get("url") or ""
+        if cache_limit_mb <= 0 or not url or not _is_safe_external_url(url):
+            return
+        cache_file = self.audio_cache_path(tid, censorship_filter)
+        warm_key = f"{tid}:{int(censorship_filter)}"
+        with self._warm_lock:
+            if cache_file.is_file() or warm_key in self._audio_cache_warming:
+                return
+            self._audio_cache_warming.add(warm_key)
+
+        def _warm() -> None:
+            part_path = cache_file.with_suffix(f".warm_{uuid.uuid4().hex[:6]}.part")
+            try:
+                self.audio_cache_dir.mkdir(parents=True, exist_ok=True)
+                hdrs = dict(resolved.get("headers") or {})
+                with self.session.get(url, headers=hdrs, stream=True, timeout=45) as resp:
+                    if resp.status_code >= 400:
+                        return
+                    expected = int(resp.headers.get("Content-Length") or 0)
+                    written = 0
+                    with open(part_path, "wb") as fh:
+                        for chunk in resp.iter_content(chunk_size=65536):
+                            if chunk:
+                                fh.write(chunk)
+                                written += len(chunk)
+                    if written > 16384 and (expected == 0 or written >= expected):
+                        if not cache_file.is_file():
+                            part_path.replace(cache_file)
+                            self.enforce_audio_cache_lru(cache_limit_mb)
+            except Exception:
+                pass
+            finally:
+                part_path.unlink(missing_ok=True)
+                with self._warm_lock:
+                    self._audio_cache_warming.discard(warm_key)
+
+        threading.Thread(target=_warm, daemon=True).start()
+
     def invalidate_radio_caches(self) -> None:
         self.radio_cache.clear()
         self.for_you_cache.clear()
@@ -1614,7 +1742,7 @@ class MobileAppState:
         opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True, "noplaylist": not is_url}
         out = []
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
+            with _get_yt_dlp().YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(target, download=False)
                 entries = info.get("entries") if info and "entries" in info else ([info] if info else [])
                 for e in entries or []:
@@ -1680,7 +1808,7 @@ class MobileAppState:
         opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True, "playlistend": limit}
         out: list[dict[str, Any]] = []
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
+            with _get_yt_dlp().YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
                 for e in (info or {}).get("entries") or []:
                     if not e or not e.get("id"):
@@ -1997,6 +2125,20 @@ class MobileAppState:
         cached = self.stream_cache.get(cache_key)
         if cached and time.time() < cached["exp"]:
             return cached
+        with self._resolve_locks_guard:
+            lock = self._resolve_locks.get(cache_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._resolve_locks[cache_key] = lock
+        with lock:
+            cached = self.stream_cache.get(cache_key)
+            if cached and time.time() < cached["exp"]:
+                return cached
+            return self._resolve_stream_locked(track, tid, censorship_filter, cache_key)
+
+    def _resolve_stream_locked(
+        self, track: dict[str, Any], tid: str, censorship_filter: bool, cache_key: str
+    ) -> dict[str, Any]:
         pinned = self.db.get_pinned_source(tid)
         is_pinned = bool(pinned and pinned.get("youtube_id"))
         ytid = (pinned["youtube_id"] if is_pinned else (track.get("youtube_id") or "")).strip()
@@ -2008,7 +2150,7 @@ class MobileAppState:
         target = f"https://www.youtube.com/watch?v={ytid}" if ytid else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} {fallback_suffix}"
         opts = {"format": "bestaudio[ext=m4a]/bestaudio/best", "quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True, "geo_bypass": True}
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
+            with _get_yt_dlp().YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(target, download=False)
                 if info and "entries" in info:
                     entries = [e for e in (info.get("entries") or []) if e]
@@ -2086,7 +2228,7 @@ class MobileAppState:
         if not _is_safe_youtube_url(clean):
             raise ValueError("URL inválida. Usa un enlace de YouTube o YouTube Music.")
         opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True, "noplaylist": False, "playlistend": limit}
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with _get_yt_dlp().YoutubeDL(opts) as ydl:
             info = ydl.extract_info(clean, download=False)
             if not info:
                 raise RuntimeError("No se pudo leer la playlist.")
@@ -2301,7 +2443,7 @@ class MobileAppState:
             (f"{artist} - {clean_title}", 6),
             (f"{artist} {clean_title} acoustic OR live OR remix", 5),
         ]
-        with yt_dlp.YoutubeDL(flat_opts) as ydl:
+        with _get_yt_dlp().YoutubeDL(flat_opts) as ydl:
             for q, cnt in queries:
                 try:
                     info = ydl.extract_info(f"ytsearch{cnt}:{q.strip()}", download=False)
@@ -2529,21 +2671,28 @@ class MobileAppState:
             job["progress"] = 10
             job["message"] = "Descargando audio de alta calidad..."
             censorship_filter = bool(self.db.get_settings().get("censorship_filter", False))
-            ytid = (track.get("youtube_id") or "").strip()
+            pinned = self.db.get_pinned_source(tid)
+            is_pinned = bool(pinned and pinned.get("youtube_id"))
+            ytid = (pinned["youtube_id"] if is_pinned else (track.get("youtube_id") or "")).strip()
             if not ytid and tid.startswith("yt_"):
                 ytid = tid[3:]
-            if not ytid:
-                ytid = _find_best_yt_id(track, censorship_filter=censorship_filter)
-            elif (track.get("source") or "") != "youtube" and not tid.startswith("yt_"):
-                try:
-                    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as chk:
-                        probe = chk.extract_info(f"https://www.youtube.com/watch?v={ytid}", download=False)
-                        if probe and _is_yt_mismatched(str(probe.get("title") or ""), int(probe.get("duration") or 0), track, censorship_filter=censorship_filter):
-                            better_id = _find_best_yt_id(track, censorship_filter=censorship_filter)
-                            if better_id:
-                                ytid = better_id
-                except Exception:
-                    pass
+
+            cached_audio = self.audio_cache_path(tid, censorship_filter)
+            use_cached_audio = cached_audio.is_file() and cached_audio.stat().st_size > 16384
+
+            if not use_cached_audio:
+                if not ytid:
+                    ytid = _find_best_yt_id(track, censorship_filter=censorship_filter)
+                elif not is_pinned and (track.get("source") or "") != "youtube" and not tid.startswith("yt_"):
+                    try:
+                        with _get_yt_dlp().YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as chk:
+                            probe = chk.extract_info(f"https://www.youtube.com/watch?v={ytid}", download=False)
+                            if probe and _is_yt_mismatched(str(probe.get("title") or ""), int(probe.get("duration") or 0), track, censorship_filter=censorship_filter):
+                                better_id = _find_best_yt_id(track, censorship_filter=censorship_filter)
+                                if better_id:
+                                    ytid = better_id
+                    except Exception:
+                        pass
             dl_suffix = "clean official audio" if censorship_filter else "official audio"
             target = f"https://www.youtube.com/watch?v={ytid}" if ytid else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} {dl_suffix}"
             safe = sanitize_filename(f"{track.get('artist', 'Artista')} - {track.get('title', 'Cancion')}")
@@ -2564,12 +2713,17 @@ class MobileAppState:
                     "quiet": True, "no_warnings": True, "noplaylist": True, "geo_bypass": True,
                     "progress_hooks": [_hook],
                 }
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(target, download=True)
-                    if info and "entries" in info:
-                        info = (info.get("entries") or [None])[0]
-                    if info and info.get("id"):
-                        self.db.set_youtube_id(tid, str(info["id"]), int(info.get("duration") or 0))
+                if use_cached_audio:
+                    job["progress"] = 82
+                    job["message"] = "Usando audio en caché..."
+                    shutil.copy2(cached_audio, Path(tmp) / "audio.m4a")
+                else:
+                    with _get_yt_dlp().YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(target, download=True)
+                        if info and "entries" in info:
+                            info = (info.get("entries") or [None])[0]
+                        if info and info.get("id"):
+                            self.db.set_youtube_id(tid, str(info["id"]), int(info.get("duration") or 0))
 
                 files = list(Path(tmp).glob("audio.*"))
                 if not files:
@@ -2848,7 +3002,8 @@ class DSoundHandler(BaseHTTPRequestHandler):
             retry = (qs.get("retry") or ["0"])[0] == "1"
             return self._handle_stream(tid, retry=retry)
         if path == "/api/diagnostics":
-            yt_ver = getattr(getattr(yt_dlp, "version", None), "__version__", "desconocida")
+            yt_mod = _get_yt_dlp()
+            yt_ver = getattr(getattr(yt_mod, "version", None), "__version__", "desconocida")
             probe = None
             if (qs.get("test") or ["0"])[0] == "1":
                 try:
@@ -2967,6 +3122,9 @@ class DSoundHandler(BaseHTTPRequestHandler):
                         should_cache = True
                         expected_total = int(m_cr.group(2))
 
+            if not should_cache and cache_limit_mb > 0 and not cache_file.is_file():
+                APP.schedule_audio_cache_warm(tid, resolved, cens_flag, cache_limit_mb)
+
             part_path = cache_file.with_suffix(".part") if should_cache else None
             fh = None
             written = 0
@@ -3046,7 +3204,14 @@ class DSoundHandler(BaseHTTPRequestHandler):
             if not (lp and Path(lp).is_file()):
                 def _bg_pf(tr: dict[str, Any]) -> None:
                     try:
-                        APP.resolve_stream(tr)
+                        res_pf = APP.resolve_stream(tr)
+                        st_now = APP.db.get_settings()
+                        APP.schedule_audio_cache_warm(
+                            tr["id"],
+                            res_pf,
+                            bool(st_now.get("censorship_filter", False)),
+                            int(st_now.get("audio_cache_mb", 300) or 0),
+                        )
                     except Exception:
                         pass
                 threading.Thread(target=_bg_pf, args=(saved,), daemon=True).start()
@@ -3064,9 +3229,8 @@ class DSoundHandler(BaseHTTPRequestHandler):
             src_label = ext.get("source") or "Enlace"
             pl_name = (body.get("name") or "").strip() or ext.get("title") or "Playlist Importada"
             pl = APP.db.create_playlist(pl_name, f"Importada desde {src_label} ({len(tracks)} canciones)")
-            for t in tracks:
-                APP.db.add_playlist_track(pl["id"], t)
-            return self._send_json({"playlist": APP.db.get_playlist(pl["id"]) or pl, "imported_count": len(tracks), "source": src_label})
+            full = APP.db.add_playlist_tracks_batch(pl["id"], tracks) or pl
+            return self._send_json({"playlist": full, "imported_count": len(tracks), "source": src_label})
         if path == "/api/playlists/import-csv":
             content = str(body.get("content") or "")
             if not content.strip() or len(content) > 2_000_000:
@@ -3085,9 +3249,8 @@ class DSoundHandler(BaseHTTPRequestHandler):
                 return self._send_json({"detail": "No se encontraron canciones en el archivo"}, 404)
             pl_name = raw_name or ext.get("title") or "Playlist CSV"
             pl = APP.db.create_playlist(pl_name, f"Importada desde CSV/Texto ({len(tracks)} canciones)")
-            for t in tracks:
-                APP.db.add_playlist_track(pl["id"], t)
-            return self._send_json({"playlist": APP.db.get_playlist(pl["id"]) or pl, "imported_count": len(tracks), "source": "CSV"})
+            full = APP.db.add_playlist_tracks_batch(pl["id"], tracks) or pl
+            return self._send_json({"playlist": full, "imported_count": len(tracks), "source": "CSV"})
         if path == "/api/tracks/versions":
             tr = body.get("track") or {}
             if not tr.get("title"):
@@ -3373,3 +3536,4 @@ def start_server(files_dir: str, static_dir: str, port: int = 8765, bridge: Any 
     APP = MobileAppState(Path(files_dir), Path(static_dir), bridge)
     server = ThreadingHTTPServer(("127.0.0.1", int(port)), DSoundHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=_get_yt_dlp, daemon=True).start()

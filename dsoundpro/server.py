@@ -133,6 +133,57 @@ def _evict_audio_cache_for_track(track_id: str) -> None:
         except OSError:
             pass
 
+
+_AUDIO_CACHE_WARMING: set[str] = set()
+
+
+def _schedule_audio_cache_warm(
+    track_id: str,
+    resolved: dict[str, Any],
+    censorship_filter: bool,
+    cache_limit_mb: int,
+) -> None:
+    """Warm LRU audio cache in background when Range requests prevent streaming-tee caching."""
+    url = (resolved or {}).get("url") or ""
+    if cache_limit_mb <= 0 or not url or not is_safe_external_url(url):
+        return
+    cache_file = _audio_cache_path(track_id, censorship_filter)
+    warm_key = f"{track_id}:{int(censorship_filter)}"
+    if cache_file.is_file() or warm_key in _AUDIO_CACHE_WARMING:
+        return
+    _AUDIO_CACHE_WARMING.add(warm_key)
+
+    async def _warm() -> None:
+        part_path = cache_file.with_suffix(f".warm_{secrets.token_hex(4)}.part")
+        try:
+            AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            client = _get_stream_http_client()
+            hdrs = dict(resolved.get("headers") or {})
+            async with client.stream("GET", url, headers=hdrs) as resp:
+                if resp.status_code >= 400:
+                    return
+                expected = int(resp.headers.get("content-length") or 0)
+                written = 0
+                with open(part_path, "wb") as fh:
+                    async for chunk in resp.aiter_bytes(chunk_size=65536):
+                        if chunk:
+                            fh.write(chunk)
+                            written += len(chunk)
+                if written > 16384 and (expected == 0 or written >= expected):
+                    if not cache_file.is_file():
+                        part_path.replace(cache_file)
+                        _enforce_audio_cache_lru(cache_limit_mb)
+        except Exception:
+            pass
+        finally:
+            part_path.unlink(missing_ok=True)
+            _AUDIO_CACHE_WARMING.discard(warm_key)
+
+    try:
+        asyncio.create_task(_warm())
+    except RuntimeError:
+        _AUDIO_CACHE_WARMING.discard(warm_key)
+
 db = Database()
 engine = MusicEngine(db)
 radio = RadioEngine(engine, db)
@@ -522,13 +573,20 @@ async def api_album(album_id: str) -> dict[str, Any]:
 
 @app.post("/api/tracks/prefetch")
 async def api_prefetch_track(track: TrackPayload) -> dict[str, Any]:
-    """Ensure track exists in DB and pre-resolve its YouTube audio stream in the background."""
+    """Ensure track exists in DB, pre-resolve stream URL, and warm LRU audio cache."""
     saved = db.upsert_track(track.model_dump())
     lp = saved.get("local_path") or ""
     if not (lp and Path(lp).is_file()):
         async def _bg() -> None:
             try:
-                await engine.resolve_stream(saved)
+                resolved = await engine.resolve_stream(saved)
+                st_now = db.get_settings()
+                _schedule_audio_cache_warm(
+                    saved["id"],
+                    resolved,
+                    bool(st_now.get("censorship_filter", False)),
+                    int(st_now.get("audio_cache_mb", 300) or 0),
+                )
             except Exception:
                 pass
         asyncio.create_task(_bg())
@@ -682,6 +740,9 @@ async def api_stream_track(track_id: str, request: Request, retry: int = Query(0
             if m_cr and int(m_cr.group(1)) + 1 == int(m_cr.group(2)):
                 should_cache = True
                 expected_total_bytes = int(m_cr.group(2))
+
+    if not should_cache and cache_limit_mb > 0 and not cache_file.is_file():
+        _schedule_audio_cache_warm(track_id, resolved, censorship_filter, cache_limit_mb)
 
     async def _body_iter():
         part_path = cache_file.with_suffix(".part") if should_cache else None
@@ -941,7 +1002,7 @@ async def api_add_playlist_track(playlist_id: str, track: TrackPayload) -> dict[
         stored = db.get_track(td.get("id", "")) or td
         if not stored.get("is_downloaded") and not stored.get("local_path"):
             st = db.get_settings()
-            downloader.start_download(
+            await downloader.enqueue_download(
                 stored,
                 fmt=st.get("download_format", "mp3"),
                 bitrate=st.get("download_bitrate", "320"),
@@ -962,7 +1023,7 @@ async def api_playlist_auto_offline(playlist_id: str, payload: PlaylistOfflineRe
         br = st.get("download_bitrate", "320")
         for tr in pl.get("tracks") or []:
             if not tr.get("is_downloaded") and not tr.get("local_path"):
-                downloader.start_download(tr, fmt=fmt, bitrate=br)
+                await downloader.enqueue_download(tr, fmt=fmt, bitrate=br)
                 queued += 1
     return {"playlist": pl, "queued_downloads": queued}
 
@@ -1000,9 +1061,7 @@ async def api_import_youtube_playlist(payload: PlaylistImportUrlRequest) -> dict
     src_label = extracted.get("source") or "Enlace"
     pl_name = (payload.name or "").strip() or extracted.get("title") or "Playlist Importada"
     pl = db.create_playlist(pl_name, f"Importada desde {src_label} ({len(tracks)} canciones)")
-    for t in tracks:
-        db.add_track_to_playlist(pl["id"], t)
-    full = db.get_playlist(pl["id"]) or pl
+    full = db.add_tracks_to_playlist_batch(pl["id"], tracks) or pl
     return {"playlist": full, "imported_count": len(tracks), "source": src_label}
 
 
@@ -1023,9 +1082,7 @@ async def api_import_csv_playlist(payload: PlaylistImportCsvRequest) -> dict[str
         raise HTTPException(status_code=404, detail="No se encontraron canciones en el archivo.")
     pl_name = raw_name or extracted.get("title") or "Playlist CSV"
     pl = db.create_playlist(pl_name, f"Importada desde CSV/Texto ({len(tracks)} canciones)")
-    for t in tracks:
-        db.add_track_to_playlist(pl["id"], t)
-    full = db.get_playlist(pl["id"]) or pl
+    full = db.add_tracks_to_playlist_batch(pl["id"], tracks) or pl
     return {"playlist": full, "imported_count": len(tracks), "source": "CSV"}
 
 
