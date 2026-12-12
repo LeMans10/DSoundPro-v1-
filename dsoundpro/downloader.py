@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,7 +20,7 @@ from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
 from PIL import Image
 
-from .config import DATA_DIR, DOWNLOADS_DIR, ensure_directories, get_ffmpeg_path, sanitize_filename
+from .config import COVERS_DIR, DATA_DIR, DOWNLOADS_DIR, ensure_directories, get_ffmpeg_path, sanitize_filename
 from .database import Database
 from .music_engine import USER_AGENT, find_best_youtube_id_sync, is_resolved_audio_mismatched
 from .security import is_safe_external_url
@@ -312,6 +313,12 @@ class DownloadManager:
             job["progress"] = 92
             job["message"] = "Incrustando portada y metadatos..."
             cover_bytes = self._download_cover_jpeg(track.get("cover_url") or "")
+            if cover_bytes:
+                try:
+                    safe_cov_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(track_id))
+                    (COVERS_DIR / f"{safe_cov_id}.jpg").write_bytes(cover_bytes)
+                except Exception:
+                    pass
             try:
                 self._embed_metadata(tmp_out, fmt, track, cover_bytes)
             except Exception:

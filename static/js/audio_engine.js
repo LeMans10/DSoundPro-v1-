@@ -864,17 +864,26 @@ class AudioEngine {
     this.visualizerRaf = requestAnimationFrame(render);
   }
 
+  _resolveCoverUrl(track) {
+    if (!track) return "";
+    if (track.is_downloaded && track.id) {
+      return `${window.location.origin}/api/tracks/${encodeURIComponent(track.id)}/cover`;
+    }
+    return String(track.cover_url || "");
+  }
+
   updateMediaSession(track, handlers) {
     if ("mediaSession" in navigator && track) {
+      const artUrl = this._resolveCoverUrl(track);
       try {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: track.title || "DSoundPro",
           artist: track.artist || "DSoundPro",
           album: track.album || "DSoundPro Hi-Fi",
-          artwork: track.cover_url
+          artwork: artUrl
             ? [
-                { src: track.cover_url, sizes: "512x512", type: "image/jpeg" },
-                { src: track.cover_url, sizes: "256x256", type: "image/jpeg" },
+                { src: artUrl, sizes: "512x512", type: "image/jpeg" },
+                { src: artUrl, sizes: "256x256", type: "image/jpeg" },
               ]
             : [{ src: "/static/icons/icon-512.png", sizes: "512x512", type: "image/png" }],
         });
@@ -926,13 +935,14 @@ class AudioEngine {
         this._isTrackLikedResolver ? this._isTrackLikedResolver(track) : track.liked
       );
       const sleepLbl = String(this.sleepLabel || "Apagado");
+      const artUrl = this._resolveCoverUrl(track);
       try {
         if (typeof window.DSoundAndroid.updatePlaybackStateEx === "function") {
           window.DSoundAndroid.updatePlaybackStateEx(
             String(track.title || "DSoundPro"),
             String(track.artist || "DSoundPro"),
             String(track.album || "DSoundPro"),
-            String(track.cover_url || ""),
+            artUrl,
             Boolean(isPlaying),
             Math.round(posSec * 1000),
             Math.round(durSec * 1000),
@@ -945,7 +955,7 @@ class AudioEngine {
             String(track.title || "DSoundPro"),
             String(track.artist || "DSoundPro"),
             String(track.album || "DSoundPro"),
-            String(track.cover_url || ""),
+            artUrl,
             Boolean(isPlaying),
             Math.round(posSec * 1000),
             Math.round(durSec * 1000),

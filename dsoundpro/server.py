@@ -972,13 +972,88 @@ async def api_upload_local_audio(files: list[UploadFile] = File(...)) -> dict[st
     return {"imported": imported, "count": len(imported)}
 
 
+def _extract_embedded_cover(file_path: Path) -> bytes | None:
+    """Extract embedded cover art bytes from MP3 (APIC), M4A (covr), or FLAC/OGG audio files."""
+    try:
+        audio = MutagenFile(str(file_path))
+        if audio is not None:
+            tags = getattr(audio, "tags", None)
+            if tags:
+                for key in list(tags.keys()):
+                    if str(key).startswith("APIC"):
+                        data = getattr(tags[key], "data", None)
+                        if data:
+                            return bytes(data)
+                if "covr" in tags and tags["covr"]:
+                    return bytes(tags["covr"][0])
+            if hasattr(audio, "pictures") and audio.pictures:
+                data = getattr(audio.pictures[0], "data", None)
+                if data:
+                    return bytes(data)
+    except Exception:
+        pass
+    # Fallback: read ID3 header directly (handles MP3s where MPEG frame sync fails)
+    try:
+        from mutagen.id3 import ID3
+
+        id3 = ID3(str(file_path))
+        for key in list(id3.keys()):
+            if str(key).startswith("APIC"):
+                data = getattr(id3[key], "data", None)
+                if data:
+                    return bytes(data)
+    except Exception:
+        return None
+    return None
+
+
+def _ensure_local_track_cover(track: dict[str, Any] | None) -> Path | None:
+    """Return cached local cover path for a track, extracting embedded MP3/M4A art on demand."""
+    if not track or not track.get("id"):
+        return None
+    safe_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(track["id"]))
+    cover_file = COVERS_DIR / f"{safe_id}.jpg"
+    if is_path_within(cover_file, (COVERS_DIR,)) and cover_file.is_file() and cover_file.stat().st_size > 100:
+        return cover_file
+
+    # Also check legacy cover_url pointing to /api/covers/<file>
+    raw_cov = str(track.get("cover_url") or "")
+    if raw_cov.startswith("/api/covers/"):
+        legacy = COVERS_DIR / Path(raw_cov[len("/api/covers/"):]).name
+        if is_path_within(legacy, (COVERS_DIR,)) and legacy.is_file() and legacy.stat().st_size > 100:
+            return legacy
+
+    local_path_str = track.get("local_path") or ""
+    if local_path_str:
+        local_path = Path(local_path_str)
+        if is_path_within(local_path, (DOWNLOADS_DIR, UPLOADS_DIR)) and local_path.is_file():
+            art_bytes = _extract_embedded_cover(local_path)
+            if art_bytes and len(art_bytes) > 100:
+                try:
+                    cover_file.write_bytes(art_bytes)
+                    return cover_file
+                except Exception:
+                    return None
+    return None
+
+
 @app.get("/api/covers/{filename}")
 async def api_local_cover(filename: str):
     safe = Path(filename).name
     path = COVERS_DIR / safe
     if not is_path_within(path, (COVERS_DIR,)) or not path.is_file():
         raise HTTPException(status_code=404, detail="Portada no encontrada.")
-    return FileResponse(str(path), media_type="image/jpeg")
+    return FileResponse(str(path), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/tracks/{track_id}/cover")
+async def api_track_local_cover(track_id: str):
+    """Serve embedded or cached local cover art for downloaded/local tracks (works 100% offline)."""
+    track = db.get_track(track_id)
+    cover_path = await asyncio.to_thread(_ensure_local_track_cover, track)
+    if cover_path is None:
+        raise HTTPException(status_code=404, detail="Portada local no encontrada.")
+    return FileResponse(str(cover_path), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
 
 # ------------------------------------------------------------------

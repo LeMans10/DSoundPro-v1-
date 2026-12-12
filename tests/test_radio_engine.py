@@ -1094,6 +1094,35 @@ class TestRadioEngine(unittest.TestCase):
             self.assertEqual(m_up["title"], "Mob Title")
             mdb.close()
 
+    def test_offline_embedded_cover_extraction(self) -> None:
+        from mutagen.id3 import APIC, ID3
+
+        fake_jpeg = b"\xff\xd8\xff\xe0" + (b"\x00" * 256) + b"\xff\xd9"
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            tmp = Path(tmpdir)
+            dl_dir = tmp / "downloads"
+            cov_dir = tmp / "covers"
+            dl_dir.mkdir()
+            cov_dir.mkdir()
+            mp3_path = dl_dir / "offline_song.mp3"
+            mp3_path.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 512)
+            tags = ID3()
+            tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=fake_jpeg))
+            tags.save(str(mp3_path), v2_version=3)
+
+            tr = _mk_track("dz_off_cov_1", "Offline Artist", "Offline Song")
+            self.db.upsert_track(tr)
+            self.db.mark_track_downloaded("dz_off_cov_1", str(mp3_path), "mp3", mp3_path.stat().st_size)
+
+            with patch.object(server, "db", self.db), patch.object(server, "DOWNLOADS_DIR", dl_dir), patch.object(
+                server, "UPLOADS_DIR", dl_dir
+            ), patch.object(server, "COVERS_DIR", cov_dir):
+                client = TestClient(server.app)
+                r = client.get("/api/tracks/dz_off_cov_1/cover")
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.content, fake_jpeg)
+                self.assertTrue((cov_dir / "dz_off_cov_1.jpg").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

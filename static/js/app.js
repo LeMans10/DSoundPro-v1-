@@ -4,6 +4,50 @@
 
 const FALLBACK_COVER = "/static/icons/icon-192.png";
 
+function getTrackCover(track) {
+  if (!track) return FALLBACK_COVER;
+  const raw = track.cover_url || "";
+  const isDl = Boolean(
+    track.is_downloaded ||
+      track.has_local_file ||
+      (track.id && typeof state !== "undefined" && state.downloadedIds && state.downloadedIds.has(track.id))
+  );
+  if (isDl && track.id) {
+    return `/api/tracks/${encodeURIComponent(track.id)}/cover`;
+  }
+  return raw || FALLBACK_COVER;
+}
+
+function trackCoverImgAttrs(track) {
+  const src = getTrackCover(track);
+  const remote = track && track.cover_url && track.cover_url !== src ? track.cover_url : "";
+  return `src="${esc(src)}"${remote ? ` data-fallback-cover="${esc(remote)}"` : ""}`;
+}
+
+// Global capture fallback for any broken <img> (e.g. offline remote cover or MP3 without embedded art)
+document.addEventListener(
+  "error",
+  (e) => {
+    const img = e.target;
+    if (!img || img.tagName !== "IMG") return;
+    const remoteFallback = img.dataset.fallbackCover || "";
+    if (
+      remoteFallback &&
+      !img.dataset.coverFallbackTried &&
+      !(typeof state !== "undefined" && state.isOffline)
+    ) {
+      img.dataset.coverFallbackTried = "1";
+      img.src = remoteFallback;
+      return;
+    }
+    if (!img.dataset.coverDefaultApplied) {
+      img.dataset.coverDefaultApplied = "1";
+      img.src = FALLBACK_COVER;
+    }
+  },
+  true
+);
+
 const THEME_PALETTES = [
   {
     id: "indigo",
@@ -698,7 +742,7 @@ function renderHomeView(container) {
     })),
     ...recent.slice(0, 2).map((t) => ({
       title: t.title,
-      artHtml: `<div class="quick-card-art"><img src="${esc(t.cover_url || FALLBACK_COVER)}" alt=""/></div>`,
+      artHtml: `<div class="quick-card-art"><img ${trackCoverImgAttrs(t)} alt=""/></div>`,
       attrs: `data-play-track="${esc(t.id)}"`,
     })),
   ].slice(0, 6);
@@ -726,7 +770,7 @@ function renderHomeView(container) {
       heroTrack
         ? `
       <section class="home-resume-hero">
-        <img class="home-resume-art" src="${esc(heroTrack.cover_url || FALLBACK_COVER)}" alt="${esc(heroTrack.title)}" />
+        <img class="home-resume-art" ${trackCoverImgAttrs(heroTrack)} alt="${esc(heroTrack.title)}" />
         <div class="home-resume-meta">
           <div class="home-resume-eyebrow">
             <i class="fa-solid ${heroIsCur && state.isPlaying ? "fa-wave-square" : "fa-headphones"}" aria-hidden="true"></i>
@@ -888,7 +932,7 @@ function renderTrackCard(track, listKey = "") {
   return `
     <div class="media-card" data-play-track="${esc(track.id)}" data-list-key="${esc(listKey)}" data-ctx-track="${esc(track.id)}">
       <div class="media-card-art">
-        <img src="${esc(track.cover_url || FALLBACK_COVER)}" alt="${esc(track.title)}" loading="lazy" />
+        <img ${trackCoverImgAttrs(track)} alt="${esc(track.title)}" loading="lazy" />
         ${isLocal ? `<span class="media-card-badge">MP3 ✓</span>` : ""}
         <span class="floating-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg></span>
       </div>
@@ -2734,7 +2778,7 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
     <div class="track-row ${isCurrent ? "playing" : ""} ${canDragPlaylist ? "pl-draggable-row" : ""}" ${canDragPlaylist ? `draggable="true" data-pl-drag-idx="${idx}" data-pl-drag-id="${esc(extra.playlistId)}"` : ""} data-ctx-track="${esc(track.id)}" data-row-idx="${idx + 1}">
       <div class="track-num">${numCell}</div>
       <div class="track-row-main" data-play-track="${esc(track.id)}" data-list-key="${esc(listKey)}">
-        <img class="track-thumb" src="${esc(track.cover_url || FALLBACK_COVER)}" alt="" loading="lazy" />
+        <img class="track-thumb" ${trackCoverImgAttrs(track)} alt="" loading="lazy" />
         <div class="track-text">
           <div class="track-row-title">${esc(track.title)}</div>
           <div class="track-row-artist">
@@ -2790,11 +2834,18 @@ async function playTrack(track, contextList = null, opts = {}) {
     // Queue index already points to the target track
   } else if (Array.isArray(contextList) && contextList.length) {
     state.queue = contextList.map((t) => cloneQueueTrack(registerTrack(t), "collection"));
-    state.queueIndex = state.queue.findIndex((t) => t.id === track.id);
-    if (state.queueIndex < 0) {
+    let foundIdx = state.queue.findIndex((t) => t.id === track.id);
+    if (foundIdx < 0) {
       state.queue.unshift(cloneQueueTrack(track, "collection"));
-      state.queueIndex = 0;
+      foundIdx = 0;
+    } else if (state.shuffle && foundIdx > 0) {
+      // Keep the selected track at index 0 so every other song in the playlist
+      // stays available in "A continuación" when playing in shuffle mode.
+      const [started] = state.queue.splice(foundIdx, 1);
+      state.queue.unshift(started);
+      foundIdx = 0;
     }
+    state.queueIndex = foundIdx;
     state.queueSource = {
       type: "collection",
       label: opts.sourceLabel || "Lista de reproducción",
@@ -3036,6 +3087,21 @@ function togglePlayPause() {
   }
 }
 
+function promoteAndPlayQueueIndex(targetIdx) {
+  if (!state.queue.length || targetIdx < 0 || targetIdx >= state.queue.length) return;
+  if (targetIdx > state.queueIndex + 1) {
+    // Move the target track right after the current track so all upcoming tracks
+    // before targetIdx remain in "A continuación" instead of being dropped.
+    const [chosen] = state.queue.splice(targetIdx, 1);
+    const nextPos = state.queueIndex + 1;
+    state.queue.splice(nextPos, 0, chosen);
+    state.queueIndex = nextPos;
+  } else {
+    state.queueIndex = targetIdx;
+  }
+  playTrack(state.queue[state.queueIndex], null, { fromQueueJump: true });
+}
+
 function playNext() {
   if (!state.queue.length) return;
   if (state.repeatMode === "one") {
@@ -3044,16 +3110,33 @@ function playNext() {
     return;
   }
   if (state.isOffline) {
-    let idx = state.queueIndex + 1;
-    while (idx < state.queue.length && !isTrackOfflineReady(state.queue[idx])) {
-      idx += 1;
+    const upcomingOffline = [];
+    for (let i = state.queueIndex + 1; i < state.queue.length; i++) {
+      if (isTrackOfflineReady(state.queue[i])) upcomingOffline.push(i);
     }
-    if (idx < state.queue.length) {
-      state.queueIndex = idx;
-      playTrack(state.queue[idx], null, { fromQueueJump: true });
+    if (upcomingOffline.length > 0) {
+      const picked = state.shuffle
+        ? upcomingOffline[Math.floor(Math.random() * upcomingOffline.length)]
+        : upcomingOffline[0];
+      promoteAndPlayQueueIndex(picked);
       return;
     }
     if (state.repeatMode === "all") {
+      if (state.shuffle && state.queue.length > 1) {
+        const cur = state.queue[state.queueIndex];
+        const others = state.queue.filter((_, i) => i !== state.queueIndex);
+        const offlineOthers = others.filter(isTrackOfflineReady);
+        if (offlineOthers.length > 0) {
+          state.queue = [cur, ...others];
+          state.queueIndex = 0;
+          const pool = [];
+          for (let i = 1; i < state.queue.length; i++) {
+            if (isTrackOfflineReady(state.queue[i])) pool.push(i);
+          }
+          promoteAndPlayQueueIndex(pool[Math.floor(Math.random() * pool.length)]);
+          return;
+        }
+      }
       const wrapIdx = state.queue.findIndex(isTrackOfflineReady);
       if (wrapIdx >= 0) {
         state.queueIndex = wrapIdx;
@@ -3064,32 +3147,46 @@ function playNext() {
     showToast("Sin conexión: no hay más canciones descargadas en la cola");
     return;
   }
-  let nextIdx;
   if (state.shuffle && state.queue.length > 1) {
     const upcomingCount = state.queue.length - 1 - state.queueIndex;
     if (upcomingCount > 0) {
-      nextIdx = state.queueIndex + 1 + Math.floor(Math.random() * upcomingCount);
-    } else {
-      do {
-        nextIdx = Math.floor(Math.random() * state.queue.length);
-      } while (nextIdx === state.queueIndex);
+      const pickedIdx = state.queueIndex + 1 + Math.floor(Math.random() * upcomingCount);
+      promoteAndPlayQueueIndex(pickedIdx);
+      return;
     }
-  } else {
-    nextIdx = state.queueIndex + 1;
-    if (nextIdx >= state.queue.length) {
-      if (state.repeatMode === "all") {
-        nextIdx = 0;
-      } else if (state.settings.autoplay_radio !== false && state.currentTrack) {
-        loadRadioUpNext(state.currentTrack, { replaceRadio: false, append: true }).then(() => {
-          if (state.queueIndex + 1 < state.queue.length) {
-            state.queueIndex += 1;
-            playTrack(state.queue[state.queueIndex], null, { fromQueueJump: true });
-          }
-        });
-        return;
-      } else {
-        return;
-      }
+    if (state.repeatMode === "all") {
+      const cur = state.queue[state.queueIndex];
+      const others = state.queue.filter((_, i) => i !== state.queueIndex);
+      state.queue = [cur, ...others];
+      state.queueIndex = 0;
+      const pickedIdx = 1 + Math.floor(Math.random() * (state.queue.length - 1));
+      promoteAndPlayQueueIndex(pickedIdx);
+      return;
+    }
+    if (state.settings.autoplay_radio !== false && state.currentTrack) {
+      loadRadioUpNext(state.currentTrack, { replaceRadio: false, append: true }).then(() => {
+        if (state.queueIndex + 1 < state.queue.length) {
+          state.queueIndex += 1;
+          playTrack(state.queue[state.queueIndex], null, { fromQueueJump: true });
+        }
+      });
+    }
+    return;
+  }
+  let nextIdx = state.queueIndex + 1;
+  if (nextIdx >= state.queue.length) {
+    if (state.repeatMode === "all") {
+      nextIdx = 0;
+    } else if (state.settings.autoplay_radio !== false && state.currentTrack) {
+      loadRadioUpNext(state.currentTrack, { replaceRadio: false, append: true }).then(() => {
+        if (state.queueIndex + 1 < state.queue.length) {
+          state.queueIndex += 1;
+          playTrack(state.queue[state.queueIndex], null, { fromQueueJump: true });
+        }
+      });
+      return;
+    } else {
+      return;
     }
   }
   state.queueIndex = nextIdx;
@@ -3545,10 +3642,20 @@ function bindAudioEvents() {
 function updatePlayerMetaUI() {
   const t = state.currentTrack;
   if (!t) return;
-  const cover = t.cover_url || FALLBACK_COVER;
+  const cover = getTrackCover(t);
+  const remoteFallback = t.cover_url && t.cover_url !== cover ? t.cover_url : "";
   const liked = state.likedIds.has(t.id);
 
-  $("#player-cover").src = cover;
+  const applyCoverEl = (el) => {
+    if (!el) return;
+    delete el.dataset.coverFallbackTried;
+    delete el.dataset.coverDefaultApplied;
+    if (remoteFallback) el.dataset.fallbackCover = remoteFallback;
+    else delete el.dataset.fallbackCover;
+    el.src = cover;
+  };
+
+  applyCoverEl($("#player-cover"));
   $("#player-title").textContent = t.title;
   const pArt = $("#player-artist");
   pArt.textContent = t.artist;
@@ -3567,13 +3674,13 @@ function updatePlayerMetaUI() {
 
   syncHeartBtn($("#btn-player-like"), liked);
 
-  $("#mini-cover").src = cover;
+  applyCoverEl($("#mini-cover"));
   $("#mini-title").textContent = t.title;
   $("#mini-artist").textContent = t.artist;
   syncHeartBtn($("#btn-mini-like"), liked);
   $("#mobile-mini-player").hidden = false;
 
-  $("#fs-cover").src = cover;
+  applyCoverEl($("#fs-cover"));
   $("#fs-title").textContent = t.title;
   const fsArt = $("#fs-artist");
   fsArt.textContent = t.artist;
@@ -3851,7 +3958,7 @@ function renderQueueInto(container) {
 
   const renderQueueItem = ({ track: t, queueIdx }) => `
     <div class="playlist-mini-item queue-item-row" draggable="true" data-q-idx="${queueIdx}" data-jump-queue="${queueIdx}" data-ctx-track="${esc(t.id)}">
-      <div class="playlist-mini-art"><img src="${esc(t.cover_url || FALLBACK_COVER)}" alt="" loading="lazy" /></div>
+      <div class="playlist-mini-art"><img ${trackCoverImgAttrs(t)} alt="" loading="lazy" /></div>
       <div class="playlist-mini-meta" style="flex:1;min-width:0">
         <span class="playlist-mini-title">${esc(t.title)}</span>
         <span class="playlist-mini-sub">${esc(t.artist)}${t.duration ? ` • ${fmtTime(t.duration)}` : ""}</span>
@@ -3875,7 +3982,7 @@ function renderQueueInto(container) {
         ? `
       <div class="queue-section-label">SONANDO AHORA</div>
       <div class="playlist-mini-item active" style="margin-bottom:16px">
-        <div class="playlist-mini-art"><img src="${esc(cur.cover_url || FALLBACK_COVER)}" alt="" /></div>
+        <div class="playlist-mini-art"><img ${trackCoverImgAttrs(cur)} alt="" /></div>
         <div class="playlist-mini-meta" style="flex:1;min-width:0">
           <span class="playlist-mini-title" style="color:var(--accent-bright)">${esc(cur.title)}</span>
           <span class="playlist-mini-sub">${esc(cur.artist)}</span>
@@ -5576,8 +5683,7 @@ function bindGlobalEvents() {
     if (jumpQ) {
       const idx = Number(jumpQ.dataset.jumpQueue);
       if (state.queue[idx]) {
-        state.queueIndex = idx;
-        playTrack(state.queue[idx], null, { fromQueueJump: true });
+        promoteAndPlayQueueIndex(idx);
       }
       return;
     }

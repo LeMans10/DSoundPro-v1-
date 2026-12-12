@@ -2844,6 +2844,12 @@ class MobileAppState:
                             cover_bytes = cr.content
                     except Exception:
                         pass
+                if cover_bytes:
+                    try:
+                        safe_cov_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(tid))
+                        (self.covers_dir / f"{safe_cov_id}.jpg").write_bytes(cover_bytes)
+                    except Exception:
+                        pass
                 self._embed_tags(final_path, ext, track, cover_bytes)
 
                 size = final_path.stat().st_size
@@ -2949,6 +2955,61 @@ class DSoundHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         pass
+
+    @staticmethod
+    def _ensure_local_track_cover(track: dict[str, Any] | None) -> Path | None:
+        if not track or not track.get("id") or APP is None:
+            return None
+        safe_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(track["id"]))
+        cover_file = APP.covers_dir / f"{safe_id}.jpg"
+        if _is_path_within(cover_file, (APP.covers_dir,)) and cover_file.is_file() and cover_file.stat().st_size > 100:
+            return cover_file
+        raw_cov = str(track.get("cover_url") or "")
+        if raw_cov.startswith("/api/covers/"):
+            legacy = APP.covers_dir / Path(raw_cov[len("/api/covers/"):]).name
+            if _is_path_within(legacy, (APP.covers_dir,)) and legacy.is_file() and legacy.stat().st_size > 100:
+                return legacy
+        local_path_str = track.get("local_path") or ""
+        if local_path_str:
+            lp = Path(local_path_str)
+            if _is_path_within(lp, (APP.downloads_dir, APP.uploads_dir)) and lp.is_file():
+                art: bytes | None = None
+                try:
+                    af = MutagenFile(str(lp))
+                    tags = getattr(af, "tags", None) if af is not None else None
+                    if tags:
+                        for k in list(tags.keys()):
+                            if str(k).startswith("APIC"):
+                                data = getattr(tags[k], "data", None)
+                                if data:
+                                    art = bytes(data)
+                                    break
+                        if art is None and "covr" in tags and tags["covr"]:
+                            art = bytes(tags["covr"][0])
+                    if art is None and af is not None and hasattr(af, "pictures") and af.pictures:
+                        data = getattr(af.pictures[0], "data", None)
+                        if data:
+                            art = bytes(data)
+                except Exception:
+                    pass
+                if art is None:
+                    try:
+                        id3 = ID3(str(lp))
+                        for k in list(id3.keys()):
+                            if str(k).startswith("APIC"):
+                                data = getattr(id3[k], "data", None)
+                                if data:
+                                    art = bytes(data)
+                                    break
+                    except Exception:
+                        pass
+                if art and len(art) > 100:
+                    try:
+                        cover_file.write_bytes(art)
+                        return cover_file
+                    except Exception:
+                        return None
+        return None
 
     def _send_security_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", _ALLOWED_ORIGIN)
@@ -3134,6 +3195,13 @@ class DSoundHandler(BaseHTTPRequestHandler):
         if path == "/api/network/qr":
             svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><rect width="200" height="200" fill="#121212"/><text x="100" y="95" fill="#1ed760" font-size="16" font-weight="bold" text-anchor="middle" font-family="sans-serif">DSoundPro Móvil</text><text x="100" y="120" fill="#ffffff" font-size="12" text-anchor="middle" font-family="sans-serif">Ya estás en la App Android</text></svg>'
             return self._send_bytes(svg.encode("utf-8"), "image/svg+xml")
+        if path.startswith("/api/tracks/") and path.endswith("/cover"):
+            tid = unquote(path[len("/api/tracks/"):-len("/cover")]).strip("/")
+            track = APP.db.get_track(tid) if tid else None
+            cov_path = self._ensure_local_track_cover(track)
+            if cov_path is None:
+                return self._send_json({"detail": "Portada local no encontrada"}, 404)
+            return self._serve_file_with_range(cov_path)
         if path.startswith("/api/covers/"):
             fname = Path(unquote(path[len("/api/covers/"):])).name
             cov_path = APP.covers_dir / fname
