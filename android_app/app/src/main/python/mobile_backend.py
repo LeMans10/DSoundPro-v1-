@@ -1995,7 +1995,7 @@ class MobileAppState:
             tracks.append(nt)
         return {"album": {"id": str(data["id"]), "title": title, "artist": alb_art, "artist_id": alb_art_id, "cover_url": cover, "release_date": data.get("release_date") or "", "nb_tracks": int(data.get("nb_tracks") or len(tracks))}, "tracks": self.db.enrich(tracks)}
 
-    def extract_youtube_playlist(self, url: str, limit: int = 60) -> dict[str, Any]:
+    def extract_youtube_playlist(self, url: str, limit: int = 300) -> dict[str, Any]:
         clean = (url or "").strip()
         if not _is_safe_youtube_url(clean):
             raise ValueError("URL inválida. Usa un enlace de YouTube o YouTube Music.")
@@ -2018,9 +2018,9 @@ class MobileAppState:
                 tracks.append({"id": f"yt_{vid}", "title": title, "artist": artist, "album": info.get("title") or "YouTube Playlist", "duration": int(e.get("duration") or 0), "cover_url": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", "source": "youtube", "youtube_id": vid, "preview_url": ""})
             return {"title": (info.get("title") or "Playlist de YouTube").strip()[:90], "source": "YouTube", "tracks": tracks}
 
-    def extract_playlist_from_url(self, url: str, limit: int = 60) -> dict[str, Any]:
+    def extract_playlist_from_url(self, url: str, limit: int = 300) -> dict[str, Any]:
         raw = (url or "").strip()
-        lower = raw.lower()
+        limit = max(1, min(int(limit or 300), 300))
         parsed = urlparse(raw)
         host = (parsed.hostname or "").strip().lower()
         if parsed.scheme.lower() != "https":
@@ -2030,18 +2030,34 @@ class MobileAppState:
             resolved_url = raw
             if host == "deezer.page.link":
                 try:
-                    r = self.session.get(raw, allow_redirects=True, timeout=8)
+                    r = self.session.get(raw, allow_redirects=True, timeout=10)
                     resolved_url = str(r.url)
                 except Exception:
                     pass
             m_pl = re.search(r"/playlist/(\d+)", resolved_url)
             m_al = re.search(r"/album/(\d+)", resolved_url)
             if m_pl:
-                d = self._dz_get(f"/playlist/{m_pl.group(1)}", {"limit": limit})
+                pl_id = m_pl.group(1)
+                d = self._dz_get(f"/playlist/{pl_id}")
                 if not d or d.get("error"):
                     raise RuntimeError("No se pudo leer esa playlist pública de Deezer.")
-                items = ((d.get("tracks") or {}).get("data") or [])[:limit]
-                return {"title": str(d.get("title") or "Playlist de Deezer"), "source": "Deezer", "tracks": [self._norm_dz(x) for x in items if isinstance(x, dict)]}
+                items: list[dict[str, Any]] = []
+                offset = 0
+                while len(items) < limit:
+                    page = self._dz_get(
+                        f"/playlist/{pl_id}/tracks",
+                        {"index": offset, "limit": min(100, limit - len(items))},
+                    )
+                    batch = (page or {}).get("data") or []
+                    if not batch:
+                        break
+                    items.extend(x for x in batch if isinstance(x, dict))
+                    offset += len(batch)
+                    if len(batch) < 100 or not (page or {}).get("next"):
+                        break
+                if not items:
+                    items = [x for x in ((d.get("tracks") or {}).get("data") or []) if isinstance(x, dict)]
+                return {"title": str(d.get("title") or "Playlist de Deezer"), "source": "Deezer", "tracks": [self._norm_dz(x) for x in items[:limit]]}
             if m_al:
                 d = self._dz_get(f"/album/{m_al.group(1)}")
                 if not d or d.get("error"):
@@ -2067,32 +2083,111 @@ class MobileAppState:
             if not m_sp:
                 raise RuntimeError("Usa un enlace público de playlist o álbum de Spotify.")
             kind, sp_id = m_sp.group(1), m_sp.group(2)
-            resp = self.session.get(f"https://open.spotify.com/embed/{kind}/{sp_id}", timeout=12)
+            resp = self.session.get(
+                f"https://open.spotify.com/embed/{kind}/{sp_id}",
+                headers={"User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"},
+                timeout=15,
+            )
             if resp.status_code != 200:
                 raise RuntimeError("Spotify no devolvió la playlist (verifica que sea pública).")
             m_nd = re.search(r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', resp.text, re.S)
             if not m_nd:
                 raise RuntimeError("No se pudieron leer las pistas desde Spotify.")
             payload = json.loads(m_nd.group(1))
-            entity = (((payload.get("props") or {}).get("pageProps") or {}).get("state") or {}).get("data", {}).get("entity", {})
+            state_obj = ((payload.get("props") or {}).get("pageProps") or {}).get("state") or {}
+            entity = ((state_obj.get("data") or {}).get("entity")) or {}
             pl_title = str(entity.get("name") or entity.get("title") or f"Spotify {kind.title()}")
-            raw_list = (entity.get("trackList") or [])[:limit]
-            if not raw_list:
+            cover_sources = ((entity.get("coverArt") or {}).get("sources")) or []
+            pl_cover = str(cover_sources[0].get("url") or "") if cover_sources and isinstance(cover_sources[0], dict) else ""
+
+            raw_items: list[dict[str, Any]] = []
+            for it in (entity.get("trackList") or [])[:limit]:
+                if not isinstance(it, dict):
+                    continue
+                t_name = re.sub(r"\s+", " ", str(it.get("title") or "")).strip()
+                t_art = re.sub(r"\s+", " ", str(it.get("subtitle") or "")).strip()
+                if t_name:
+                    raw_items.append({
+                        "title": t_name,
+                        "artist": t_art,
+                        "duration": int((it.get("duration") or 0) // 1000),
+                        "cover_url": pl_cover,
+                    })
+
+            if kind == "playlist" and len(raw_items) >= 100 and len(raw_items) < limit:
+                tok = (((state_obj.get("settings") or {}).get("session")) or {}).get("accessToken")
+                if tok:
+                    offset = len(raw_items)
+                    while len(raw_items) < limit:
+                        try:
+                            r_more = self.session.get(
+                                f"https://api.spotify.com/v1/playlists/{sp_id}/tracks",
+                                params={
+                                    "offset": offset,
+                                    "limit": min(100, limit - len(raw_items)),
+                                    "fields": "items(track(name,duration_ms,artists(name),album(images)))",
+                                },
+                                headers={"Authorization": f"Bearer {tok}"},
+                                timeout=8,
+                            )
+                            if r_more.status_code != 200:
+                                break
+                            batch = (r_more.json() or {}).get("items") or []
+                            if not batch:
+                                break
+                            for row in batch:
+                                tr = (row or {}).get("track") or {}
+                                tn = re.sub(r"\s+", " ", str(tr.get("name") or "")).strip()
+                                if not tn:
+                                    continue
+                                arts = ", ".join(
+                                    str(a.get("name") or "").strip()
+                                    for a in (tr.get("artists") or [])
+                                    if isinstance(a, dict) and a.get("name")
+                                )
+                                imgs = ((tr.get("album") or {}).get("images")) or []
+                                cov = str(imgs[0].get("url") or pl_cover) if imgs and isinstance(imgs[0], dict) else pl_cover
+                                raw_items.append({
+                                    "title": tn,
+                                    "artist": arts,
+                                    "duration": int((tr.get("duration_ms") or 0) // 1000),
+                                    "cover_url": cov,
+                                })
+                            offset += len(batch)
+                            if len(batch) < 100:
+                                break
+                        except Exception:
+                            break
+
+            if not raw_items:
                 raise RuntimeError("La playlist de Spotify está vacía o es privada.")
-            tracks = []
-            for item in raw_list:
-                if not isinstance(item, dict):
-                    continue
-                t_name = str(item.get("title") or "").strip()
-                t_art = str(item.get("subtitle") or "").strip()
-                if not t_name:
-                    continue
-                q = f"{t_art} {t_name}".strip()
-                dz = self._dz_get("/search/track", {"q": q, "limit": 2})
-                if dz and dz.get("data"):
-                    tracks.append(self._norm_dz(dz["data"][0]))
-                else:
-                    tracks.append({"id": _make_id("sp", f"{t_art}-{t_name}"), "title": t_name, "artist": t_art or "Artista", "album": pl_title, "duration": int((item.get("duration") or 0) // 1000), "cover_url": "", "source": "online", "youtube_id": "", "preview_url": ""})
+
+            def _match_one(item: dict[str, Any]) -> dict[str, Any]:
+                t_name = item["title"]
+                t_art = item["artist"]
+                primary_art = t_art.split(",")[0].strip() if t_art else ""
+                q = f"{primary_art} {t_name}".strip()
+                try:
+                    dz = self._dz_get("/search/track", {"q": q, "limit": 2})
+                    if dz and dz.get("data"):
+                        return self._norm_dz(dz["data"][0])
+                except Exception:
+                    pass
+                digest = hashlib.sha1(f"{t_art}-{t_name}".encode("utf-8", errors="ignore")).hexdigest()[:12]
+                return {
+                    "id": f"sp_{digest}",
+                    "title": t_name,
+                    "artist": t_art or "Artista",
+                    "album": pl_title,
+                    "duration": int(item.get("duration") or 0),
+                    "cover_url": item.get("cover_url") or pl_cover,
+                    "source": "online",
+                    "youtube_id": "",
+                    "preview_url": "",
+                }
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                tracks = list(pool.map(_match_one, raw_items[:limit]))
             return {"title": pl_title, "source": "Spotify", "tracks": tracks}
 
         return self.extract_youtube_playlist(raw, limit=limit)
@@ -2698,7 +2793,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_json(APP.clear_audio_cache())
         if path == "/api/playlists/import-url":
             try:
-                ext = APP.extract_playlist_from_url(body.get("url") or "", limit=60)
+                ext = APP.extract_playlist_from_url(body.get("url") or "", limit=300)
             except Exception as exc:
                 return self._send_json({"detail": str(exc)}, 400)
             tracks = ext.get("tracks") or []

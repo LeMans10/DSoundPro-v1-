@@ -3996,7 +3996,7 @@ function openImportYoutubePlaylistModal() {
       <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
     </div>
     <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
-      Pega el enlace público de cualquier playlist o álbum de <strong>Spotify</strong>, <strong>Deezer</strong> o <strong>YouTube / YouTube Music</strong> (hasta 60 canciones).
+      Pega el enlace público de cualquier playlist o álbum de <strong>Spotify</strong>, <strong>Deezer</strong> o <strong>YouTube / YouTube Music</strong> (hasta 300 canciones).
     </p>
     <form id="form-import-yt-pl">
       <div class="form-field">
@@ -4022,6 +4022,7 @@ function openImportYoutubePlaylistModal() {
     if (!url) return;
     btn.disabled = true;
     btn.textContent = "Importando...";
+    showToast("Importando playlist, esto puede tardar unos segundos...");
     try {
       const res = await API.importYoutubePlaylist(url, name);
       closeModal();

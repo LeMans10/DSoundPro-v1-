@@ -960,7 +960,7 @@ async def api_import_youtube_playlist(payload: PlaylistImportUrlRequest) -> dict
             detail="Usa una URL pública válida de YouTube, Spotify o Deezer.",
         )
     try:
-        extracted = await engine.extract_playlist_from_url(payload.url, limit=60)
+        extracted = await engine.extract_playlist_from_url(payload.url, limit=300)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"No se pudo importar la playlist: {exc}") from exc
     tracks = extracted.get("tracks") or []

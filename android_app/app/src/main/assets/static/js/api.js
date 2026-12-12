@@ -232,6 +232,7 @@ const API = {
   importYoutubePlaylist(url, name = "") {
     return this.request("/api/playlists/import-url", {
       method: "POST",
+      timeoutMs: 180000,
       body: JSON.stringify({ url, name }),
     });
   },
