@@ -469,6 +469,7 @@ class AudioEngine {
       clearTimeout(this._fadeCleanupTimer);
       this._fadeCleanupTimer = null;
     }
+    this._gaplessPreloadedUrl = "";
     try {
       this.fadeDeck.pause();
       this.fadeDeck.removeAttribute("src");
@@ -481,6 +482,34 @@ class AudioEngine {
         this.fadeDeckGain.gain.setValueAtTime(0.0, now);
       } catch (_) {}
     }
+  }
+
+  /**
+   * Warm the browser/OS audio buffer for the next track ~12s before current finishes (Gapless).
+   */
+  preloadNextGapless(streamUrl) {
+    if (this.crossfade || !streamUrl || this._gaplessPreloadedUrl === streamUrl) return;
+    this._gaplessPreloadedUrl = streamUrl;
+    try {
+      this.fadeDeck.pause();
+      this.fadeDeck.volume = 0;
+      this.fadeDeck.muted = true;
+      this.fadeDeck.preload = "auto";
+      this.fadeDeck.src = streamUrl;
+      this.fadeDeck.load();
+    } catch (_) {}
+  }
+
+  clearGaplessPreload() {
+    if (!this._gaplessPreloadedUrl) return;
+    this._gaplessPreloadedUrl = "";
+    try {
+      this.fadeDeck.pause();
+      this.fadeDeck.removeAttribute("src");
+      this.fadeDeck.load();
+      this.fadeDeck.muted = false;
+      this.fadeDeck.volume = this.audio.volume;
+    } catch (_) {}
   }
 
   /**
@@ -501,6 +530,7 @@ class AudioEngine {
     try {
       this.stopFadeDeck();
       const srcToClone = this.audio.src;
+      this.fadeDeck.muted = false;
       this.fadeDeck.src = srcToClone;
       this.fadeDeck.volume = this.audio.volume;
       this.fadeDeck.playbackRate = this.audio.playbackRate || 1.0;

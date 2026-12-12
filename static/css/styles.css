@@ -3871,6 +3871,48 @@ select:focus-visible,
   white-space: nowrap;
 }
 
+.job-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.track-row.drag-over {
+  outline: 2px dashed rgba(var(--accent-rgb), 0.85);
+  background: rgba(var(--accent-rgb), 0.14);
+}
+
+.karaoke-toggle-btn {
+  margin-left: auto;
+  padding: 5px 11px !important;
+  font-size: 0.75rem !important;
+}
+
+.fullscreen-player.fs-karaoke-mode .fs-mode-tabs {
+  margin-bottom: 6px;
+}
+
+.fullscreen-player.fs-karaoke-mode .fs-extra-pane {
+  max-width: 820px;
+}
+
+.fullscreen-player.fs-karaoke-mode .lyric-line {
+  font-size: clamp(1.3rem, 3vw, 2.05rem);
+  text-align: center;
+  padding: 12px 14px;
+}
+
+.fullscreen-player.fs-karaoke-mode .lyric-line.active {
+  font-size: clamp(1.55rem, 3.6vw, 2.4rem);
+  transform: scale(1.03);
+}
+
+.fullscreen-player.fs-karaoke-mode .lyric-plain {
+  font-size: 1.15rem;
+  text-align: center;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

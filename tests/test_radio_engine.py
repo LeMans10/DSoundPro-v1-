@@ -1040,6 +1040,60 @@ class TestRadioEngine(unittest.TestCase):
             self.assertEqual(msnap["pinned_sources"][0]["youtube_id"], "Yhwal9i1uyw")
             mdb.close()
 
+    def test_block3_definitive_features(self) -> None:
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        # 1. Desktop Smart Playlists + Metadata Editor
+        t_a = _mk_track("dz_sm_1", "Arctic Monkeys", "Do I Wanna Know?")
+        self.db.record_play(t_a)
+        self.db.record_play(t_a)
+        self.db.toggle_like(t_a)
+        smarts = self.db.get_smart_playlists()
+        self.assertEqual(len(smarts), 4)
+        self.assertTrue(any(sp["id"] == "smart-top-month" and len(sp["tracks"]) >= 1 for sp in smarts))
+
+        updated_meta = self.db.update_track_metadata("dz_sm_1", "Do I Wanna Know (Edited)", "Arctic Monkeys AM", "AM Deluxe")
+        self.assertEqual(updated_meta["title"], "Do I Wanna Know (Edited)")
+        self.assertEqual(updated_meta["album"], "AM Deluxe")
+
+        # 2. FastAPI endpoints: /api/smart-playlists, /api/playlists/{id}/tracks/batch, /api/tracks/{id}/metadata, /api/downloads/job/{id}
+        pl = self.db.create_playlist("Queue Save", "")
+        t_b = _mk_track("dz_sm_2", "Muse", "Hysteria")
+        with patch.object(server, "db", self.db), patch.object(server, "engine", self.engine):
+            client = TestClient(server.app)
+            r_sm = client.get("/api/smart-playlists")
+            self.assertEqual(r_sm.status_code, 200)
+            self.assertEqual(len(r_sm.json()["smart_playlists"]), 4)
+
+            r_batch = client.post(f"/api/playlists/{pl['id']}/tracks/batch", json={"tracks": [t_a, t_b]})
+            self.assertEqual(r_batch.status_code, 200)
+            self.assertEqual(r_batch.json()["added_count"], 2)
+            self.assertEqual(len(r_batch.json()["playlist"]["tracks"]), 2)
+
+            r_meta = client.put(f"/api/tracks/{t_a['id']}/metadata", json={"title": "Edited 2", "artist": "AM", "album": "AM"})
+            self.assertEqual(r_meta.status_code, 200)
+            self.assertEqual(r_meta.json()["track"]["title"], "Edited 2")
+
+            server.downloader.jobs["dz_err_job"] = {"track_id": "dz_err_job", "status": "error", "progress": 10}
+            r_del_job = client.delete("/api/downloads/job/dz_err_job")
+            self.assertEqual(r_del_job.status_code, 200)
+            self.assertTrue(r_del_job.json()["dismissed"])
+            self.assertIsNone(server.downloader.get_job("dz_err_job"))
+
+        # 3. Android MobileDB parity for get_smart_playlists & update_track_metadata
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            mdb = mobile_backend.MobileDB(Path(tmpdir) / "mob_b3.db")
+            mdb.record_play(t_a)
+            mdb.toggle_like(t_a)
+            ms = mdb.get_smart_playlists()
+            self.assertEqual(len(ms), 4)
+            m_up = mdb.update_track_metadata(t_a["id"], "Mob Title", "Mob Artist", "Mob Album")
+            self.assertEqual(m_up["title"], "Mob Title")
+            mdb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

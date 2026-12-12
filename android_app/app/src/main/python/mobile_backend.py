@@ -951,6 +951,28 @@ class MobileDB:
             )
             c.execute("UPDATE tracks SET youtube_id = ?, updated_at = ? WHERE id = ?", (ytid, now, tid))
 
+    def update_track_metadata(self, tid: str, title: str, artist: str, album: str = "") -> dict[str, Any] | None:
+        now = time.time()
+        ct = (title or "").strip()[:160]
+        ca = (artist or "").strip()[:160]
+        cal = (album or "").strip()[:160]
+        with _DB_LOCK, self._conn() as c:
+            if not c.execute("SELECT 1 FROM tracks WHERE id = ?", (tid,)).fetchone():
+                return None
+            c.execute(
+                """
+                UPDATE tracks SET
+                    title = CASE WHEN ? != '' THEN ? ELSE title END,
+                    artist = CASE WHEN ? != '' THEN ? ELSE artist END,
+                    album = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (ct, ct, ca, ca, cal, now, tid),
+            )
+            row = c.execute("SELECT * FROM tracks WHERE id = ?", (tid,)).fetchone()
+            return self._row_to_track(row, self.get_liked_ids()) if row else None
+
     def mark_downloaded(self, tid: str, path: str, fmt: str, size: int) -> None:
         with _DB_LOCK, self._conn() as c:
             c.execute(
@@ -1143,6 +1165,45 @@ class MobileDB:
             "top_artists": [{"artist": r["artist"], "plays": int(r["plays"] or 0), "cover_url": r["cover_url"] or ""} for r in top_art],
             "top_tracks": top_tracks,
         }
+
+    def get_smart_playlists(self) -> list[dict[str, Any]]:
+        now = time.time()
+        month_ago = now - 30 * 86400
+        two_weeks_ago = now - 14 * 86400
+        with _DB_LOCK, self._conn() as c:
+            lk = self.get_liked_ids()
+            top_month_rows = c.execute(
+                """
+                SELECT t.*, COUNT(*) AS recent_plays FROM play_history ph
+                INNER JOIN tracks t ON t.id = ph.track_id
+                WHERE ph.played_at >= ? GROUP BY ph.track_id
+                ORDER BY recent_plays DESC, MAX(ph.played_at) DESC LIMIT 30
+                """,
+                (month_ago,),
+            ).fetchall()
+            forgotten_rows = c.execute(
+                """
+                SELECT t.*, MAX(ph.played_at) AS last_played FROM likes l
+                INNER JOIN tracks t ON t.id = l.track_id
+                LEFT JOIN play_history ph ON ph.track_id = t.id
+                GROUP BY t.id HAVING last_played IS NULL OR last_played < ?
+                ORDER BY l.liked_at DESC LIMIT 30
+                """,
+                (two_weeks_ago,),
+            ).fetchall()
+            offline_rows = c.execute(
+                "SELECT * FROM tracks WHERE is_downloaded = 1 OR is_local_import = 1 ORDER BY updated_at DESC LIMIT 100"
+            ).fetchall()
+            disc_rows = c.execute(
+                "SELECT * FROM tracks WHERE play_count BETWEEN 1 AND 2 ORDER BY created_at DESC LIMIT 25"
+            ).fetchall()
+        offline = [t for t in (self._row_to_track(r, lk) for r in offline_rows) if t.get("has_local_file") or t.get("is_downloaded")]
+        return [
+            {"id": "smart-top-month", "name": "Favoritas del Mes", "subtitle": "Tus más escuchadas de los últimos 30 días", "icon": "fa-fire", "gradient": "linear-gradient(135deg, #f97316 0%, #9a3412 100%)", "tracks": [self._row_to_track(r, lk) for r in top_month_rows]},
+            {"id": "smart-forgotten", "name": "Olvidadas que te encantaban", "subtitle": "Me Gusta que no suenan hace semanas", "icon": "fa-clock-rotate-left", "gradient": "linear-gradient(135deg, #8b5cf6 0%, #3b0764 100%)", "tracks": [self._row_to_track(r, lk) for r in forgotten_rows]},
+            {"id": "smart-offline", "name": "Listo para Viaje (Offline)", "subtitle": "Descargas e importaciones sin internet", "icon": "fa-plane-departure", "gradient": "linear-gradient(135deg, #10b981 0%, #064e3b 100%)", "tracks": offline},
+            {"id": "smart-discoveries", "name": "Descubrimientos Recientes", "subtitle": "Joyas nuevas en tu historial", "icon": "fa-compass", "gradient": "linear-gradient(135deg, #2b59ff 0%, #172554 100%)", "tracks": [self._row_to_track(r, lk) for r in disc_rows]},
+        ]
 
     def create_playlist(self, name: str, desc: str = "") -> dict[str, Any]:
         pid = f"pl-{uuid.uuid4().hex[:10]}"
@@ -1775,6 +1836,8 @@ class MobileAppState:
             return {"tracks": [], "artists": [], "query": ""}
         if mode == "youtube" or q.startswith("http://") or q.startswith("https://"):
             return {"tracks": self.db.enrich(self.yt_search(q)), "artists": [], "query": q, "mode": "youtube"}
+        if mode == "lyrics":
+            return self._search_by_lyrics(q)
         tracks, artists = [], []
         try:
             r = self.session.get("https://api.deezer.com/search/track", params={"q": q, "limit": 24}, timeout=10)
@@ -1789,6 +1852,42 @@ class MobileAppState:
         if not tracks:
             tracks = self.yt_search(q, 10)
         return {"tracks": self.db.enrich(tracks), "artists": artists, "query": q, "mode": "catalog"}
+
+    def _search_by_lyrics(self, query: str, limit: int = 10) -> dict[str, Any]:
+        try:
+            r = self.session.get("https://lrclib.net/api/search", params={"q": query}, timeout=9)
+            items = r.json() if r.status_code == 200 else []
+        except Exception:
+            items = []
+        cands, seen = [], set()
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict):
+                continue
+            tn, ta = str(it.get("trackName") or "").strip(), str(it.get("artistName") or "").strip()
+            if not tn:
+                continue
+            key = f"{_norm_match_text(ta)}::{_norm_match_text(tn)}"
+            if key in seen:
+                continue
+            seen.add(key)
+            cands.append({"title": tn, "artist": ta, "album": str(it.get("albumName") or ""), "duration": int(it.get("duration") or 0)})
+            if len(cands) >= limit:
+                break
+
+        def _res(c: dict[str, Any]) -> dict[str, Any]:
+            q = f"{c['artist']} {c['title']}".strip()
+            dz = self._dz_get("/search/track", {"q": q, "limit": 2})
+            if dz and dz.get("data"):
+                return self._norm_dz(dz["data"][0])
+            dig = hashlib.sha1(q.encode("utf-8", errors="ignore")).hexdigest()[:12]
+            return {"id": f"lrc_{dig}", "title": c["title"], "artist": c["artist"] or "Artista", "album": c["album"], "duration": c["duration"], "cover_url": "", "source": "online", "youtube_id": "", "preview_url": ""}
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            tracks = list(pool.map(_res, cands)) if cands else []
+        if not tracks:
+            fb = self._dz_get("/search/track", {"q": query, "limit": 8})
+            tracks = [self._norm_dz(x) for x in ((fb or {}).get("data") or [])]
+        return {"tracks": self.db.enrich(tracks), "artists": [], "query": query, "mode": "lyrics"}
 
     def _dz_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
         try:
@@ -2973,6 +3072,8 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_json({"recently_played": APP.db.get_recent(30), "most_played": APP.db.get_most_played(16)})
         if path == "/api/playlists":
             return self._send_json({"playlists": APP.db.list_playlists()})
+        if path == "/api/smart-playlists":
+            return self._send_json({"smart_playlists": APP.db.get_smart_playlists()})
         if path.startswith("/api/playlists/"):
             pid = unquote(path[len("/api/playlists/"):])
             pl = APP.db.get_playlist(pid)
@@ -3412,6 +3513,15 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_json({"track_id": body.get("id"), "is_liked": APP.db.toggle_like(body)})
         if path == "/api/playlists":
             return self._send_json({"playlist": APP.db.create_playlist(body.get("name", "Playlist"), body.get("description", ""))})
+        if path.startswith("/api/playlists/") and path.endswith("/tracks/batch"):
+            pid = unquote(path[len("/api/playlists/"):-len("/tracks/batch")])
+            raw_tracks = body.get("tracks") or []
+            if not raw_tracks:
+                return self._send_json({"detail": "Lista vacía"}, 400)
+            pl = APP.db.add_playlist_tracks_batch(pid, raw_tracks[:300])
+            if not pl:
+                return self._send_json({"detail": "No encontrada"}, 404)
+            return self._send_json({"playlist": pl, "added_count": len(raw_tracks[:300])})
         if path.startswith("/api/playlists/") and path.endswith("/tracks"):
             pid = unquote(path[len("/api/playlists/"):-len("/tracks")])
             pl = APP.db.add_playlist_track(pid, body)
@@ -3440,6 +3550,13 @@ class DSoundHandler(BaseHTTPRequestHandler):
         if path == "/api/downloads/start":
             job = APP.start_download(body.get("track") or {})
             return self._send_json({"job": job})
+        if path.startswith("/api/downloads/retry/"):
+            tid = unquote(path[len("/api/downloads/retry/"):])
+            tr = APP.db.get_track(tid)
+            if not tr:
+                return self._send_json({"detail": "Canción no encontrada"}, 404)
+            APP.jobs.pop(tid, None)
+            return self._send_json({"job": APP.start_download(tr)})
         if path == "/api/downloads/open-folder":
             if APP.bridge is not None:
                 APP.bridge.showToast("Tus descargas están en Música/DSoundPro")
@@ -3486,6 +3603,10 @@ class DSoundHandler(BaseHTTPRequestHandler):
             pid = unquote(path[len("/api/profiles/"):])
             up = APP.db.update_profile(pid, body.get("name", ""), body.get("avatar_color", ""))
             return self._send_json({"profile": up, "profiles": APP.db.list_profiles()}) if up else self._send_json({"detail": "No encontrado"}, 404)
+        if path.startswith("/api/tracks/") and path.endswith("/metadata"):
+            tid = unquote(path[len("/api/tracks/"):-len("/metadata")])
+            up = APP.db.update_track_metadata(tid, body.get("title", ""), body.get("artist", ""), body.get("album", ""))
+            return self._send_json({"track": up}) if up else self._send_json({"detail": "No encontrada"}, 404)
         self._send_json({"detail": "Not found"}, 404)
 
     def do_DELETE(self) -> None:
@@ -3509,6 +3630,13 @@ class DSoundHandler(BaseHTTPRequestHandler):
                 return self._send_json({"detail": "No encontrado"}, 404)
             APP.invalidate_radio_caches()
             return self._send_json({"deleted": True, "profiles": APP.db.list_profiles(), "settings": APP.db.get_settings()})
+        if path.startswith("/api/downloads/job/"):
+            tid = unquote(path[len("/api/downloads/job/"):])
+            job = APP.jobs.get(tid)
+            if job and job.get("status") in ("queued", "downloading", "converting", "tagging"):
+                return self._send_json({"dismissed": False, "jobs": sorted(APP.jobs.values(), key=lambda j: j.get("started_at", 0), reverse=True)})
+            removed = APP.jobs.pop(tid, None) is not None
+            return self._send_json({"dismissed": removed, "jobs": sorted(APP.jobs.values(), key=lambda j: j.get("started_at", 0), reverse=True)})
         if path.startswith("/api/downloads/"):
             tid = unquote(path[len("/api/downloads/"):])
             t = APP.db.get_track(tid)

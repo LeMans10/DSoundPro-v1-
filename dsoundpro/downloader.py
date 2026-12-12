@@ -40,6 +40,12 @@ class DownloadManager:
     def get_job(self, track_id: str) -> dict[str, Any] | None:
         return self.jobs.get(track_id)
 
+    def dismiss_job(self, track_id: str) -> bool:
+        job = self.jobs.get(track_id)
+        if job and job.get("status") in ("queued", "downloading", "converting", "tagging"):
+            return False
+        return self.jobs.pop(track_id, None) is not None
+
     async def enqueue_download(
         self,
         track: dict[str, Any],

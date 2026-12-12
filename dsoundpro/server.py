@@ -339,6 +339,16 @@ class TrackSelectSourceRequest(BaseModel):
     resolved_title: str = ""
 
 
+class PlaylistBatchTracksRequest(BaseModel):
+    tracks: list[TrackPayload] = Field(..., min_length=1, max_length=300)
+
+
+class TrackMetadataUpdateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    artist: str = Field(..., min_length=1, max_length=160)
+    album: str = Field("", max_length=160)
+
+
 class RadioRequest(BaseModel):
     seed: TrackPayload
     exclude_ids: list[str] = Field(default_factory=list)
@@ -836,6 +846,26 @@ async def api_download_status(track_id: str) -> dict[str, Any]:
     return {"job": job, "track": track}
 
 
+@app.delete("/api/downloads/job/{track_id}")
+async def api_dismiss_download_job(track_id: str) -> dict[str, Any]:
+    removed = downloader.dismiss_job(track_id)
+    return {"dismissed": removed, "jobs": downloader.get_all_jobs()}
+
+
+@app.post("/api/downloads/retry/{track_id}")
+async def api_retry_download_job(track_id: str) -> dict[str, Any]:
+    track = db.get_track(track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Canción no encontrada.")
+    old_job = downloader.get_job(track_id) or {}
+    st = db.get_settings()
+    fmt = old_job.get("format") or st.get("download_format", "mp3")
+    br = old_job.get("bitrate") or st.get("download_bitrate", "320")
+    downloader.dismiss_job(track_id)
+    job = await downloader.enqueue_download(track, fmt=fmt, bitrate=br)
+    return {"job": job}
+
+
 @app.get("/api/downloads/{track_id}/file")
 async def api_download_file(track_id: str):
     """Serve the downloaded MP3/M4A as a browser/mobile attachment for external players."""
@@ -1028,6 +1058,20 @@ async def api_playlist_auto_offline(playlist_id: str, payload: PlaylistOfflineRe
     return {"playlist": pl, "queued_downloads": queued}
 
 
+@app.post("/api/playlists/{playlist_id}/tracks/batch")
+async def api_add_playlist_tracks_batch(playlist_id: str, payload: PlaylistBatchTracksRequest) -> dict[str, Any]:
+    raw_tracks = [t.model_dump() for t in payload.tracks]
+    pl = db.add_tracks_to_playlist_batch(playlist_id, raw_tracks)
+    if not pl:
+        raise HTTPException(status_code=404, detail="Playlist no encontrada.")
+    return {"playlist": pl, "added_count": len(raw_tracks)}
+
+
+@app.get("/api/smart-playlists")
+async def api_smart_playlists() -> dict[str, Any]:
+    return {"smart_playlists": db.get_smart_playlists()}
+
+
 @app.delete("/api/playlists/{playlist_id}/tracks/{track_id}")
 async def api_remove_playlist_track(playlist_id: str, track_id: str) -> dict[str, Any]:
     pl = db.remove_track_from_playlist(playlist_id, track_id)
@@ -1112,6 +1156,14 @@ async def api_select_track_source(payload: TrackSelectSourceRequest) -> dict[str
         "youtube_id": yt_id,
         "resolved_title": payload.resolved_title.strip(),
     }
+
+
+@app.put("/api/tracks/{track_id}/metadata")
+async def api_update_track_metadata(track_id: str, payload: TrackMetadataUpdateRequest) -> dict[str, Any]:
+    updated = db.update_track_metadata(track_id, payload.title, payload.artist, payload.album)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Canción no encontrada.")
+    return {"track": updated}
 
 
 # ------------------------------------------------------------------
@@ -1368,6 +1420,30 @@ async def api_listening_stats() -> dict[str, Any]:
 @app.post("/api/cache/audio/clear")
 async def api_clear_audio_cache() -> dict[str, Any]:
     return _clear_audio_cache()
+
+
+@app.get("/api/system/check-ytdlp")
+async def api_check_ytdlp_update() -> dict[str, Any]:
+    import yt_dlp
+
+    current = getattr(getattr(yt_dlp, "version", None), "__version__", "desconocida")
+    latest = current
+    update_available = False
+    error = ""
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            resp = await client.get("https://pypi.org/pypi/yt-dlp/json")
+            if resp.status_code == 200:
+                latest = str((resp.json().get("info") or {}).get("version") or current)
+                update_available = latest != current and latest > current
+    except Exception as exc:
+        error = str(exc)[:120]
+    return {
+        "current": current,
+        "latest": latest,
+        "update_available": update_available,
+        "error": error,
+    }
 
 
 @app.post("/api/profiles/{profile_id}/switch")

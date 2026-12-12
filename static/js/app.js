@@ -647,6 +647,8 @@ async function renderCurrentView(opts = {}) {
     await renderDownloadsView(main);
   } else if (state.view === "playlist") {
     await renderPlaylistView(main, state.activePlaylistId);
+  } else if (state.view === "smart-playlist") {
+    renderSmartPlaylistView(main, state._activeSmartPlaylist);
   } else if (state.view === "artist") {
     await renderArtistView(main, state.activeArtist);
   } else if (state.view === "album") {
@@ -1005,6 +1007,7 @@ function renderSearchView(container) {
   const modeBar = `
     <div class="sub-tabs" style="margin-bottom:16px">
       <button class="sub-tab ${state.searchMode === "all" ? "active" : ""}" data-search-mode="all">Catálogo HD</button>
+      <button class="sub-tab ${state.searchMode === "lyrics" ? "active" : ""}" data-search-mode="lyrics"><i class="fa-solid fa-microphone-lines" aria-hidden="true"></i> Por Letra</button>
       <button class="sub-tab ${state.searchMode === "youtube" ? "active" : ""}" data-search-mode="youtube">YouTube / URL Directa</button>
     </div>`;
 
@@ -1184,11 +1187,13 @@ async function performSearch(query, mode = state.searchMode) {
 // --- LIBRARY VIEW ---
 async function renderLibraryView(container) {
   await refreshSidebarAndMeta();
-  const histRes = await API.getHistory().catch(() => ({ recently_played: [], most_played: [] }));
-  const statsRes =
-    state.libraryTab === "stats"
-      ? await API.getListeningStats().catch(() => null)
-      : null;
+  const [histRes, statsRes, smartRes] = await Promise.all([
+    API.getHistory().catch(() => ({ recently_played: [], most_played: [] })),
+    state.libraryTab === "stats" ? API.getListeningStats().catch(() => null) : Promise.resolve(null),
+    state.libraryTab === "playlists" ? API.getSmartPlaylists().catch(() => ({ smart_playlists: [] })) : Promise.resolve({ smart_playlists: [] }),
+  ]);
+  const smartPlaylists = smartRes?.smart_playlists || [];
+  smartPlaylists.forEach((sp) => (sp.tracks || []).forEach(registerTrack));
   const recent = histRes.recently_played || [];
   const most = histRes.most_played || [];
   recent.forEach(registerTrack);
@@ -1202,7 +1207,29 @@ async function renderLibraryView(container) {
       ? `<div class="track-list">${state.likedTracks.map((t, i) => renderTrackRow(t, i, "likes")).join("")}</div>`
       : `<div class="empty-state"><p>Aún no tienes canciones en Me Gusta. Toca el corazón en cualquier canción.</p></div>`;
   } else if (state.libraryTab === "playlists") {
+    const smartSectionHtml = smartPlaylists.length
+      ? `
+        <h3 class="section-title" style="font-size:1.05rem;margin-bottom:12px">Playlists Inteligentes (Automáticas)</h3>
+        <div class="cards-grid" style="margin-bottom:26px">
+          ${smartPlaylists
+            .map(
+              (sp, spIdx) => `
+            <div class="media-card smart-pl-card" data-open-smart-pl="${spIdx}">
+              <div class="media-card-art" style="background:${safeGradient(sp.gradient)};display:flex;align-items:center;justify-content:center">
+                <i class="fa-solid ${esc(sp.icon || "fa-wand-magic-sparkles")}" aria-hidden="true" style="font-size:2.3rem;opacity:0.9"></i>
+                <span class="floating-play"><i class="fa-solid fa-play" aria-hidden="true"></i></span>
+              </div>
+              <div class="media-card-title">${esc(sp.name)}</div>
+              <div class="media-card-sub">${(sp.tracks || []).length} canciones • ${esc(sp.subtitle || "")}</div>
+            </div>`
+            )
+            .join("")}
+        </div>
+        <h3 class="section-title" style="font-size:1.05rem;margin-bottom:12px">Tus Playlists</h3>`
+      : "";
+
     bodyHtml = `
+      ${smartSectionHtml}
       <div class="cards-grid">
         <div class="media-card" id="card-create-pl" style="border:1px dashed rgba(var(--accent-rgb),0.5);display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:210px;text-align:center">
           <div style="width:54px;height:54px;border-radius:50%;background:var(--accent-dim);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:1.5rem;margin-bottom:10px"><i class="fa-solid fa-plus" aria-hidden="true"></i></div>
@@ -1312,6 +1339,63 @@ async function renderLibraryView(container) {
   if (newPl) newPl.onclick = openCreatePlaylistModal;
   const cardPl = $("#card-create-pl", container);
   if (cardPl) cardPl.onclick = openCreatePlaylistModal;
+  $$("[data-open-smart-pl]", container).forEach((el) => {
+    el.onclick = () => {
+      const sp = smartPlaylists[Number(el.dataset.openSmartPl)];
+      if (!sp) return;
+      state._activeSmartPlaylist = sp;
+      navigate("smart-playlist");
+    };
+  });
+}
+
+function renderSmartPlaylistView(container, sp) {
+  if (!sp) {
+    navigate("library");
+    return;
+  }
+  const tracks = sp.tracks || [];
+  tracks.forEach(registerTrack);
+  state._tempLists = { smartPl: tracks };
+  container.innerHTML = `
+    <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.32), rgba(18,18,22,0.95))">
+      <div class="view-hero-art" style="background:${safeGradient(sp.gradient)};display:flex;align-items:center;justify-content:center">
+        <i class="fa-solid ${esc(sp.icon || "fa-music")}" aria-hidden="true" style="font-size:3.4rem;color:#fff;opacity:0.92"></i>
+      </div>
+      <div class="view-hero-meta">
+        <span class="hero-kicker">PLAYLIST INTELIGENTE • 100% LOCAL</span>
+        <h1 class="hero-title">${esc(sp.name)}</h1>
+        <p class="hero-desc">${esc(sp.subtitle || "")} • ${tracks.length} canciones</p>
+        <div class="hero-actions">
+          ${tracks.length ? `<button class="pill-btn accent-pill" id="btn-smart-pl-play"><i class="fa-solid fa-play" aria-hidden="true"></i> Reproducir</button>` : ""}
+          ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-smart-pl-save"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Guardar como Playlist</button>` : ""}
+        </div>
+      </div>
+    </div>
+    ${
+      tracks.length
+        ? `<div class="track-list">${tracks.map((t, i) => renderTrackRow(t, i, "smartPl")).join("")}</div>`
+        : `<div class="empty-state"><p>Todavía no hay suficientes pistas aquí. Sigue escuchando música y esta lista se llenará sola.</p></div>`
+    }
+  `;
+  const playBtn = $("#btn-smart-pl-play", container);
+  if (playBtn) playBtn.onclick = () => playTrack(tracks[0], tracks, { sourceLabel: sp.name });
+  const saveBtn = $("#btn-smart-pl-save", container);
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      saveBtn.disabled = true;
+      try {
+        const created = await API.createPlaylist(sp.name, sp.subtitle || "Playlist Inteligente DSoundPro");
+        await API.addTracksBatch(created.playlist.id, tracks.slice(0, 300));
+        await refreshSidebarAndMeta();
+        showToast(`✓ "${sp.name}" guardada en Tus Playlists (${Math.min(tracks.length, 300)})`);
+      } catch (err) {
+        showToast(`Error guardando: ${err.message}`);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+  }
 }
 
 // --- LIKED SONGS VIEW ---
@@ -1634,6 +1718,14 @@ function renderDownloadJobsMarkup(activeJobs) {
             <div style="font-size:0.76rem;color:var(--text-secondary);margin-top:2px">${esc(j.message)} (${j.progress}%)</div>
             <div class="job-progress-bar"><div class="job-progress-fill" style="width:${j.progress}%"></div></div>
           </div>
+          ${
+            j.status === "error"
+              ? `<div class="job-actions">
+                   <button class="icon-btn" data-retry-job="${esc(j.track_id)}" title="Reintentar descarga"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
+                   <button class="icon-btn" data-dismiss-job="${esc(j.track_id)}" title="Descartar aviso"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                 </div>`
+              : ""
+          }
         </div>`
         )
         .join("")}
@@ -2090,6 +2182,13 @@ async function renderSettingsView(container) {
           </div>
           <button class="pill-btn ghost-pill" id="btn-diag-probe"><i class="fa-solid fa-wave-square" aria-hidden="true"></i> Probar conexión</button>
         </div>
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Actualizaciones de motor (yt-dlp)</div>
+            <div class="settings-row-sub" id="diag-ytdlp-status">Comprueba si existe una versión más reciente del extractor en PyPI.</div>
+          </div>
+          <button class="pill-btn ghost-pill" id="btn-check-ytdlp"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Buscar actualización</button>
+        </div>
       </section>
     </div>
   `;
@@ -2365,6 +2464,30 @@ async function renderSettingsView(container) {
     };
   }
 
+  const ytUpBtn = $("#btn-check-ytdlp", container);
+  if (ytUpBtn) {
+    ytUpBtn.onclick = async () => {
+      ytUpBtn.disabled = true;
+      ytUpBtn.textContent = "Consultando...";
+      const stEl = $("#diag-ytdlp-status", container);
+      try {
+        const r = await API.checkYtdlpUpdate();
+        const msg = r.error
+          ? `No se pudo comprobar (${r.error})`
+          : r.update_available
+            ? `Nueva versión disponible: ${r.latest} (actual: ${r.current})`
+            : `✓ Estás al día con yt-dlp ${r.current}`;
+        if (stEl) stEl.textContent = msg;
+        showToast(msg);
+      } catch (err) {
+        if (stEl) stEl.textContent = `No disponible en esta plataforma`;
+      } finally {
+        ytUpBtn.disabled = false;
+        ytUpBtn.innerHTML = `<i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Buscar actualización`;
+      }
+    };
+  }
+
   $$("[data-set-radio-mode]", container).forEach((btn) => {
     btn.onclick = () => {
       state.radio.mode = btn.dataset.setRadioMode;
@@ -2557,8 +2680,9 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
        <button class="icon-btn" data-rm-pl-track="${esc(track.id)}" data-pl-id="${esc(extra.playlistId)}" title="Quitar de la playlist">&times;</button>`
     : "";
 
+  const canDragPlaylist = Boolean(extra.playlistId && extra.playlistLen > 1);
   return `
-    <div class="track-row ${isCurrent ? "playing" : ""}" data-ctx-track="${esc(track.id)}" data-row-idx="${idx + 1}">
+    <div class="track-row ${isCurrent ? "playing" : ""} ${canDragPlaylist ? "pl-draggable-row" : ""}" ${canDragPlaylist ? `draggable="true" data-pl-drag-idx="${idx}" data-pl-drag-id="${esc(extra.playlistId)}"` : ""} data-ctx-track="${esc(track.id)}" data-row-idx="${idx + 1}">
       <div class="track-num">${numCell}</div>
       <div class="track-row-main" data-play-track="${esc(track.id)}" data-list-key="${esc(listKey)}">
         <img class="track-thumb" src="${esc(track.cover_url || FALLBACK_COVER)}" alt="" loading="lazy" />
@@ -3273,7 +3397,7 @@ function bindAudioEvents() {
       API.sendTrackFeedback(state.currentTrack, "complete").catch(() => {});
     }
 
-    // Stream prefetch for next track (~20s before end)
+    // Stream prefetch for next track (~20s before end) + Gapless preload (~12s before end)
     const nextTrack = state.queue[state.queueIndex + 1];
     if (
       !state.isOffline &&
@@ -3285,6 +3409,15 @@ function bindAudioEvents() {
     ) {
       state._playTracker.prefetchedNextId = nextTrack.id;
       API.prefetchTrack(nextTrack).catch(() => {});
+    }
+    if (
+      nextTrack &&
+      !audioEngine.crossfade &&
+      dur > 15 &&
+      dur - cur <= 12 &&
+      state.repeatMode !== "one"
+    ) {
+      audioEngine.preloadNextGapless(`/api/stream/${encodeURIComponent(nextTrack.id)}`);
     }
 
     // True Dual-Deck Overlapping Crossfade (~2.8s before track end)
@@ -3784,11 +3917,9 @@ async function saveCurrentQueueAsPlaylist() {
       state.radio.reason || "Generada automáticamente con DSoundPro"
     );
     const plId = created.playlist.id;
-    for (const t of tracks.slice(0, 25)) {
-      await API.addTrackToPlaylist(plId, t).catch(() => {});
-    }
+    await API.addTracksBatch(plId, tracks.slice(0, 300));
     await refreshSidebarAndMeta();
-    showToast(`✓ Playlist "${defaultName}" guardada (${Math.min(tracks.length, 25)} canciones)`);
+    showToast(`✓ Playlist "${defaultName}" guardada (${Math.min(tracks.length, 300)} canciones)`);
   } catch (err) {
     showToast(`No se pudo guardar la playlist: ${err.message}`);
   }
@@ -3803,12 +3934,21 @@ function renderLyricsInto(container) {
     container.innerHTML = `<div class="loading-splash"><div class="spinner"></div><p>Buscando letra sincronizada...</p></div>`;
     return;
   }
+  const isInFullscreen = Boolean(container.closest("#fullscreen-player"));
+  const karaokeBtn = isInFullscreen
+    ? `<button type="button" class="pill-btn ghost-pill karaoke-toggle-btn ${state.karaokeMode ? "active" : ""}" id="btn-toggle-karaoke">
+         <i class="fa-solid ${state.karaokeMode ? "fa-compress" : "fa-expand"}" aria-hidden="true"></i>
+         <span>${state.karaokeMode ? "Salir Karaoke" : "Modo Karaoke"}</span>
+       </button>`
+    : "";
+
   if (state.lyrics.synced.length) {
     container.innerHTML = `
       <div class="lyrics-container">
         <div class="lyrics-hint-bar">
           <i class="fa-solid fa-microphone-lines" aria-hidden="true"></i>
           <span>Toca cualquier verso para saltar a ese momento</span>
+          ${karaokeBtn}
         </div>
         ${state.lyrics.synced
           .map(
@@ -3822,7 +3962,7 @@ function renderLyricsInto(container) {
     return;
   }
   if (state.lyrics.plain) {
-    container.innerHTML = `<div class="lyric-plain">${esc(state.lyrics.plain)}</div>`;
+    container.innerHTML = `${karaokeBtn ? `<div class="lyrics-hint-bar">${karaokeBtn}</div>` : ""}<div class="lyric-plain">${esc(state.lyrics.plain)}</div>`;
     return;
   }
   container.innerHTML = `<div class="empty-state"><p>No encontramos la letra de "${esc(state.currentTrack.title)}".</p></div>`;
@@ -4232,6 +4372,64 @@ async function openTrackVersionsModal(track) {
   }
 }
 
+function openEditTrackMetadataModal(track) {
+  if (!track) return;
+  openModal(`
+    <div class="modal-header">
+      <h3>Editar Metadatos</h3>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <form id="form-edit-track-meta">
+      <div class="form-field">
+        <label>Título</label>
+        <input type="text" id="meta-track-title" required maxlength="160" value="${esc(track.title || "")}" />
+      </div>
+      <div class="form-field">
+        <label>Artista</label>
+        <input type="text" id="meta-track-artist" required maxlength="160" value="${esc(track.artist || "")}" />
+      </div>
+      <div class="form-field">
+        <label>Álbum (opcional)</label>
+        <input type="text" id="meta-track-album" maxlength="160" value="${esc(track.album || "")}" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+        <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="pill-btn accent-pill" id="btn-save-track-meta">Guardar</button>
+      </div>
+    </form>
+  `);
+  $("#meta-track-title").focus();
+  $("#form-edit-track-meta").onsubmit = async (e) => {
+    e.preventDefault();
+    const title = $("#meta-track-title").value.trim();
+    const artist = $("#meta-track-artist").value.trim();
+    const album = $("#meta-track-album").value.trim();
+    if (!title || !artist) return;
+    const btn = $("#btn-save-track-meta");
+    btn.disabled = true;
+    try {
+      const res = await API.updateTrackMetadata(track.id, title, artist, album);
+      const updated = res?.track || { ...track, title, artist, album };
+      Object.assign(track, updated);
+      registerTrack(updated);
+      if (state.currentTrack && state.currentTrack.id === track.id) {
+        Object.assign(state.currentTrack, updated);
+        updatePlayerMetaUI();
+      }
+      state.queue.forEach((qt) => {
+        if (qt.id === track.id) Object.assign(qt, updated);
+      });
+      closeModal();
+      showToast("✓ Metadatos actualizados");
+      await refreshSidebarAndMeta();
+      renderCurrentView();
+    } catch (err) {
+      btn.disabled = false;
+      showToast(`No se pudo guardar: ${err.message}`);
+    }
+  };
+}
+
 function openWifiSyncModal() {
   openModal(`
     <div class="modal-header">
@@ -4427,6 +4625,7 @@ function showContextMenu(track, x, y) {
     <button class="ctx-item" data-ctx-act="playlist"><i class="fa-solid fa-music fa-fw" aria-hidden="true"></i><span>Añadir a Playlist...</span></button>
     <div class="ctx-divider"></div>
     <button class="ctx-item" data-ctx-act="versions"><i class="fa-solid fa-code-branch fa-fw" aria-hidden="true"></i><span>Versiones alternativas / Audio</span></button>
+    ${isLocal ? `<button class="ctx-item" data-ctx-act="edit-meta"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i><span>Editar metadatos</span></button>` : ""}
     <button class="ctx-item" data-ctx-act="download"><i class="fa-solid fa-download fa-fw" aria-hidden="true"></i><span>${isLocal ? "Guardar archivo MP3 en dispositivo" : "Descargar MP3 (Universal)"}</span></button>
     <button class="ctx-item" data-ctx-act="artist"><i class="fa-solid fa-microphone-lines fa-fw" aria-hidden="true"></i><span>Ver más de ${esc(track.artist)}</span></button>
   `;
@@ -4453,6 +4652,7 @@ function showContextMenu(track, x, y) {
     else if (act === "like") toggleLikeTrack(track);
     else if (act === "playlist") openAddToPlaylistModal(track);
     else if (act === "versions") openTrackVersionsModal(track);
+    else if (act === "edit-meta") openEditTrackMetadataModal(track);
     else if (act === "download") {
       if (isLocal) triggerDeviceFileSave(track.id);
       else startTrackDownload(track);
@@ -5465,36 +5665,110 @@ function bindGlobalEvents() {
     }
   });
 
-  // Queue drag-and-drop reordering
+  // Queue + Playlist drag-and-drop reordering & Block 3 helpers
   document.addEventListener("dragstart", (e) => {
-    const row = e.target.closest(".queue-item-row[data-q-idx]");
-    if (!row) return;
-    state.dragQueueIdx = Number(row.dataset.qIdx);
-    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+    const qRow = e.target.closest(".queue-item-row[data-q-idx]");
+    if (qRow) {
+      state.dragQueueIdx = Number(qRow.dataset.qIdx);
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      return;
+    }
+    const pRow = e.target.closest(".pl-draggable-row[data-pl-drag-idx]");
+    if (pRow) {
+      state.dragPlaylistIdx = Number(pRow.dataset.plDragIdx);
+      state.dragPlaylistId = pRow.dataset.plDragId || "";
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+    }
   });
   document.addEventListener("dragover", (e) => {
-    const row = e.target.closest(".queue-item-row[data-q-idx]");
-    if (!row || state.dragQueueIdx === null) return;
-    e.preventDefault();
-    row.classList.add("drag-over");
+    const qRow = e.target.closest(".queue-item-row[data-q-idx]");
+    if (qRow && state.dragQueueIdx !== null) {
+      e.preventDefault();
+      qRow.classList.add("drag-over");
+      return;
+    }
+    const pRow = e.target.closest(".pl-draggable-row[data-pl-drag-idx]");
+    if (pRow && state.dragPlaylistIdx !== null && pRow.dataset.plDragId === state.dragPlaylistId) {
+      e.preventDefault();
+      pRow.classList.add("drag-over");
+    }
   });
   document.addEventListener("dragleave", (e) => {
-    const row = e.target.closest(".queue-item-row[data-q-idx]");
-    if (row) row.classList.remove("drag-over");
+    const qRow = e.target.closest(".queue-item-row[data-q-idx]");
+    if (qRow) qRow.classList.remove("drag-over");
+    const pRow = e.target.closest(".pl-draggable-row[data-pl-drag-idx]");
+    if (pRow) pRow.classList.remove("drag-over");
   });
-  document.addEventListener("drop", (e) => {
-    const row = e.target.closest(".queue-item-row[data-q-idx]");
-    if (!row || state.dragQueueIdx === null) return;
-    e.preventDefault();
-    row.classList.remove("drag-over");
-    const targetIdx = Number(row.dataset.qIdx);
-    const fromIdx = state.dragQueueIdx;
-    state.dragQueueIdx = null;
-    moveQueueItem(fromIdx, targetIdx);
+  document.addEventListener("drop", async (e) => {
+    const qRow = e.target.closest(".queue-item-row[data-q-idx]");
+    if (qRow && state.dragQueueIdx !== null) {
+      e.preventDefault();
+      qRow.classList.remove("drag-over");
+      const targetIdx = Number(qRow.dataset.qIdx);
+      const fromIdx = state.dragQueueIdx;
+      state.dragQueueIdx = null;
+      moveQueueItem(fromIdx, targetIdx);
+      return;
+    }
+    const pRow = e.target.closest(".pl-draggable-row[data-pl-drag-idx]");
+    if (pRow && state.dragPlaylistIdx !== null && pRow.dataset.plDragId === state.dragPlaylistId) {
+      e.preventDefault();
+      pRow.classList.remove("drag-over");
+      const fromIdx = state.dragPlaylistIdx;
+      const toIdx = Number(pRow.dataset.plDragIdx);
+      const plId = state.dragPlaylistId;
+      state.dragPlaylistIdx = null;
+      state.dragPlaylistId = "";
+      if (fromIdx === toIdx || !plId) return;
+      const list = state._tempLists?.playlist;
+      if (!Array.isArray(list) || !list.length) return;
+      const ids = list.map((t) => t.id);
+      const [moved] = ids.splice(fromIdx, 1);
+      ids.splice(toIdx, 0, moved);
+      await API.reorderPlaylist(plId, ids).catch(() => {});
+      if (state.view === "playlist") await renderCurrentView();
+    }
   });
   document.addEventListener("dragend", () => {
     state.dragQueueIdx = null;
-    $$(".queue-item-row.drag-over").forEach((r) => r.classList.remove("drag-over"));
+    state.dragPlaylistIdx = null;
+    state.dragPlaylistId = "";
+    $$(".queue-item-row.drag-over, .pl-draggable-row.drag-over").forEach((r) => r.classList.remove("drag-over"));
+  });
+
+  document.addEventListener("click", async (e) => {
+    const karaokeBtn = e.target.closest("#btn-toggle-karaoke");
+    if (karaokeBtn) {
+      state.karaokeMode = !state.karaokeMode;
+      const fs = $("#fullscreen-player");
+      if (fs) fs.classList.toggle("fs-karaoke-mode", state.karaokeMode);
+      triggerHaptic("tap");
+      renderFsExtraIfOpen();
+      return;
+    }
+    const retryBtn = e.target.closest("[data-retry-job]");
+    if (retryBtn) {
+      const tid = retryBtn.dataset.retryJob;
+      try {
+        await API.retryDownloadJob(tid);
+        showToast("Reintentando descarga...");
+        startDownloadPoller();
+        if (state.view === "downloads") renderCurrentView();
+      } catch (err) {
+        showToast(`Error: ${err.message}`);
+      }
+      return;
+    }
+    const dismissBtn = e.target.closest("[data-dismiss-job]");
+    if (dismissBtn) {
+      const tid = dismissBtn.dataset.dismissJob;
+      try {
+        const res = await API.deleteDownloadJob(tid);
+        state.downloadJobs = res.jobs || [];
+        updateDownloadBadge();
+        if (state.view === "downloads") renderCurrentView();
+      } catch (_) {}
+    }
   });
 
   // EQ band sliders (input event delegation + debounced DB persistence)

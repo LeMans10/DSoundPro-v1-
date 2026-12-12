@@ -486,6 +486,31 @@ class Database:
                 (youtube_id, now, track_id),
             )
 
+    def update_track_metadata(
+        self, track_id: str, title: str, artist: str, album: str = ""
+    ) -> dict[str, Any] | None:
+        now = time.time()
+        clean_title = (title or "").strip()[:160]
+        clean_artist = (artist or "").strip()[:160]
+        clean_album = (album or "").strip()[:160]
+        with _DB_LOCK, self._connect() as conn:
+            row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                """
+                UPDATE tracks SET
+                    title = CASE WHEN ? != '' THEN ? ELSE title END,
+                    artist = CASE WHEN ? != '' THEN ? ELSE artist END,
+                    album = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (clean_title, clean_title, clean_artist, clean_artist, clean_album, now, track_id),
+            )
+            updated = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+            return self._row_to_track(updated, self.get_liked_ids()) if updated else None
+
     def mark_track_downloaded(
         self, track_id: str, local_path: str, file_format: str, file_size: int
     ) -> dict[str, Any] | None:
@@ -788,6 +813,102 @@ class Database:
             ],
             "top_tracks": top_tracks,
         }
+
+    def get_smart_playlists(self) -> list[dict[str, Any]]:
+        """Generate dynamic local smart playlists (Top of the Month, Forgotten Favorites, Offline, Discoveries)."""
+        now = time.time()
+        month_ago = now - 30 * 86400
+        two_weeks_ago = now - 14 * 86400
+        with _DB_LOCK, self._connect() as conn:
+            liked_ids = {r["track_id"] for r in conn.execute("SELECT track_id FROM likes").fetchall()}
+
+            top_month_rows = conn.execute(
+                """
+                SELECT t.*, COUNT(*) AS recent_plays
+                FROM play_history ph
+                INNER JOIN tracks t ON t.id = ph.track_id
+                WHERE ph.played_at >= ?
+                GROUP BY ph.track_id
+                ORDER BY recent_plays DESC, MAX(ph.played_at) DESC
+                LIMIT 30
+                """,
+                (month_ago,),
+            ).fetchall()
+
+            forgotten_rows = conn.execute(
+                """
+                SELECT t.*, MAX(ph.played_at) AS last_played
+                FROM likes l
+                INNER JOIN tracks t ON t.id = l.track_id
+                LEFT JOIN play_history ph ON ph.track_id = t.id
+                GROUP BY t.id
+                HAVING last_played IS NULL OR last_played < ?
+                ORDER BY l.liked_at DESC
+                LIMIT 30
+                """,
+                (two_weeks_ago,),
+            ).fetchall()
+
+            offline_rows = conn.execute(
+                """
+                SELECT * FROM tracks
+                WHERE is_downloaded = 1 OR is_local_import = 1
+                ORDER BY updated_at DESC
+                LIMIT 100
+                """
+            ).fetchall()
+
+            disc_rows = conn.execute(
+                """
+                SELECT * FROM tracks
+                WHERE play_count BETWEEN 1 AND 2
+                ORDER BY created_at DESC
+                LIMIT 25
+                """
+            ).fetchall()
+
+        top_month = [self._row_to_track(r, liked_ids) for r in top_month_rows]
+        forgotten = [self._row_to_track(r, liked_ids) for r in forgotten_rows]
+        offline = [
+            t for t in (self._row_to_track(r, liked_ids) for r in offline_rows)
+            if t.get("has_local_file") or t.get("is_downloaded")
+        ]
+        discoveries = [self._row_to_track(r, liked_ids) for r in disc_rows]
+
+        return [
+            {
+                "id": "smart-top-month",
+                "name": "Favoritas del Mes",
+                "subtitle": "Tus más escuchadas de los últimos 30 días",
+                "icon": "fa-fire",
+                "gradient": "linear-gradient(135deg, #f97316 0%, #9a3412 100%)",
+                "tracks": top_month,
+            },
+            {
+                "id": "smart-forgotten",
+                "name": "Olvidadas que te encantaban",
+                "subtitle": "Me Gusta que no suenan hace semanas",
+                "icon": "fa-clock-rotate-left",
+                "gradient": "linear-gradient(135deg, #8b5cf6 0%, #3b0764 100%)",
+                "tracks": forgotten,
+            },
+            {
+                "id": "smart-offline",
+                "name": "Listo para Viaje (Offline)",
+                "subtitle": "Descargas e importaciones sin internet",
+                "icon": "fa-plane-departure",
+                "gradient": "linear-gradient(135deg, #10b981 0%, #064e3b 100%)",
+                "tracks": offline,
+            },
+            {
+                "id": "smart-discoveries",
+                "name": "Descubrimientos Recientes",
+                "subtitle": "Joyas nuevas en tu historial",
+                "icon": "fa-compass",
+                "gradient": "linear-gradient(135deg, #2b59ff 0%, #172554 100%)",
+                "tracks": discoveries,
+            },
+        ]
 
     def update_playlist(self, playlist_id: str, name: str, description: str) -> dict[str, Any] | None:
         now = time.time()

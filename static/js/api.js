@@ -229,6 +229,41 @@ const API = {
     });
   },
 
+  addTracksBatch(playlistId, tracks) {
+    return this.request(`/api/playlists/${encodeURIComponent(playlistId)}/tracks/batch`, {
+      method: "POST",
+      timeoutMs: 60000,
+      body: JSON.stringify({ tracks: (tracks || []).map((t) => this.cleanTrack(t)) }),
+    });
+  },
+
+  getSmartPlaylists() {
+    return this.request("/api/smart-playlists");
+  },
+
+  updateTrackMetadata(trackId, title, artist, album = "") {
+    return this.request(`/api/tracks/${encodeURIComponent(trackId)}/metadata`, {
+      method: "PUT",
+      body: JSON.stringify({ title, artist, album }),
+    });
+  },
+
+  deleteDownloadJob(trackId) {
+    return this.request(`/api/downloads/job/${encodeURIComponent(trackId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  retryDownloadJob(trackId) {
+    return this.request(`/api/downloads/retry/${encodeURIComponent(trackId)}`, {
+      method: "POST",
+    });
+  },
+
+  checkYtdlpUpdate() {
+    return this.request("/api/system/check-ytdlp", { timeoutMs: 10000 });
+  },
+
   importYoutubePlaylist(url, name = "") {
     return this.request("/api/playlists/import-url", {
       method: "POST",

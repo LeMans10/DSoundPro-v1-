@@ -659,6 +659,9 @@ class MusicEngine:
                 "mode": "youtube",
             }
 
+        if mode == "lyrics":
+            return await self._search_by_lyrics(q, limit=min(limit, 12))
+
         # Fast catalog search via Deezer (tracks + artists in parallel)
         dz_tracks_task = self._deezer_get("/search/track", {"q": q, "limit": limit})
         dz_artists_task = self._deezer_get("/search/artist", {"q": q, "limit": 8})
@@ -692,6 +695,75 @@ class MusicEngine:
             "artists": artists,
             "query": q,
             "mode": "catalog",
+        }
+
+    async def _search_by_lyrics(self, query: str, limit: int = 10) -> dict[str, Any]:
+        """Search songs matching a lyric snippet via LRCLIB and resolve metadata on Deezer/iTunes."""
+        try:
+            resp = await self._http.get(
+                "https://lrclib.net/api/search",
+                params={"q": query},
+                timeout=9.0,
+            )
+            items = resp.json() if resp.status_code == 200 else []
+        except Exception:
+            items = []
+
+        candidates: list[dict[str, str]] = []
+        seen_keys: set[str] = set()
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict):
+                continue
+            tn = str(it.get("trackName") or "").strip()
+            ta = str(it.get("artistName") or "").strip()
+            if not tn:
+                continue
+            key = f"{_norm_match_text(ta)}::{_norm_match_text(tn)}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            candidates.append({
+                "title": tn,
+                "artist": ta,
+                "album": str(it.get("albumName") or ""),
+                "duration": str(int(it.get("duration") or 0)),
+            })
+            if len(candidates) >= limit:
+                break
+
+        sem = asyncio.Semaphore(6)
+
+        async def _resolve_cand(c: dict[str, str]) -> dict[str, Any]:
+            q = f"{c['artist']} {c['title']}".strip()
+            async with sem:
+                try:
+                    dz = await self._deezer_get("/search/track", {"q": q, "limit": 2})
+                    if dz and dz.get("data"):
+                        return self._normalize_deezer_track(dz["data"][0])
+                except Exception:
+                    pass
+                return {
+                    "id": _make_track_id("lrc", q),
+                    "title": c["title"],
+                    "artist": c["artist"] or "Artista",
+                    "album": c["album"],
+                    "duration": int(c["duration"] or 0),
+                    "cover_url": "",
+                    "source": "online",
+                    "youtube_id": "",
+                    "preview_url": "",
+                }
+
+        resolved = await asyncio.gather(*[_resolve_cand(c) for c in candidates]) if candidates else []
+        tracks = list(resolved)
+        if not tracks:
+            fallback = await self._deezer_get("/search/track", {"q": query, "limit": 8})
+            tracks = [self._normalize_deezer_track(x) for x in ((fallback or {}).get("data") or [])]
+        return {
+            "tracks": self.db.enrich_tracks_with_flags(tracks),
+            "artists": [],
+            "query": query,
+            "mode": "lyrics",
         }
 
     async def get_home_feed(self) -> dict[str, Any]:

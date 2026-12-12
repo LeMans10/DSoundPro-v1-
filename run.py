@@ -251,6 +251,7 @@ def start_windows_system_tray(
             ID_OPEN = 1001
             ID_TOGGLE_CONSOLE = 1002
             ID_EXIT = 1003
+            ID_OPEN_DOWNLOADS = 1004
 
             console_hwnd = kernel32.GetConsoleWindow()
             console_visible = [True]
@@ -270,6 +271,7 @@ def start_windows_system_tray(
                     if ev == WM_RBUTTONUP:
                         hmenu = user32.CreatePopupMenu()
                         user32.AppendMenuW(hmenu, MF_STRING, ID_OPEN, "Abrir DSoundPro")
+                        user32.AppendMenuW(hmenu, MF_STRING, ID_OPEN_DOWNLOADS, "Abrir carpeta de descargas")
                         if console_hwnd:
                             lbl = "Ocultar consola" if console_visible[0] else "Mostrar consola"
                             user32.AppendMenuW(hmenu, MF_STRING, ID_TOGGLE_CONSOLE, lbl)
@@ -284,6 +286,12 @@ def start_windows_system_tray(
                         user32.DestroyMenu(hmenu)
                         if cmd == ID_OPEN:
                             threading.Thread(target=open_desktop_window, args=(url, 0.0), daemon=True).start()
+                        elif cmd == ID_OPEN_DOWNLOADS:
+                            try:
+                                DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+                                os.startfile(str(DOWNLOADS_DIR))
+                            except Exception:
+                                pass
                         elif cmd == ID_TOGGLE_CONSOLE and console_hwnd:
                             if console_visible[0]:
                                 user32.ShowWindow(console_hwnd, SW_HIDE)
