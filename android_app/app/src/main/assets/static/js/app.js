@@ -1425,11 +1425,14 @@ async function renderLikedView(container) {
       ${state.likedTracks.length ? renderCollectionToolbar("likes") : ""}
       ${
         shown.length
-          ? `<div class="track-list">${shown.map((t, i) => renderTrackRow(t, i, "likes")).join("")}</div>`
+          ? `<div class="track-list" id="likes-track-list"></div>`
           : `<div class="empty-state"><p>${state.likedTracks.length ? "Ninguna canción coincide con tu filtro." : "Marca canciones con ♥ y aparecerán aquí al instante."}</p></div>`
       }
     `;
 
+    if (shown.length) {
+      renderProgressiveTrackList($("#likes-track-list", container), shown, "likes");
+    }
     bindCollectionToolbar(container, "likes", drawLikes);
     $("#btn-play-likes", container).onclick = () => {
       if (shown.length) playTrack(shown[0], shown, { sourceLabel: "Tus Me Gusta" });
@@ -1494,14 +1497,7 @@ async function renderPlaylistView(container, playlistId) {
       ${tracks.length ? renderCollectionToolbar("playlist") : ""}
       ${
         shown.length
-          ? `<div class="track-list">${shown
-              .map((t, i) =>
-                renderTrackRow(t, i, "playlist", {
-                  playlistId: pl.id,
-                  playlistLen: isDefaultOrder ? shown.length : 0,
-                })
-              )
-              .join("")}</div>`
+          ? `<div class="track-list" id="playlist-track-list"></div>`
           : `<div class="empty-state">
                <p>${tracks.length ? "Ninguna canción coincide con tu filtro." : "Esta playlist aún está vacía. Busca canciones y pulsa <strong>⋯ → Añadir a playlist</strong>."}</p>
                ${tracks.length ? "" : `<button class="pill-btn accent-pill" onclick="navigate('search')">Buscar música</button>`}
@@ -1509,6 +1505,12 @@ async function renderPlaylistView(container, playlistId) {
       }
     `;
 
+    if (shown.length) {
+      renderProgressiveTrackList($("#playlist-track-list", container), shown, "playlist", {
+        playlistId: pl.id,
+        playlistLen: isDefaultOrder ? shown.length : 0,
+      });
+    }
     bindCollectionToolbar(container, "playlist", drawPlaylist);
     $("#btn-pl-play", container).onclick = () => {
       if (shown.length) playTrack(shown[0], shown, { sourceLabel: pl.name });
@@ -1790,7 +1792,7 @@ async function renderDownloadsView(container) {
       ${state.downloadedTracks.length ? renderCollectionToolbar("downloads") : ""}
       ${
         shown.length
-          ? `<div class="track-list">${shown.map((t, i) => renderTrackRow(t, i, "downloads", { isDownloadsView: true })).join("")}</div>`
+          ? `<div class="track-list" id="downloads-track-list"></div>`
           : `<div class="empty-state">
                <p>${state.downloadedTracks.length ? "Ninguna pista coincide con tu filtro." : "Todavía no has descargado canciones. Pulsa <strong>⬇</strong> en cualquier canción o usa <strong>Escanear Música Local</strong>."}</p>
                ${state.downloadedTracks.length ? "" : `<button class="pill-btn accent-pill" onclick="navigate('search')">Buscar canciones para descargar</button>`}
@@ -1798,6 +1800,9 @@ async function renderDownloadsView(container) {
       }
     `;
 
+    if (shown.length) {
+      renderProgressiveTrackList($("#downloads-track-list", container), shown, "downloads", { isDownloadsView: true });
+    }
     bindCollectionToolbar(container, "downloads", drawDownloads);
     const playAll = $("#btn-dl-play-all", container);
     if (playAll) {
@@ -2643,6 +2648,50 @@ function openProfileSwitcherModal() {
 }
 
 // --- REUSABLE TRACK ROW ---
+function renderProgressiveTrackList(hostEl, tracks, listKey, extra = {}, batchSize = 50) {
+  if (!hostEl) return;
+  if (state._listObserver) {
+    try {
+      state._listObserver.disconnect();
+    } catch (_) {}
+    state._listObserver = null;
+  }
+  if (!Array.isArray(tracks) || !tracks.length) {
+    hostEl.innerHTML = "";
+    return;
+  }
+  if (tracks.length <= 60 || typeof IntersectionObserver === "undefined") {
+    hostEl.innerHTML = tracks.map((t, i) => renderTrackRow(t, i, listKey, extra)).join("");
+    return;
+  }
+  let rendered = Math.min(batchSize, tracks.length);
+  hostEl.innerHTML = tracks.slice(0, rendered).map((t, i) => renderTrackRow(t, i, listKey, extra)).join("");
+
+  const sentinel = document.createElement("div");
+  sentinel.style.height = "8px";
+  sentinel.setAttribute("aria-hidden", "true");
+  hostEl.appendChild(sentinel);
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((en) => en.isIntersecting) || !hostEl.isConnected) return;
+      const nextEnd = Math.min(tracks.length, rendered + batchSize);
+      if (nextEnd <= rendered) return;
+      const html = tracks.slice(rendered, nextEnd).map((t, offset) => renderTrackRow(t, rendered + offset, listKey, extra)).join("");
+      sentinel.insertAdjacentHTML("beforebegin", html);
+      rendered = nextEnd;
+      if (rendered >= tracks.length) {
+        observer.disconnect();
+        sentinel.remove();
+        if (state._listObserver === observer) state._listObserver = null;
+      }
+    },
+    { root: $("#main-content") || null, rootMargin: "260px" }
+  );
+  observer.observe(sentinel);
+  state._listObserver = observer;
+}
+
 function renderTrackRow(track, idx, listKey, extra = {}) {
   const isCurrent = state.currentTrack && state.currentTrack.id === track.id;
   const isLiked = state.likedIds.has(track.id) || track.is_liked;
@@ -2804,7 +2853,7 @@ async function playTrack(track, contextList = null, opts = {}) {
   try {
     await API.prepareTrack(state.currentTrack);
     if (reqSeq !== state._playSeq) return;
-    audioEngine.ensureGraph();
+    if (audioEngine.needsWebAudioGraph()) audioEngine.ensureGraph();
     if (audioEngine.crossfade) audioEngine.fadeIn(1.2);
     else audioEngine.resetGain();
     const bust = opts.cacheBust ? `?v=${encodeURIComponent(opts.cacheBust)}` : "";

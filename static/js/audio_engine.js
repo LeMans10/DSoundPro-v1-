@@ -366,6 +366,21 @@ class AudioEngine {
     if (brightRgb) this.themeBrightRgb = brightRgb;
   }
 
+  needsWebAudioGraph() {
+    const hasCustomEq = this.eqGains.some((g) => Math.abs(Number(g) || 0) > 0.01);
+    const hasCustomWebOut =
+      !this.hasAndroidAudioBridge() &&
+      this.outputDeviceId &&
+      this.outputDeviceId !== "default";
+    return Boolean(
+      hasCustomEq ||
+      this.normalizeVolume ||
+      this.crossfade ||
+      hasCustomWebOut ||
+      this.visualizerCanvases.size > 0
+    );
+  }
+
   ensureGraph() {
     if (this.ctx) {
       if (this.ctx.state === "suspended") {
@@ -762,6 +777,9 @@ class AudioEngine {
   registerVisualizer(canvas) {
     if (canvas) {
       this.visualizerCanvases.add(canvas);
+      if (!this.ctx && !this.audio.paused) {
+        this.ensureGraph();
+      }
       this._drawVisualizerFrame(true);
       this._syncVisualizerState();
     }
@@ -774,6 +792,9 @@ class AudioEngine {
 
   _syncVisualizerState() {
     const hidden = typeof document !== "undefined" && document.hidden;
+    if (!hidden && !this.audio.paused && !this.ctx && this.visualizerCanvases.size > 0) {
+      this.ensureGraph();
+    }
     const shouldRun = Boolean(this.analyser && !this.audio.paused && !hidden && this.visualizerCanvases.size > 0);
     if (shouldRun) {
       this._startVisualizerLoop();

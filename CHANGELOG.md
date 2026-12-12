@@ -11,8 +11,15 @@ A partir de **`V11.12.26`**, el proyecto adopta versionado basado en fecha **`Vd
 ### Añadido
 - **Importación de playlists por archivo CSV / Texto (hasta 300 canciones)**: Nueva pestaña en el modal *Importar Playlist* compatible con CSV de Spotify/Exportify y listas `Artista - Canción` (PC y Android, con selector nativo CSV/TXT en `MainActivity.java`).
 - **Selector de Versiones Alternativas por canción**: Nueva opción *"Versiones alternativas / Audio"* en el menú de 3 puntos (filas y reproductor) que lista variantes etiquetadas (*Audio Oficial, Estudio, Orquestal/Synthesis, Demo, Acústica, En vivo, Remix, Video Oficial*) y fija la fuente seleccionada por el usuario (`pinned_sources`).
+- **Bloque 3 — App Definitiva**:
+  - **Playlists Inteligentes Automáticas**: *Favoritas del Mes*, *Olvidadas que te encantaban*, *Listo para Viaje (Offline)* y *Descubrimientos Recientes* en **Tu Biblioteca**.
+  - **Búsqueda por Letra (`Por Letra`) + Modo Karaoke** inmersivo en pantalla completa.
+  - **Drag & Drop en Cola y Playlists** + guardado de cola por lote (`/tracks/batch`).
+  - **Pre-carga Gapless real**, **Reintentar/Descartar descargas fallidas**, **Editor de metadatos** para archivos locales, acceso rápido **Abrir carpeta de descargas** en Windows Tray y **buscador de actualización de `yt-dlp`** en Sistema.
 
 ### Mejorado y Corregido
+- **Bloque 1 (Optimización y Caché)**: Calentamiento en segundo plano del caché LRU compatible con `Range`, locks anti-duplicados en `resolve_stream`, importación SQLite en 1 sola transacción, reutilización de `audio_cache/` y `pinned_sources` al descargar MP3, carga diferida de `yt-dlp` en Android, Service Worker Cache-First para `/static/` y preservación de `pinned_sources` + `auto_offline` en backups/Sync Wi-Fi (`bee62db`).
+- **Bloque 2 (Escalabilidad y Batería)**: Renderizado progresivo por `IntersectionObserver` (lotes de 50 filas) en Playlists, Me Gusta y Descargas, y bypass automático de `AudioContext` cuando EQ está en `Flat` sin efectos activos.
 - **Matching estudio-primero mejorado (ej. *Bring Me To Life* de Evanescence)**: Penalización estricta por palabra completa para variantes no solicitadas (`demo`, `synthesis`, `acoustic`, `unplugged`, `orchestral`, `bliss mix`, etc.) y auto-reparación de pistas previamente cacheadas.
 - **Nuevo orden en Búsqueda**: Muestra primero las **3 mejores canciones**, luego los **Artistas** y después el **resto de canciones**.
 - Corrección en `/api/settings` de escritorio (`SettingsUpdate`) para persistir `censorship_filter`, `audio_cache_mb` y `audio_output_id`.
