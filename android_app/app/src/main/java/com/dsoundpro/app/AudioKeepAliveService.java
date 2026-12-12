@@ -13,6 +13,8 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
@@ -106,6 +108,7 @@ public class AudioKeepAliveService extends Service {
     private String currentSleepLabel = "Apagado";
 
     private volatile String cachedCoverUrl = "";
+    private volatile String inFlightCoverUrl = "";
     private volatile Bitmap cachedCoverBitmap = null;
     private Bitmap defaultArtBitmap = null;
 
@@ -271,16 +274,14 @@ public class AudioKeepAliveService extends Service {
             }
 
             String nextCover = coverUrl != null ? coverUrl.trim() : "";
-            boolean coverChanged = !nextCover.equals(currentCoverUrl);
             currentCoverUrl = nextCover;
 
-            if (coverChanged) {
-                if (nextCover.isEmpty()) {
-                    cachedCoverUrl = "";
-                    cachedCoverBitmap = null;
-                } else if (!nextCover.equals(cachedCoverUrl)) {
-                    fetchCoverArtAsync(nextCover);
-                }
+            if (nextCover.isEmpty()) {
+                cachedCoverUrl = "";
+                cachedCoverBitmap = null;
+                inFlightCoverUrl = "";
+            } else if (!nextCover.equals(cachedCoverUrl) && !nextCover.equals(inFlightCoverUrl)) {
+                fetchCoverArtAsync(nextCover);
             }
         }
 
@@ -292,13 +293,20 @@ public class AudioKeepAliveService extends Service {
 
     private void fetchCoverArtAsync(final String urlStr) {
         if (artExecutor == null || artExecutor.isShutdown()) return;
+        inFlightCoverUrl = urlStr;
         artExecutor.execute(() -> {
-            Bitmap bmp = downloadBitmap(urlStr);
-            if (bmp != null && urlStr.equals(currentCoverUrl)) {
-                cachedCoverUrl = urlStr;
-                cachedCoverBitmap = bmp;
-                updateSessionMetadata();
-                publishNotification();
+            try {
+                Bitmap bmp = downloadBitmap(urlStr);
+                if (bmp != null && urlStr.equals(currentCoverUrl)) {
+                    cachedCoverUrl = urlStr;
+                    cachedCoverBitmap = bmp;
+                    updateSessionMetadata();
+                    publishNotification();
+                }
+            } finally {
+                if (urlStr.equals(inFlightCoverUrl)) {
+                    inFlightCoverUrl = "";
+                }
             }
         });
     }
@@ -307,8 +315,11 @@ public class AudioKeepAliveService extends Service {
         HttpURLConnection conn = null;
         try {
             String target;
-            if (rawUrl.startsWith("/api/covers/")) {
+            if (rawUrl.startsWith("/api/covers/") || (rawUrl.startsWith("/api/tracks/") && rawUrl.endsWith("/cover"))) {
                 target = LOCAL_BASE + rawUrl;
+            } else if (rawUrl.startsWith(LOCAL_BASE + "/api/covers/")
+                    || (rawUrl.startsWith(LOCAL_BASE + "/api/tracks/") && rawUrl.endsWith("/cover"))) {
+                target = rawUrl;
             } else if (rawUrl.startsWith("https://")) {
                 URL parsed = new URL(rawUrl);
                 String host = parsed.getHost() != null ? parsed.getHost().toLowerCase() : "";
@@ -320,6 +331,8 @@ public class AudioKeepAliveService extends Service {
                 return null;
             }
             conn = (HttpURLConnection) new URL(target).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36");
             conn.setConnectTimeout(6000);
             conn.setReadTimeout(8000);
             conn.setDoInput(true);
@@ -343,12 +356,12 @@ public class AudioKeepAliveService extends Service {
             BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
             int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
             int sample = 1;
-            while (maxDim / sample > 320) {
+            while (maxDim / sample > 512) {
                 sample *= 2;
             }
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
         } catch (Exception ignored) {
             return null;
@@ -362,18 +375,37 @@ public class AudioKeepAliveService extends Service {
             return cachedCoverBitmap;
         }
         if (defaultArtBitmap == null || defaultArtBitmap.isRecycled()) {
-            defaultArtBitmap = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+            Bitmap decoded = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+            if (decoded != null) {
+                defaultArtBitmap = decoded;
+            } else {
+                try {
+                    Drawable d = getDrawable(R.mipmap.ic_launcher);
+                    if (d != null) {
+                        Bitmap b = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
+                        Canvas c = new Canvas(b);
+                        d.setBounds(0, 0, 256, 256);
+                        d.draw(c);
+                        defaultArtBitmap = b;
+                    }
+                } catch (Exception ignored) {}
+            }
         }
         return defaultArtBitmap;
     }
 
     private void updateSessionMetadata() {
         if (mediaSession == null) return;
+        Bitmap art = getArtworkBitmap();
         MediaMetadata.Builder mb = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum)
-                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, getArtworkBitmap());
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum);
+        if (art != null) {
+            mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
+              .putBitmap(MediaMetadata.METADATA_KEY_ART, art)
+              .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, art);
+        }
         if (currentDurationMs > 0L) {
             mb.putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs);
         }
