@@ -1482,6 +1482,7 @@ class Database:
             "audio_output_id": "default",
             "audio_output_label": "",
             "autoplay_radio": True,
+            "auto_update_ytdlp": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,
         }

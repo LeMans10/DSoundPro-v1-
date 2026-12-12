@@ -14,6 +14,10 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+from .ytdlp_updater import activate_ytdlp_override
+
+activate_ytdlp_override()
 import yt_dlp
 
 from .database import Database

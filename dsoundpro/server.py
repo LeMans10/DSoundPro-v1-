@@ -205,12 +205,24 @@ def _get_stream_http_client() -> httpx.AsyncClient:
     return _stream_http_client
 
 
+from .ytdlp_updater import (
+    activate_ytdlp_override,
+    check_ytdlp_update,
+    rollback_ytdlp_override,
+    schedule_background_auto_update,
+    update_ytdlp_now,
+)
+
+activate_ytdlp_override()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _stream_http_client
     ensure_directories()
     _scan_downloads_folder_sync()
     _get_stream_http_client()
+    schedule_background_auto_update(db, on_updated=lambda _res: engine._stream_cache.clear())
     yield
     if _stream_http_client is not None and not _stream_http_client.is_closed:
         await _stream_http_client.aclose()
@@ -1499,26 +1511,30 @@ async def api_clear_audio_cache() -> dict[str, Any]:
 
 @app.get("/api/system/check-ytdlp")
 async def api_check_ytdlp_update() -> dict[str, Any]:
-    import yt_dlp
+    res = await asyncio.to_thread(check_ytdlp_update)
+    res["auto_update_ytdlp"] = bool(db.get_settings().get("auto_update_ytdlp", True))
+    return res
 
-    current = getattr(getattr(yt_dlp, "version", None), "__version__", "desconocida")
-    latest = current
-    update_available = False
-    error = ""
+
+@app.post("/api/system/update-ytdlp")
+async def api_update_ytdlp() -> dict[str, Any]:
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            resp = await client.get("https://pypi.org/pypi/yt-dlp/json")
-            if resp.status_code == 200:
-                latest = str((resp.json().get("info") or {}).get("version") or current)
-                update_available = latest != current and latest > current
+        res = await asyncio.to_thread(update_ytdlp_now)
+        if res.get("updated"):
+            engine._stream_cache.clear()
+        return res
     except Exception as exc:
-        error = str(exc)[:120]
-    return {
-        "current": current,
-        "latest": latest,
-        "update_available": update_available,
-        "error": error,
-    }
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/system/rollback-ytdlp")
+async def api_rollback_ytdlp() -> dict[str, Any]:
+    try:
+        res = await asyncio.to_thread(rollback_ytdlp_override)
+        engine._stream_cache.clear()
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.post("/api/profiles/{profile_id}/switch")

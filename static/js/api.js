@@ -264,6 +264,20 @@ const API = {
     return this.request("/api/system/check-ytdlp", { timeoutMs: 10000 });
   },
 
+  updateYtdlp() {
+    return this.request("/api/system/update-ytdlp", {
+      method: "POST",
+      timeoutMs: 45000,
+    });
+  },
+
+  rollbackYtdlp() {
+    return this.request("/api/system/rollback-ytdlp", {
+      method: "POST",
+      timeoutMs: 15000,
+    });
+  },
+
   importYoutubePlaylist(url, name = "") {
     return this.request("/api/playlists/import-url", {
       method: "POST",

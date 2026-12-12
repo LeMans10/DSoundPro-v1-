@@ -11,8 +11,8 @@ android {
         applicationId "com.dsoundpro.app"
         minSdk 24
         targetSdk 34
-        versionCode 261211
-        versionName "V11.12.26"
+        versionCode 261212
+        versionName "V2026.12.12"
 
         ndk {
             abiFilters "arm64-v8a"

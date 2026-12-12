@@ -27,6 +27,9 @@ from dsoundpro.config import (
     ensure_directories,
     get_local_ip,
 )
+from dsoundpro.ytdlp_updater import activate_ytdlp_override
+
+activate_ytdlp_override()
 
 
 def ensure_app_icons() -> None:

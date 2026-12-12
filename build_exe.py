@@ -23,8 +23,8 @@ BUILD_DIR = ROOT / "build"
 
 
 def compute_date_version() -> str:
-    """Return date-based version tag in Vdd.mm.yy format (e.g. V11.12.26)."""
-    return f"V{datetime.now().strftime('%d.%m.%y')}"
+    """Return date-based version tag in Vyyyy.mm.dd format (e.g. V2026.12.12)."""
+    return f"V{datetime.now().strftime('%Y.%m.%d')}"
 
 
 def sync_version_metadata(version_tag: str) -> None:

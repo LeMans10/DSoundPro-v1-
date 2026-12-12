@@ -2233,10 +2233,24 @@ async function renderSettingsView(container) {
         </div>
         <div class="settings-row">
           <div class="settings-row-meta">
-            <div class="settings-row-title">Actualizaciones de motor (yt-dlp)</div>
-            <div class="settings-row-sub" id="diag-ytdlp-status">Comprueba si existe una versión más reciente del extractor en PyPI.</div>
+            <div class="settings-row-title">Actualizar motor yt-dlp automáticamente</div>
+            <div class="settings-row-sub">Comprueba PyPI cada 24 h en segundo plano, verifica SHA-256 y aplica parches sin reinstalar la app.</div>
           </div>
-          <button class="pill-btn ghost-pill" id="btn-check-ytdlp"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Buscar actualización</button>
+          <label class="switch">
+            <input type="checkbox" id="set-auto-update-ytdlp" ${state.settings.auto_update_ytdlp !== false ? "checked" : ""} />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Motor de extracción (yt-dlp)</div>
+            <div class="settings-row-sub" id="diag-ytdlp-status">Descarga y recarga yt-dlp en caliente con verificación SHA-256 y rollback automático.</div>
+          </div>
+          <div class="settings-inline-actions" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+            <button class="pill-btn ghost-pill" id="btn-check-ytdlp"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Comprobar</button>
+            <button class="pill-btn accent-pill" id="btn-update-ytdlp"><i class="fa-solid fa-cloud-arrow-down" aria-hidden="true"></i> Actualizar ahora</button>
+            <button class="pill-btn ghost-pill" id="btn-rollback-ytdlp" hidden><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Restaurar</button>
+          </div>
         </div>
       </section>
     </div>
@@ -2513,26 +2527,103 @@ async function renderSettingsView(container) {
     };
   }
 
-  const ytUpBtn = $("#btn-check-ytdlp", container);
-  if (ytUpBtn) {
-    ytUpBtn.onclick = async () => {
-      ytUpBtn.disabled = true;
-      ytUpBtn.textContent = "Consultando...";
-      const stEl = $("#diag-ytdlp-status", container);
+  const autoYtEl = $("#set-auto-update-ytdlp", container);
+  if (autoYtEl) {
+    autoYtEl.onchange = () => {
+      const enabled = Boolean(autoYtEl.checked);
+      state.settings.auto_update_ytdlp = enabled;
+      API.saveSettings({ auto_update_ytdlp: enabled }).catch(() => {});
+      showToast(enabled ? "Auto-actualización de yt-dlp activada" : "Auto-actualización de yt-dlp desactivada");
+    };
+  }
+
+  const ytCheckBtn = $("#btn-check-ytdlp", container);
+  const ytUpdateBtn = $("#btn-update-ytdlp", container);
+  const ytRollbackBtn = $("#btn-rollback-ytdlp", container);
+  const ytStatusEl = $("#diag-ytdlp-status", container);
+
+  const syncYtdlpButtons = (info) => {
+    if (ytRollbackBtn) ytRollbackBtn.hidden = !Boolean(info && info.override_active);
+    if (info && info.current) {
+      const cardVer = $("#diag-ytdlp-ver", container);
+      if (cardVer) cardVer.textContent = info.current;
+    }
+  };
+
+  // Silently fetch override status so "Restaurar" appears if an override is active
+  API.checkYtdlpUpdate()
+    .then((r) => {
+      syncYtdlpButtons(r);
+      if (ytStatusEl && !r.error) {
+        const tag = r.override_active ? " • actualizado en app" : " • versión incluida";
+        ytStatusEl.textContent = r.update_available
+          ? `Nueva versión disponible: ${r.latest} (actual: ${r.current}${tag})`
+          : `✓ Al día con yt-dlp ${r.current}${tag}`;
+      }
+    })
+    .catch(() => {});
+
+  if (ytCheckBtn) {
+    ytCheckBtn.onclick = async () => {
+      ytCheckBtn.disabled = true;
+      ytCheckBtn.textContent = "Consultando...";
       try {
         const r = await API.checkYtdlpUpdate();
+        syncYtdlpButtons(r);
+        const tag = r.override_active ? " (actualizado en app)" : " (incluido)";
         const msg = r.error
           ? `No se pudo comprobar (${r.error})`
           : r.update_available
-            ? `Nueva versión disponible: ${r.latest} (actual: ${r.current})`
-            : `✓ Estás al día con yt-dlp ${r.current}`;
-        if (stEl) stEl.textContent = msg;
+            ? `Nueva versión disponible: ${r.latest} (actual: ${r.current}${tag})`
+            : `✓ Estás al día con yt-dlp ${r.current}${tag}`;
+        if (ytStatusEl) ytStatusEl.textContent = msg;
         showToast(msg);
       } catch (err) {
-        if (stEl) stEl.textContent = `No disponible en esta plataforma`;
+        if (ytStatusEl) ytStatusEl.textContent = `No se pudo comprobar: ${err.message}`;
       } finally {
-        ytUpBtn.disabled = false;
-        ytUpBtn.innerHTML = `<i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Buscar actualización`;
+        ytCheckBtn.disabled = false;
+        ytCheckBtn.innerHTML = `<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Comprobar`;
+      }
+    };
+  }
+
+  if (ytUpdateBtn) {
+    ytUpdateBtn.onclick = async () => {
+      ytUpdateBtn.disabled = true;
+      if (ytCheckBtn) ytCheckBtn.disabled = true;
+      ytUpdateBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Actualizando...`;
+      if (ytStatusEl) ytStatusEl.textContent = "Descargando paquete oficial de PyPI y verificando SHA-256...";
+      try {
+        const r = await API.updateYtdlp();
+        syncYtdlpButtons(r);
+        const msg = r.message || `yt-dlp listo (${r.current})`;
+        if (ytStatusEl) ytStatusEl.textContent = msg;
+        showToast(msg);
+      } catch (err) {
+        const msg = `Error actualizando yt-dlp: ${err.message}`;
+        if (ytStatusEl) ytStatusEl.textContent = msg;
+        showToast(msg);
+      } finally {
+        ytUpdateBtn.disabled = false;
+        if (ytCheckBtn) ytCheckBtn.disabled = false;
+        ytUpdateBtn.innerHTML = `<i class="fa-solid fa-cloud-arrow-down" aria-hidden="true"></i> Actualizar ahora`;
+      }
+    };
+  }
+
+  if (ytRollbackBtn) {
+    ytRollbackBtn.onclick = async () => {
+      ytRollbackBtn.disabled = true;
+      try {
+        const r = await API.rollbackYtdlp();
+        syncYtdlpButtons(r);
+        const msg = r.message || `Versión original restaurada (${r.current})`;
+        if (ytStatusEl) ytStatusEl.textContent = msg;
+        showToast(msg);
+      } catch (err) {
+        showToast(`Error restaurando yt-dlp: ${err.message}`);
+      } finally {
+        ytRollbackBtn.disabled = false;
       }
     };
   }

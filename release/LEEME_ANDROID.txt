@@ -1,5 +1,5 @@
 ============================================================
-       DSoundPro V11.12.26 para Android (APK Independiente)
+       DSoundPro V12.12.26 para Android (APK Independiente)
 ============================================================
 
 Esta app funciona 100% independiente en tu teléfono Android
@@ -7,7 +7,7 @@ Esta app funciona 100% independiente en tu teléfono Android
 
 CÓMO INSTALAR EN TU CELULAR ANDROID
 ------------------------------------------------------------
-1. Copia "DSoundPro_V11.12.26_Android.apk" a tu celular (por WhatsApp,
+1. Copia "DSoundPro_V12.12.26_Android.apk" a tu celular (por WhatsApp,
    Telegram, Google Drive o cable USB).
 2. Toca el archivo APK en tu teléfono para instalarlo.
 3. Si Android pregunta por "Instalar apps desconocidas", habilita
@@ -27,5 +27,5 @@ CARACTERÍSTICAS EN ANDROID
 
 VERIFICACIÓN DE SEGURIDAD (SHA-256)
 ------------------------------------------------------------
-SHA-256 de DSoundPro_V11.12.26_Android.apk:
-7280f7d3f5f323b09309cb08fd9c8fd1c21d9a803f2c26828c33510556451090
+SHA-256 de DSoundPro_V12.12.26_Android.apk:
+d40c8dcc8ceee5d5fe34fec6fe326afa169c593c41afc230c51921cb28b9a99c

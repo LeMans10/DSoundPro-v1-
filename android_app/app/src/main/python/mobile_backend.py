@@ -8,10 +8,11 @@ Android's public Music/DSoundPro/ folder with embedded cover art & metadata.
 
 from __future__ import annotations
 
-APP_VERSION = "V11.12.26"
+APP_VERSION = "V2026.12.12"
 
 import csv
 import hashlib
+import importlib
 import io
 import ipaddress
 import json
@@ -26,11 +27,13 @@ import re
 import shutil
 import socket
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
 import unicodedata
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from email.parser import BytesParser
@@ -49,6 +52,62 @@ from mutagen.mp4 import MP4, MP4Cover
 
 _YT_DLP_MOD: Any = None
 _YT_DLP_LOCK = threading.Lock()
+_YT_DLP_UPDATE_LOCK = threading.Lock()
+_PYPI_YTDLP_JSON_URL = "https://pypi.org/pypi/yt-dlp/json"
+_ALLOWED_WHEEL_HOSTS = {"files.pythonhosted.org", "pypi.org"}
+_MAX_WHEEL_BYTES = 25 * 1024 * 1024
+_YTDLP_AUTO_CHECK_INTERVAL = 24 * 3600
+
+
+def _ytdlp_ver_tuple(ver: str) -> tuple[int, ...]:
+    out: list[int] = []
+    for tok in str(ver or "").strip().split("."):
+        d = "".join(c for c in tok if c.isdigit())
+        if d:
+            out.append(int(d))
+    return tuple(out)
+
+
+def _is_newer_ytdlp(latest: str, current: str) -> bool:
+    lt, ct = _ytdlp_ver_tuple(latest), _ytdlp_ver_tuple(current)
+    if lt and ct:
+        return lt > ct
+    return bool(latest and current and latest != current and latest > current)
+
+
+def _is_ytdlp_override_present(override_dir: Path) -> bool:
+    return (override_dir / "yt_dlp" / "__init__.py").is_file()
+
+
+def _set_ytdlp_sys_path(override_dir: Path, enable: bool = True) -> None:
+    resolved = override_dir.resolve()
+    sys.path[:] = [p for p in sys.path if Path(p).resolve() != resolved]
+    if enable and _is_ytdlp_override_present(override_dir):
+        sys.path.insert(0, str(resolved))
+
+
+def _activate_ytdlp_override(override_dir: Path) -> bool:
+    if not _is_ytdlp_override_present(override_dir):
+        return False
+    _set_ytdlp_sys_path(override_dir, enable=True)
+    return True
+
+
+def _reload_ytdlp_module(override_dir: Path, use_override: bool = True) -> Any:
+    global _YT_DLP_MOD
+    with _YT_DLP_LOCK:
+        _set_ytdlp_sys_path(override_dir, enable=use_override)
+        for mod_name in list(sys.modules.keys()):
+            if mod_name == "yt_dlp" or mod_name.startswith("yt_dlp."):
+                sys.modules.pop(mod_name, None)
+        importlib.invalidate_caches()
+        mod = importlib.import_module("yt_dlp")
+        _ = mod.YoutubeDL
+        ver = str(getattr(getattr(mod, "version", None), "__version__", "") or "")
+        if not ver:
+            raise RuntimeError("Módulo yt_dlp inválido")
+        _YT_DLP_MOD = mod
+        return mod
 
 
 def _get_yt_dlp() -> Any:
@@ -57,9 +116,63 @@ def _get_yt_dlp() -> Any:
     if _YT_DLP_MOD is None:
         with _YT_DLP_LOCK:
             if _YT_DLP_MOD is None:
-                import yt_dlp as _mod
-                _YT_DLP_MOD = _mod
+                try:
+                    import yt_dlp as _mod
+                    _ = _mod.YoutubeDL
+                    _YT_DLP_MOD = _mod
+                except Exception:
+                    # Auto-rollback if override dir is corrupt
+                    if APP is not None and _is_ytdlp_override_present(APP.ytdlp_override_dir):
+                        shutil.rmtree(APP.ytdlp_override_dir, ignore_errors=True)
+                        _set_ytdlp_sys_path(APP.ytdlp_override_dir, enable=False)
+                        for mn in list(sys.modules.keys()):
+                            if mn == "yt_dlp" or mn.startswith("yt_dlp."):
+                                sys.modules.pop(mn, None)
+                        importlib.invalidate_caches()
+                    import yt_dlp as _mod
+                    _YT_DLP_MOD = _mod
     return _YT_DLP_MOD
+
+
+def _fetch_pypi_ytdlp_wheel(session: requests.Session, timeout: float = 8.0) -> dict[str, Any]:
+    r = session.get(_PYPI_YTDLP_JSON_URL, headers={"Accept": "application/json"}, timeout=timeout)
+    r.raise_for_status()
+    data = r.json()
+    latest = str((data.get("info") or {}).get("version") or "")
+    wheel_url, wheel_sha = "", ""
+    for item in data.get("urls") or []:
+        if item.get("packagetype") == "bdist_wheel" and str(item.get("filename") or "").endswith("-py3-none-any.whl"):
+            wheel_url = str(item.get("url") or "")
+            wheel_sha = str((item.get("digests") or {}).get("sha256") or "")
+            break
+    if wheel_url:
+        p = urlparse(wheel_url)
+        if p.scheme != "https" or (p.hostname or "").lower() not in _ALLOWED_WHEEL_HOSTS:
+            raise ValueError("URL de wheel no permitida")
+    return {"latest": latest, "wheel_url": wheel_url, "sha256": wheel_sha}
+
+
+def _safe_extract_ytdlp_wheel(wheel_bytes: bytes, dest_dir: Path) -> None:
+    dest_resolved = dest_dir.resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    has_init = False
+    with zipfile.ZipFile(io.BytesIO(wheel_bytes), "r") as zf:
+        for member in zf.infolist():
+            name = member.filename.replace("\\", "/")
+            if not name or name.endswith("/"):
+                continue
+            if not (name.startswith("yt_dlp/") or ".dist-info/" in name):
+                continue
+            target = (dest_dir / name).resolve()
+            if not _is_path_within(target, (dest_resolved,)):
+                raise ValueError(f"Ruta inválida en wheel: {name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src, target.open("wb") as out:
+                shutil.copyfileobj(src, out)
+            if name == "yt_dlp/__init__.py":
+                has_init = True
+    if not has_init:
+        raise RuntimeError("El wheel no contiene yt_dlp/__init__.py")
 
 USER_AGENT = (
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
@@ -1573,6 +1686,7 @@ class MobileDB:
             "audio_output_id": "default",
             "audio_output_label": "",
             "autoplay_radio": True,
+            "auto_update_ytdlp": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,
         }
@@ -1630,8 +1744,10 @@ class MobileAppState:
         self.uploads_dir = files_dir / "uploads"
         self.covers_dir = files_dir / "covers"
         self.audio_cache_dir = files_dir / "audio_cache"
+        self.ytdlp_override_dir = files_dir / "yt_dlp_override"
         for d in (self.downloads_dir, self.uploads_dir, self.covers_dir, self.audio_cache_dir):
             d.mkdir(parents=True, exist_ok=True)
+        _activate_ytdlp_override(self.ytdlp_override_dir)
         self.db = MobileDB(files_dir / "dsoundpro.db")
         self.bridge = bridge
         self.session = requests.Session()
@@ -1649,6 +1765,101 @@ class MobileAppState:
     def audio_cache_path(self, tid: str, censorship_filter: bool) -> Path:
         key = hashlib.sha256(f"{tid}:{int(censorship_filter)}".encode("utf-8")).hexdigest()[:32]
         return self.audio_cache_dir / f"{key}.m4a"
+
+    def update_ytdlp_now(self, force: bool = False) -> dict[str, Any]:
+        with _YT_DLP_UPDATE_LOCK:
+            yt_mod = _get_yt_dlp()
+            current = str(getattr(getattr(yt_mod, "version", None), "__version__", "desconocida"))
+            info = _fetch_pypi_ytdlp_wheel(self.session, timeout=10.0)
+            latest = info["latest"] or current
+            wheel_url = info["wheel_url"]
+            expected_sha = info["sha256"].lower()
+            if not force and not _is_newer_ytdlp(latest, current):
+                return {
+                    "updated": False,
+                    "already_latest": True,
+                    "current": current,
+                    "latest": latest,
+                    "override_active": _is_ytdlp_override_present(self.ytdlp_override_dir),
+                    "message": f"yt-dlp ya está al día ({current}).",
+                }
+            if not wheel_url or not expected_sha:
+                raise RuntimeError("No se encontró el paquete wheel oficial con SHA-256 en PyPI.")
+            resp = self.session.get(wheel_url, timeout=30)
+            resp.raise_for_status()
+            wheel_bytes = resp.content
+            if len(wheel_bytes) > _MAX_WHEEL_BYTES or len(wheel_bytes) < 100_000:
+                raise RuntimeError("Tamaño de paquete yt-dlp inesperado.")
+            if hashlib.sha256(wheel_bytes).hexdigest().lower() != expected_sha:
+                raise RuntimeError("Fallo de verificación SHA-256 al descargar yt-dlp.")
+
+            staging = self.files_dir / "yt_dlp_override_staging"
+            backup = self.files_dir / "yt_dlp_override_bak"
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(backup, ignore_errors=True)
+            try:
+                _safe_extract_ytdlp_wheel(wheel_bytes, staging)
+                if self.ytdlp_override_dir.exists():
+                    self.ytdlp_override_dir.rename(backup)
+                staging.rename(self.ytdlp_override_dir)
+                new_mod = _reload_ytdlp_module(self.ytdlp_override_dir, use_override=True)
+                new_ver = str(getattr(getattr(new_mod, "version", None), "__version__", latest))
+                shutil.rmtree(backup, ignore_errors=True)
+                self.stream_cache.clear()
+                return {
+                    "updated": True,
+                    "already_latest": False,
+                    "previous": current,
+                    "current": new_ver,
+                    "latest": latest,
+                    "override_active": True,
+                    "message": f"Motor yt-dlp actualizado a {new_ver}.",
+                }
+            except Exception as exc:
+                shutil.rmtree(staging, ignore_errors=True)
+                shutil.rmtree(self.ytdlp_override_dir, ignore_errors=True)
+                if backup.exists():
+                    try:
+                        backup.rename(self.ytdlp_override_dir)
+                    except Exception:
+                        shutil.rmtree(backup, ignore_errors=True)
+                try:
+                    _reload_ytdlp_module(self.ytdlp_override_dir, use_override=_is_ytdlp_override_present(self.ytdlp_override_dir))
+                except Exception:
+                    pass
+                raise RuntimeError(f"Actualización revertida automáticamente: {exc}") from exc
+
+    def rollback_ytdlp_override(self) -> dict[str, Any]:
+        with _YT_DLP_UPDATE_LOCK:
+            if self.ytdlp_override_dir.exists():
+                shutil.rmtree(self.ytdlp_override_dir, ignore_errors=True)
+            mod = _reload_ytdlp_module(self.ytdlp_override_dir, use_override=False)
+            ver = str(getattr(getattr(mod, "version", None), "__version__", "desconocida"))
+            self.stream_cache.clear()
+            return {
+                "rolled_back": True,
+                "current": ver,
+                "override_active": False,
+                "message": f"Restaurada la versión incluida de yt-dlp ({ver}).",
+            }
+
+    def maybe_auto_update_ytdlp(self) -> None:
+        try:
+            st = self.db.get_settings()
+            if not st.get("auto_update_ytdlp", True):
+                return
+            last_ts = float(st.get("ytdlp_last_check_ts", 0) or 0)
+            now = time.time()
+            if now - last_ts < _YTDLP_AUTO_CHECK_INTERVAL:
+                return
+            self.db.save_settings({"ytdlp_last_check_ts": int(now)})
+            yt_mod = _get_yt_dlp()
+            current = str(getattr(getattr(yt_mod, "version", None), "__version__", ""))
+            info = _fetch_pypi_ytdlp_wheel(self.session, timeout=8.0)
+            if _is_newer_ytdlp(info.get("latest") or "", current) and info.get("wheel_url"):
+                self.update_ytdlp_now()
+        except Exception:
+            pass
 
     def audio_cache_stats(self) -> dict[str, Any]:
         self.audio_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -3163,6 +3374,24 @@ class DSoundHandler(BaseHTTPRequestHandler):
             tid = unquote(path[len("/api/stream/"):])
             retry = (qs.get("retry") or ["0"])[0] == "1"
             return self._handle_stream(tid, retry=retry)
+        if path == "/api/system/check-ytdlp":
+            yt_mod = _get_yt_dlp()
+            current = str(getattr(getattr(yt_mod, "version", None), "__version__", "desconocida"))
+            latest, update_avail, err = current, False, ""
+            try:
+                info = _fetch_pypi_ytdlp_wheel(APP.session, timeout=6.0)
+                latest = info["latest"] or current
+                update_avail = _is_newer_ytdlp(latest, current) and bool(info["wheel_url"])
+            except Exception as exc:
+                err = str(exc)[:140]
+            return self._send_json({
+                "current": current,
+                "latest": latest,
+                "update_available": update_avail,
+                "override_active": _is_ytdlp_override_present(APP.ytdlp_override_dir),
+                "auto_update_ytdlp": bool(APP.db.get_settings().get("auto_update_ytdlp", True)),
+                "error": err,
+            })
         if path == "/api/diagnostics":
             yt_mod = _get_yt_dlp()
             yt_ver = getattr(getattr(yt_mod, "version", None), "__version__", "desconocida")
@@ -3387,6 +3616,18 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_json({"prefetching": True, "track_id": saved["id"]})
         if path == "/api/cache/audio/clear":
             return self._send_json(APP.clear_audio_cache())
+        if path == "/api/system/update-ytdlp":
+            try:
+                res = APP.update_ytdlp_now()
+                return self._send_json(res)
+            except Exception as exc:
+                return self._send_json({"detail": str(exc)}, 500)
+        if path == "/api/system/rollback-ytdlp":
+            try:
+                res = APP.rollback_ytdlp_override()
+                return self._send_json(res)
+            except Exception as exc:
+                return self._send_json({"detail": str(exc)}, 500)
         if path == "/api/playlists/import-url":
             try:
                 ext = APP.extract_playlist_from_url(body.get("url") or "", limit=300)
@@ -3733,3 +3974,4 @@ def start_server(files_dir: str, static_dir: str, port: int = 8765, bridge: Any 
     server = ThreadingHTTPServer(("127.0.0.1", int(port)), DSoundHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=_get_yt_dlp, daemon=True).start()
+    threading.Thread(target=APP.maybe_auto_update_ytdlp, daemon=True).start()

@@ -1123,6 +1123,42 @@ class TestRadioEngine(unittest.TestCase):
                 self.assertEqual(r.content, fake_jpeg)
                 self.assertTrue((cov_dir / "dz_off_cov_1.jpg").is_file())
 
+    def test_ytdlp_self_updater_and_date_version(self) -> None:
+        import io
+        import re
+        import zipfile
+        import build_apk
+        import build_exe
+        from dsoundpro import ytdlp_updater
+
+        # 1. Version format must be Vyyyy.mm.dd
+        exe_ver = build_exe.compute_date_version()
+        apk_ver, apk_code = build_apk.compute_date_version()
+        self.assertRegex(exe_ver, r"^V\d{4}\.\d{2}\.\d{2}$")
+        self.assertEqual(exe_ver, apk_ver)
+        self.assertGreater(apk_code, 200000)
+
+        # 2. Version comparator
+        self.assertTrue(ytdlp_updater.is_newer_version("2026.12.20", "2026.12.12"))
+        self.assertFalse(ytdlp_updater.is_newer_version("2026.12.12", "2026.12.12"))
+
+        # 3. Safe wheel extraction + zip-slip blocking
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("yt_dlp/__init__.py", "YoutubeDL = object\n")
+            zf.writestr("yt_dlp/version.py", "__version__ = '2099.01.01'\n")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            dest = Path(tmpdir) / "override"
+            ytdlp_updater._safe_extract_ytdlp_wheel(buf.getvalue(), dest)
+            self.assertTrue((dest / "yt_dlp" / "__init__.py").is_file())
+
+            # Zip-slip attempt must raise ValueError
+            bad_buf = io.BytesIO()
+            with zipfile.ZipFile(bad_buf, "w") as zf:
+                zf.writestr("yt_dlp/../../evil.py", "print('x')")
+            with self.assertRaises(ValueError):
+                ytdlp_updater._safe_extract_ytdlp_wheel(bad_buf.getvalue(), Path(tmpdir) / "bad")
+
 
 if __name__ == "__main__":
     unittest.main()
