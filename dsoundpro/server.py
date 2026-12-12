@@ -122,6 +122,17 @@ def _clear_audio_cache() -> dict[str, Any]:
                 pass
     return {"removed": removed, **_audio_cache_stats()}
 
+
+def _evict_audio_cache_for_track(track_id: str) -> None:
+    """Delete cached audio files (censored & uncensored) for a track when its source changes."""
+    for cf in (False, True):
+        p = _audio_cache_path(track_id, cf)
+        try:
+            p.unlink(missing_ok=True)
+            p.with_suffix(".part").unlink(missing_ok=True)
+        except OSError:
+            pass
+
 db = Database()
 engine = MusicEngine(db)
 radio = RadioEngine(engine, db)
@@ -252,9 +263,29 @@ class SettingsUpdate(BaseModel):
     custom_eq_presets: dict[str, list[float]] | None = None
     crossfade: bool | None = None
     normalize_volume: bool | None = None
+    censorship_filter: bool | None = None
+    audio_cache_mb: int | None = None
+    audio_output_id: str | None = None
+    audio_output_label: str | None = None
     autoplay_radio: bool | None = None
     theme_color: str | None = None
     dynamic_ambient: bool | None = None
+
+
+class PlaylistImportCsvRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=2_000_000)
+    filename: str = ""
+    name: str = ""
+
+
+class TrackVersionsRequest(BaseModel):
+    track: TrackPayload
+
+
+class TrackSelectSourceRequest(BaseModel):
+    track: TrackPayload
+    youtube_id: str = Field(..., min_length=6, max_length=24)
+    resolved_title: str = ""
 
 
 class RadioRequest(BaseModel):
@@ -973,6 +1004,57 @@ async def api_import_youtube_playlist(payload: PlaylistImportUrlRequest) -> dict
         db.add_track_to_playlist(pl["id"], t)
     full = db.get_playlist(pl["id"]) or pl
     return {"playlist": full, "imported_count": len(tracks), "source": src_label}
+
+
+@app.post("/api/playlists/import-csv")
+async def api_import_csv_playlist(payload: PlaylistImportCsvRequest) -> dict[str, Any]:
+    raw_name = (payload.name or "").strip()
+    if not raw_name and payload.filename:
+        raw_name = Path(payload.filename).stem.replace("_", " ").strip()[:80]
+    fallback_title = raw_name or "Playlist Importada (CSV)"
+    try:
+        extracted = await engine.extract_playlist_from_csv(
+            payload.content, fallback_title=fallback_title, limit=300
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"No se pudo importar el CSV: {exc}") from exc
+    tracks = extracted.get("tracks") or []
+    if not tracks:
+        raise HTTPException(status_code=404, detail="No se encontraron canciones en el archivo.")
+    pl_name = raw_name or extracted.get("title") or "Playlist CSV"
+    pl = db.create_playlist(pl_name, f"Importada desde CSV/Texto ({len(tracks)} canciones)")
+    for t in tracks:
+        db.add_track_to_playlist(pl["id"], t)
+    full = db.get_playlist(pl["id"]) or pl
+    return {"playlist": full, "imported_count": len(tracks), "source": "CSV"}
+
+
+@app.post("/api/tracks/versions")
+async def api_track_versions(payload: TrackVersionsRequest) -> dict[str, Any]:
+    track = payload.track.model_dump()
+    try:
+        return await engine.find_track_versions(track, limit=14)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"No se pudieron buscar versiones: {exc}") from exc
+
+
+@app.post("/api/tracks/source")
+async def api_select_track_source(payload: TrackSelectSourceRequest) -> dict[str, Any]:
+    yt_id = payload.youtube_id.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", yt_id):
+        raise HTTPException(status_code=400, detail="ID de fuente de audio inválido.")
+    track = payload.track.model_dump()
+    track["youtube_id"] = yt_id
+    saved = db.upsert_track(track)
+    db.set_pinned_source(saved["id"], yt_id, payload.resolved_title.strip()[:160])
+    engine.invalidate_stream_cache(saved["id"])
+    _evict_audio_cache_for_track(saved["id"])
+    return {
+        "ok": True,
+        "track_id": saved["id"],
+        "youtube_id": yt_id,
+        "resolved_title": payload.resolved_title.strip(),
+    }
 
 
 # ------------------------------------------------------------------

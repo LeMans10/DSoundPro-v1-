@@ -41,7 +41,7 @@ Documento vivo de referencia técnica y funcional de **DSoundPro**. Resume la ar
 ## 3. Inventario Completo de Features
 
 ### 3.1 Motor de Audio, Streaming y Matching Inteligente
-- **Prioridad "Audio Oficial" sobre Videos Musicales**: El algoritmo de resolución penaliza videos musicales oficiales (que suelen tener intros, diálogos o efectos extra) y prioriza canales `Artist - Topic` y versiones `Official Audio`.
+- **Prioridad "Audio Oficial" sobre Videos Musicales y Versiones Alternativas**: El algoritmo de resolución penaliza videos musicales oficiales y variantes no solicitadas (Demo, Acústica, Orquestal/Synthesis, En vivo, Remix, Cover, etc. con detección por palabra completa) y prioriza canales `Artist - Topic` / estudio. Incluye selector **"Versiones alternativas / Audio"** por canción (menú de 3 puntos de cada fila o del reproductor) que guarda la fuente elegida en SQLite (`pinned_sources`).
 - **Sin censura por defecto + Switch de filtro**: Reproduce versiones originales/explícitas por defecto; incluye un interruptor en **Configuración → Audio** para activar el modo censurado (*Clean Version*) cuando el usuario lo desee, con invalidación separada de caché (`:0` / `:1`).
 - **Preservación de colaboradores y remixes**: Extrae calificadores obligatorios (`feat.`, `with`, `Remix`, `Acoustic`, `Slowed`, `Live`, etc.) para no confundir remixes/colaboraciones (ej. *Dracula (with JENNIE)*) con la versión original ni sustituir canciones de nombre parecido.
 - **Caché inteligente de audio LRU (offline automático)**: Guarda automáticamente en disco los streams completos reproducidos (`audio_cache/`, clave SHA-256 aislada por estado de censura) con soporte `Range 206`, límite configurable (300 MB por defecto), limpieza automática por menos usados recientemente (LRU) y botón manual de limpieza en Configuración.
@@ -64,7 +64,7 @@ Documento vivo de referencia técnica y funcional de **DSoundPro**. Resume la ar
 - **Descarga universal sin DRM (MP3 / M4A)**: Exportación con carátula en alta resolución y metadatos ID3/MP4 incrustados, compatible con VLC, auto/USB, Samsung Music, Poweramp y cualquier reproductor.
 - **Detección de duplicados**: Evita descargar o duplicar canciones ya presentes en la biblioteca o playlist.
 - **Playlists "Disponible sin conexión" (Auto-Offline)**: Interruptor por playlist que descarga automáticamente todas las canciones faltantes y mantiene descargadas las nuevas que se agreguen.
-- **Importación de playlists y álbumes por URL**: Soporte nativo para enlaces HTTPS de **Spotify**, **Deezer** y **YouTube** (emparejando pistas en catálogo HD).
+- **Importación de playlists y álbumes por URL y CSV/Texto (hasta 300 canciones)**: Soporte nativo para enlaces HTTPS de **Spotify**, **Deezer** y **YouTube**, además de pestaña **Archivo CSV / Texto** (Exportify/Spotify CSV o líneas `Artista - Canción`) sin límites por cuenta Free.
 - **Escaneo de música local e importación**: Sube archivos `.mp3`, `.m4a`, `.wav`, `.flac`, `.ogg` o escanea música del dispositivo (MediaStore en Android / carpeta local en PC).
 - **Reordenación, filtrado y búsqueda en colecciones**: Ordenar y filtrar dentro de Me Gusta, Descargas y Playlists, además de historial de búsquedas recientes.
 - **Sincronización Wi-Fi PC ↔ Android**: Transferencia directa de MP3 y metadatos entre el ordenador y el teléfono en la misma red local.

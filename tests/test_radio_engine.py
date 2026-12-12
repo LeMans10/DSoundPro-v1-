@@ -835,6 +835,114 @@ class TestRadioEngine(unittest.TestCase):
             self.assertTrue(bool(updated_mpl["auto_offline"]))
             mdb.close()
 
+    def test_csv_import_variant_matching_and_pinned_sources(self) -> None:
+        import asyncio
+        from dsoundpro.music_engine import classify_youtube_version, is_resolved_audio_mismatched, score_youtube_candidate
+
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        # 1. Original Studio/Rock track must strongly outscore Demo / Synthesis / Acoustic / Bliss Mix
+        studio_cand = {"id": "Yhwal9i1uyw", "title": "Bring Me To Life (Remastered 2023)", "channel": "Evanescence - Topic", "duration": 236}
+        demo_cand = {"id": "ax39QZPvz-Q", "title": "Evanescence - Bring Me To Life (2002 Demo - Lyric Video)", "channel": "Evanescence", "duration": 233}
+        synth_cand = {"id": "HWFnlfDpnLE", "title": "Evanescence - Bring Me To Life (Synthesis) (Official Audio)", "channel": "Evanescence", "duration": 257}
+        bliss_cand = {"id": "DTPbDeH5o5Q", "title": "Bring Me To Life (Bliss Mix)", "channel": "Evanescence Channel", "duration": 237}
+        tr_bmtl = {"id": "dz_80274512", "source": "deezer", "title": "Bring Me To Life", "artist": "Evanescence", "duration": 235}
+
+        for score_fn, mismatch_fn in (
+            (score_youtube_candidate, is_resolved_audio_mismatched),
+            (mobile_backend._score_yt_candidate, mobile_backend._is_yt_mismatched),
+        ):
+            s_studio = score_fn(studio_cand, "Bring Me To Life", "Evanescence", 235)
+            self.assertGreater(s_studio, score_fn(demo_cand, "Bring Me To Life", "Evanescence", 235) + 8.0)
+            self.assertGreater(s_studio, score_fn(synth_cand, "Bring Me To Life", "Evanescence", 235) + 8.0)
+            self.assertGreater(s_studio, score_fn(bliss_cand, "Bring Me To Life", "Evanescence", 235) + 8.0)
+
+            self.assertTrue(mismatch_fn("Bring Me To Life (2002 Demo)", 233, tr_bmtl))
+            self.assertTrue(mismatch_fn("Bring Me To Life (Synthesis)", 257, tr_bmtl))
+            self.assertTrue(mismatch_fn("Bring Me To Life (Acoustic Version)", 220, tr_bmtl))
+            self.assertFalse(mismatch_fn("Bring Me To Life (Remastered 2023)", 236, tr_bmtl))
+
+            # Whole-word check must NOT penalize "Alive" for "live" or "Demons" for "demo"
+            alive_cand = {"id": "al1", "title": "Alive", "channel": "Pearl Jam - Topic", "duration": 340}
+            demons_cand = {"id": "dm1", "title": "Demons", "channel": "Imagine Dragons - Topic", "duration": 177}
+            self.assertFalse(mismatch_fn("Alive", 340, {"id": "dz_al", "source": "deezer", "title": "Alive", "artist": "Pearl Jam", "duration": 340}))
+            self.assertFalse(mismatch_fn("Demons", 177, {"id": "dz_dm", "source": "deezer", "title": "Demons", "artist": "Imagine Dragons", "duration": 177}))
+            self.assertGreater(score_fn(alive_cand, "Alive", "Pearl Jam", 340), 10.0)
+            self.assertGreater(score_fn(demons_cand, "Demons", "Imagine Dragons", 177), 10.0)
+
+        self.assertEqual(classify_youtube_version("Bring Me To Life (Synthesis)", "Evanescence"), "Orquestal / Synthesis")
+        self.assertEqual(classify_youtube_version("Bring Me To Life (2002 Demo)", "Evanescence"), "Demo")
+        self.assertEqual(classify_youtube_version("Bring Me To Life (Remastered 2023)", "Evanescence - Topic"), "Audio Oficial")
+
+        # 2. Exportify / TXT CSV parsing (Desktop + Android parity)
+        sample_csv = (
+            "\ufeffTrack Name,Artist Name(s),Album Name,Duration (ms)\n"
+            "Bring Me To Life,Evanescence,Fallen,235000\n"
+            "Instant Crush,Daft Punk;Julian Casablancas,Random Access Memories,337000\n"
+        )
+        with patch.object(self.engine, "_deezer_get", new=AsyncMock(return_value=None)), patch.object(
+            self.engine, "_itunes_search", new=AsyncMock(return_value=[])
+        ):
+            parsed = asyncio.run(self.engine.extract_playlist_from_csv(sample_csv, "Exportify Test", limit=300))
+            self.assertEqual(len(parsed["tracks"]), 2)
+            self.assertEqual(parsed["tracks"][0]["title"], "Bring Me To Life")
+            self.assertEqual(parsed["tracks"][0]["duration"], 235)
+            self.assertEqual(parsed["tracks"][1]["artist"], "Daft Punk, Julian Casablancas")
+
+        # 3. Pinned source persistence + FastAPI endpoints (/api/tracks/source, /api/playlists/import-csv, /api/settings)
+        self.db.upsert_track(tr_bmtl)
+        self.db.set_pinned_source(tr_bmtl["id"], "Yhwal9i1uyw", "Bring Me To Life (Remastered 2023)")
+        pin = self.db.get_pinned_source(tr_bmtl["id"])
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin["youtube_id"], "Yhwal9i1uyw")
+
+        with patch.object(server, "db", self.db), patch.object(server, "engine", self.engine):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cache_tmp:
+                with patch.object(server, "AUDIO_CACHE_DIR", Path(cache_tmp)):
+                    client = TestClient(server.app)
+                    r_src = client.post(
+                        "/api/tracks/source",
+                        json={"track": tr_bmtl, "youtube_id": "3YxaaGgTQYM", "resolved_title": "Official HD Music Video"},
+                    )
+                    self.assertEqual(r_src.status_code, 200)
+                    self.assertEqual(self.db.get_pinned_source(tr_bmtl["id"])["youtube_id"], "3YxaaGgTQYM")
+
+                    r_set = client.post(
+                        "/api/settings",
+                        json={"censorship_filter": True, "audio_cache_mb": 500, "audio_output_id": "speaker"},
+                    )
+                    self.assertEqual(r_set.status_code, 200)
+                    self.assertTrue(r_set.json()["settings"]["censorship_filter"])
+                    self.assertEqual(r_set.json()["settings"]["audio_cache_mb"], 500)
+                    self.assertEqual(r_set.json()["settings"]["audio_output_id"], "speaker")
+
+                    with patch.object(self.engine, "_deezer_get", new=AsyncMock(return_value=None)), patch.object(
+                        self.engine, "_itunes_search", new=AsyncMock(return_value=[])
+                    ):
+                        r_csv = client.post(
+                            "/api/playlists/import-csv",
+                            json={"content": "1. Evanescence - Bring Me To Life\n2. Muse - Uprising", "name": "Rock Mix"},
+                        )
+                        self.assertEqual(r_csv.status_code, 200)
+                        self.assertEqual(r_csv.json()["imported_count"], 2)
+                        self.assertEqual(r_csv.json()["playlist"]["name"], "Rock Mix")
+
+        # 4. Android MobileDB parity for pinned_sources & CSV parsing
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            st = Path(tmpdir) / "static"
+            st.mkdir()
+            mapp = mobile_backend.MobileAppState(Path(tmpdir), st, None)
+            mapp.db.upsert_track(tr_bmtl)
+            mapp.db.set_pinned_source(tr_bmtl["id"], "Yhwal9i1uyw", "Studio")
+            self.assertEqual(mapp.db.get_pinned_source(tr_bmtl["id"])["youtube_id"], "Yhwal9i1uyw")
+            with patch.object(mapp, "_dz_get", return_value=None):
+                m_csv = mapp.extract_playlist_from_csv("Evanescence - Bring Me To Life\nLinkin Park - Numb", "Mob CSV", limit=300)
+                self.assertEqual(len(m_csv["tracks"]), 2)
+            mapp.db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -166,17 +166,29 @@ public class MainActivity extends AppCompatActivity {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 boolean wantsJson = false;
+                boolean wantsCsv = false;
                 if (fileChooserParams != null && fileChooserParams.getAcceptTypes() != null) {
                     for (String t : fileChooserParams.getAcceptTypes()) {
-                        if (t != null && t.toLowerCase().contains("json")) {
+                        if (t == null) continue;
+                        String tl = t.toLowerCase();
+                        if (tl.contains("json")) {
                             wantsJson = true;
                             break;
+                        }
+                        if (tl.contains("csv") || tl.contains("text") || tl.contains("txt")) {
+                            wantsCsv = true;
                         }
                     }
                 }
                 if (wantsJson) {
                     intent.setType("*/*");
                     intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
+                } else if (wantsCsv) {
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                            "text/csv", "text/comma-separated-values", "text/plain",
+                            "application/csv", "application/vnd.ms-excel"
+                    });
                 } else {
                     intent.setType("audio/*");
                     intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);

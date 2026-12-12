@@ -6,6 +6,19 @@ A partir de **`V11.12.26`**, el proyecto adopta versionado basado en fecha **`Vd
 
 ---
 
+## [V12.12.26] — 2026-12-12
+
+### Añadido
+- **Importación de playlists por archivo CSV / Texto (hasta 300 canciones)**: Nueva pestaña en el modal *Importar Playlist* compatible con CSV de Spotify/Exportify y listas `Artista - Canción` (PC y Android, con selector nativo CSV/TXT en `MainActivity.java`).
+- **Selector de Versiones Alternativas por canción**: Nueva opción *"Versiones alternativas / Audio"* en el menú de 3 puntos (filas y reproductor) que lista variantes etiquetadas (*Audio Oficial, Estudio, Orquestal/Synthesis, Demo, Acústica, En vivo, Remix, Video Oficial*) y fija la fuente seleccionada por el usuario (`pinned_sources`).
+
+### Mejorado y Corregido
+- **Matching estudio-primero mejorado (ej. *Bring Me To Life* de Evanescence)**: Penalización estricta por palabra completa para variantes no solicitadas (`demo`, `synthesis`, `acoustic`, `unplugged`, `orchestral`, `bliss mix`, etc.) y auto-reparación de pistas previamente cacheadas.
+- **Nuevo orden en Búsqueda**: Muestra primero las **3 mejores canciones**, luego los **Artistas** y después el **resto de canciones**.
+- Corrección en `/api/settings` de escritorio (`SettingsUpdate`) para persistir `censorship_filter`, `audio_cache_mb` y `audio_output_id`.
+
+---
+
 ## [V11.12.26] — 2026-12-11
 
 ### Añadido (Bloque C — Nuevos Features)

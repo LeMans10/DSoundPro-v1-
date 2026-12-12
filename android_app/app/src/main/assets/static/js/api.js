@@ -237,6 +237,34 @@ const API = {
     });
   },
 
+  importCsvPlaylist(content, filename = "", name = "") {
+    return this.request("/api/playlists/import-csv", {
+      method: "POST",
+      timeoutMs: 180000,
+      body: JSON.stringify({ content, filename, name }),
+    });
+  },
+
+  getTrackVersions(track) {
+    return this.request("/api/tracks/versions", {
+      method: "POST",
+      timeoutMs: 30000,
+      body: JSON.stringify({ track: this.cleanTrack(track) }),
+    });
+  },
+
+  selectTrackSource(track, youtubeId, resolvedTitle = "") {
+    return this.request("/api/tracks/source", {
+      method: "POST",
+      timeoutMs: 15000,
+      body: JSON.stringify({
+        track: this.cleanTrack(track),
+        youtube_id: youtubeId,
+        resolved_title: resolvedTitle,
+      }),
+    });
+  },
+
   // Downloads
   getDownloads() {
     return this.request("/api/downloads");

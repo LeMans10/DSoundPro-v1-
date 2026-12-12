@@ -1080,12 +1080,24 @@ function renderSearchView(container) {
   const artists = res.artists || [];
   tracks.forEach(registerTrack);
 
+  const topTracks = artists.length > 0 && tracks.length > 0 ? tracks.slice(0, 3) : [];
+  const restTracks = artists.length > 0 && tracks.length > 0 ? tracks.slice(3) : tracks;
+
   container.innerHTML = `
     <div class="section-head">
       <h1 class="section-title">Resultados para "${esc(state.searchQuery)}"</h1>
       ${tracks.length ? `<button class="pill-btn accent-pill" id="btn-play-search-all">Reproducir resultados</button>` : ""}
     </div>
     ${modeBar}
+    ${
+      topTracks.length
+        ? `
+      <section class="section-block">
+        <h3 class="section-title" style="font-size:1.05rem;margin-bottom:10px">Mejores resultados</h3>
+        <div class="track-list">${topTracks.map((t, i) => renderTrackRow(t, i, "search")).join("")}</div>
+      </section>`
+        : ""
+    }
     ${
       artists.length
         ? `
@@ -1109,14 +1121,21 @@ function renderSearchView(container) {
       </section>`
         : ""
     }
-    <section class="section-block">
-      <h3 class="section-title" style="font-size:1.05rem;margin-bottom:10px">Canciones (${tracks.length})</h3>
-      ${
-        tracks.length
-          ? `<div class="track-list">${tracks.map((t, i) => renderTrackRow(t, i, "search")).join("")}</div>`
-          : `<div class="empty-state"><p>No encontramos canciones. Prueba cambiar a modo <strong>YouTube / URL Directa</strong> arriba.</p></div>`
-      }
-    </section>
+    ${
+      restTracks.length || !topTracks.length
+        ? `
+      <section class="section-block">
+        <h3 class="section-title" style="font-size:1.05rem;margin-bottom:10px">${topTracks.length ? `Más canciones (${restTracks.length})` : `Canciones (${tracks.length})`}</h3>
+        ${
+          restTracks.length
+            ? `<div class="track-list">${restTracks
+                .map((t, i) => renderTrackRow(t, topTracks.length ? i + 3 : i, "search"))
+                .join("")}</div>`
+            : `<div class="empty-state"><p>No encontramos canciones. Prueba cambiar a modo <strong>YouTube / URL Directa</strong> arriba.</p></div>`
+        }
+      </section>`
+        : ""
+    }
   `;
 
   const playAllBtn = $("#btn-play-search-all", container);
@@ -2664,7 +2683,8 @@ async function playTrack(track, contextList = null, opts = {}) {
     audioEngine.ensureGraph();
     if (audioEngine.crossfade) audioEngine.fadeIn(1.2);
     else audioEngine.resetGain();
-    audio.src = `/api/stream/${encodeURIComponent(state.currentTrack.id)}`;
+    const bust = opts.cacheBust ? `?v=${encodeURIComponent(opts.cacheBust)}` : "";
+    audio.src = `/api/stream/${encodeURIComponent(state.currentTrack.id)}${bust}`;
     audio.playbackRate = audioEngine.playbackRate;
     const startAt = Number(opts.startAt) || 0;
     if (startAt > 0) {
@@ -3992,27 +4012,72 @@ function openCreatePlaylistModal() {
 function openImportYoutubePlaylistModal() {
   openModal(`
     <div class="modal-header">
-      <h3>Importar Playlist por Enlace</h3>
+      <h3>Importar Playlist</h3>
       <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
     </div>
-    <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
-      Pega el enlace público de cualquier playlist o álbum de <strong>Spotify</strong>, <strong>Deezer</strong> o <strong>YouTube / YouTube Music</strong> (hasta 300 canciones).
-    </p>
-    <form id="form-import-yt-pl">
-      <div class="form-field">
-        <label>URL de Spotify, Deezer o YouTube</label>
-        <input type="url" id="yt-pl-url" required placeholder="https://open.spotify.com/playlist/... o deezer.com o youtube.com" />
-      </div>
-      <div class="form-field">
-        <label>Nombre personalizado (opcional)</label>
-        <input type="text" id="yt-pl-name" placeholder="Dejar vacío para usar el título original" maxlength="80" />
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
-        <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
-        <button type="submit" class="pill-btn accent-pill" id="btn-submit-yt-pl">Importar</button>
-      </div>
-    </form>
+    <div class="modal-tabs" role="tablist">
+      <button type="button" class="modal-tab-btn active" data-imp-tab="url"><i class="fa-solid fa-link" aria-hidden="true"></i> Por Enlace</button>
+      <button type="button" class="modal-tab-btn" data-imp-tab="csv"><i class="fa-solid fa-file-csv" aria-hidden="true"></i> Archivo CSV / Texto</button>
+    </div>
+
+    <div id="imp-panel-url">
+      <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
+        Pega el enlace público de cualquier playlist o álbum de <strong>Spotify</strong>, <strong>Deezer</strong> o <strong>YouTube / YouTube Music</strong> (hasta 300 canciones).
+      </p>
+      <form id="form-import-yt-pl">
+        <div class="form-field">
+          <label>URL de Spotify, Deezer o YouTube</label>
+          <input type="url" id="yt-pl-url" required placeholder="https://open.spotify.com/playlist/... o deezer.com o youtube.com" />
+        </div>
+        <div class="form-field">
+          <label>Nombre personalizado (opcional)</label>
+          <input type="text" id="yt-pl-name" placeholder="Dejar vacío para usar el título original" maxlength="80" />
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+          <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+          <button type="submit" class="pill-btn accent-pill" id="btn-submit-yt-pl">Importar</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="imp-panel-csv" hidden>
+      <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
+        Importa playlists completas de <strong>300 canciones sin límite</strong> (incluso privadas o con cuenta Spotify Free vía Exportify) subiendo un <code>.csv</code> / <code>.txt</code> o pegando líneas <em>Artista - Canción</em>.
+      </p>
+      <form id="form-import-csv-pl">
+        <div class="form-field">
+          <label>Archivo CSV o TXT (opcional si pegas la lista abajo)</label>
+          <label class="csv-file-picker" for="csv-pl-file">
+            <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
+            <span id="csv-file-label">Seleccionar archivo .csv o .txt...</span>
+          </label>
+          <input type="file" id="csv-pl-file" accept=".csv,.txt,text/csv,text/plain" hidden />
+        </div>
+        <div class="form-field">
+          <label>O pega aquí tu lista de canciones</label>
+          <textarea id="csv-pl-text" class="csv-textarea" rows="4" placeholder="Evanescence - Bring Me To Life&#10;Tame Impala - Let It Happen&#10;..."></textarea>
+        </div>
+        <div class="form-field">
+          <label>Nombre de la playlist</label>
+          <input type="text" id="csv-pl-name" placeholder="Ej. Mi Playlist Spotify" maxlength="80" />
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+          <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+          <button type="submit" class="pill-btn accent-pill" id="btn-submit-csv-pl">Importar CSV</button>
+        </div>
+      </form>
+    </div>
   `);
+
+  $$("[data-imp-tab]").forEach((tabBtn) => {
+    tabBtn.onclick = () => {
+      const target = tabBtn.dataset.impTab;
+      $$("[data-imp-tab]").forEach((b) => b.classList.toggle("active", b.dataset.impTab === target));
+      $("#imp-panel-url").hidden = target !== "url";
+      $("#imp-panel-csv").hidden = target !== "csv";
+    };
+  });
+
   $("#yt-pl-url").focus();
   $("#form-import-yt-pl").onsubmit = async (e) => {
     e.preventDefault();
@@ -4035,6 +4100,136 @@ function openImportYoutubePlaylistModal() {
       showToast(`Error importando playlist: ${err.message}`);
     }
   };
+
+  let loadedCsvText = "";
+  let loadedCsvFilename = "";
+  const fileInput = $("#csv-pl-file");
+  if (fileInput) {
+    fileInput.onchange = async () => {
+      const f = fileInput.files?.[0];
+      if (!f) return;
+      loadedCsvFilename = f.name || "playlist.csv";
+      $("#csv-file-label").textContent = `${loadedCsvFilename} (${Math.max(1, Math.round(f.size / 1024))} KB)`;
+      try {
+        loadedCsvText = await f.text();
+        if (!$("#csv-pl-name").value.trim() && loadedCsvFilename) {
+          $("#csv-pl-name").value = loadedCsvFilename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 80);
+        }
+      } catch (_) {
+        showToast("No se pudo leer el archivo seleccionado");
+      }
+    };
+  }
+
+  $("#form-import-csv-pl").onsubmit = async (e) => {
+    e.preventDefault();
+    const pasted = ($("#csv-pl-text")?.value || "").trim();
+    const content = loadedCsvText.trim() || pasted;
+    if (!content) {
+      showToast("Selecciona un archivo CSV/TXT o pega una lista de canciones");
+      return;
+    }
+    const name = ($("#csv-pl-name")?.value || "").trim();
+    const btn = $("#btn-submit-csv-pl");
+    btn.disabled = true;
+    btn.textContent = "Importando...";
+    showToast("Emparejando canciones del CSV, esto puede tardar unos segundos...");
+    try {
+      const res = await API.importCsvPlaylist(content, loadedCsvFilename, name);
+      closeModal();
+      await refreshSidebarAndMeta();
+      showToast(`✓ Playlist CSV importada (${res.imported_count || 0} canciones)`);
+      if (res.playlist?.id) navigate("playlist", { playlistId: res.playlist.id });
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "Importar CSV";
+      showToast(`Error importando CSV: ${err.message}`);
+    }
+  };
+}
+
+async function openTrackVersionsModal(track) {
+  if (!track) return;
+  openModal(`
+    <div class="modal-header">
+      <div>
+        <h3>Versiones alternativas</h3>
+        <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:2px">${esc(track.title)} — ${esc(track.artist)}</div>
+      </div>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:10px">
+      Si sonó una versión acústica, remix, en vivo o distinta a la que buscabas, elige aquí la fuente exacta (quedará guardada para esta canción).
+    </p>
+    <div id="versions-host" class="version-list">
+      <div class="version-loading"><div class="mini-spinner"></div> Buscando versiones disponibles...</div>
+    </div>
+  `);
+
+  const host = $("#versions-host");
+  try {
+    const res = await API.getTrackVersions(track);
+    if (!host || !host.isConnected) return;
+    const versions = res.versions || [];
+    if (!versions.length) {
+      host.innerHTML = `<div class="empty-state" style="padding:20px 10px"><p>No encontramos versiones alternativas en este momento.</p></div>`;
+      return;
+    }
+    host.innerHTML = versions
+      .map(
+        (v, idx) => `
+      <button type="button" class="version-row ${v.is_active ? "active" : ""}" data-ver-idx="${idx}">
+        <img class="version-thumb" src="${esc(v.thumbnail || track.cover_url || FALLBACK_COVER)}" alt="" loading="lazy" />
+        <div class="version-meta">
+          <div class="version-title">${esc(v.title)}</div>
+          <div class="version-sub">
+            <span class="version-badge">${esc(v.badge || "Audio")}</span>
+            <span>${esc(v.channel)}</span>
+            ${v.duration ? `<span>• ${fmtTime(v.duration)}</span>` : ""}
+          </div>
+        </div>
+        ${v.is_active ? `<span class="version-active-tag"><i class="fa-solid fa-check" aria-hidden="true"></i> Activa</span>` : `<i class="fa-solid fa-play" style="color:var(--text-muted);font-size:0.82rem" aria-hidden="true"></i>`}
+      </button>`
+      )
+      .join("");
+
+    $$("[data-ver-idx]", host).forEach((btn) => {
+      btn.onclick = async () => {
+        const chosen = versions[Number(btn.dataset.verIdx)];
+        if (!chosen) return;
+        btn.disabled = true;
+        try {
+          await API.selectTrackSource(track, chosen.youtube_id, chosen.title);
+          track.youtube_id = chosen.youtube_id;
+          const reg = state.trackMap.get(track.id);
+          if (reg) reg.youtube_id = chosen.youtube_id;
+          state.queue.forEach((qt) => {
+            if (qt.id === track.id) qt.youtube_id = chosen.youtube_id;
+          });
+          if (state.currentTrack && state.currentTrack.id === track.id) {
+            state.currentTrack.youtube_id = chosen.youtube_id;
+          }
+          closeModal();
+          showToast(`✓ Versión aplicada: ${chosen.badge || "Seleccionada"}`);
+          const isCurrent = state.currentTrack && state.currentTrack.id === track.id;
+          const resumeAt = isCurrent && audio.currentTime > 3 ? Math.floor(audio.currentTime) : 0;
+          playTrack(track, isCurrent ? null : undefined, {
+            fromQueueJump: isCurrent,
+            skipCheckBypass: true,
+            startAt: resumeAt,
+            cacheBust: `${chosen.youtube_id}_${Date.now()}`,
+          });
+        } catch (err) {
+          btn.disabled = false;
+          showToast(`No se pudo cambiar versión: ${err.message}`);
+        }
+      };
+    });
+  } catch (err) {
+    if (host && host.isConnected) {
+      host.innerHTML = `<div class="empty-state" style="padding:18px 10px"><p>Error buscando versiones: ${esc(err.message)}</p></div>`;
+    }
+  }
 }
 
 function openWifiSyncModal() {
@@ -4231,6 +4426,7 @@ function showContextMenu(track, x, y) {
     <button class="ctx-item" data-ctx-act="like"><i class="${isLiked ? "fa-solid fa-heart-crack" : "fa-solid fa-heart"} fa-fw" aria-hidden="true"></i><span>${isLiked ? "Quitar de Me Gusta" : "Añadir a Me Gusta"}</span></button>
     <button class="ctx-item" data-ctx-act="playlist"><i class="fa-solid fa-music fa-fw" aria-hidden="true"></i><span>Añadir a Playlist...</span></button>
     <div class="ctx-divider"></div>
+    <button class="ctx-item" data-ctx-act="versions"><i class="fa-solid fa-code-branch fa-fw" aria-hidden="true"></i><span>Versiones alternativas / Audio</span></button>
     <button class="ctx-item" data-ctx-act="download"><i class="fa-solid fa-download fa-fw" aria-hidden="true"></i><span>${isLocal ? "Guardar archivo MP3 en dispositivo" : "Descargar MP3 (Universal)"}</span></button>
     <button class="ctx-item" data-ctx-act="artist"><i class="fa-solid fa-microphone-lines fa-fw" aria-hidden="true"></i><span>Ver más de ${esc(track.artist)}</span></button>
   `;
@@ -4256,6 +4452,7 @@ function showContextMenu(track, x, y) {
     else if (act === "queue") addToQueue(track, false);
     else if (act === "like") toggleLikeTrack(track);
     else if (act === "playlist") openAddToPlaylistModal(track);
+    else if (act === "versions") openTrackVersionsModal(track);
     else if (act === "download") {
       if (isLocal) triggerDeviceFileSave(track.id);
       else startTrackDownload(track);
@@ -4531,6 +4728,7 @@ function bindGlobalEvents() {
       ${
         track
           ? `<div class="ctx-divider"></div>
+             <button class="ctx-item" data-fs-menu-act="versions"><i class="fa-solid fa-code-branch fa-fw" aria-hidden="true"></i><span>Versiones alternativas</span></button>
              <button class="ctx-item" data-fs-menu-act="playlist"><i class="fa-solid fa-music fa-fw" aria-hidden="true"></i><span>Añadir a Playlist...</span></button>`
           : ""
       }
@@ -4552,6 +4750,8 @@ function bindGlobalEvents() {
         setFullscreenMode("player", "swipe-in-left");
       } else if (act === "eq" || act === "speed" || act === "timer") {
         setFullscreenMode("eq", "subtab-enter");
+      } else if (act === "versions" && track) {
+        openTrackVersionsModal(track);
       } else if (act === "playlist" && track) {
         openAddToPlaylistModal(track);
       }

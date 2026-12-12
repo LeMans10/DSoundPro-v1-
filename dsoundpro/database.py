@@ -315,6 +315,13 @@ class Database:
                     last_event_at REAL NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS pinned_sources (
+                    track_id TEXT PRIMARY KEY,
+                    youtube_id TEXT NOT NULL,
+                    resolved_title TEXT DEFAULT '',
+                    updated_at REAL NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_history_played_at ON play_history(played_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_tracks_downloaded ON tracks(is_downloaded);
                 CREATE INDEX IF NOT EXISTS idx_playlist_pos ON playlist_tracks(playlist_id, position);
@@ -454,6 +461,29 @@ class Database:
                 WHERE id = ?
                 """,
                 (youtube_id, duration, duration, now, track_id),
+            )
+
+    def get_pinned_source(self, track_id: str) -> dict[str, Any] | None:
+        with _DB_LOCK, self._connect() as conn:
+            row = conn.execute(
+                "SELECT track_id, youtube_id, resolved_title, updated_at FROM pinned_sources WHERE track_id = ?",
+                (track_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def set_pinned_source(self, track_id: str, youtube_id: str, resolved_title: str = "") -> None:
+        now = time.time()
+        with _DB_LOCK, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO pinned_sources (track_id, youtube_id, resolved_title, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (track_id, youtube_id, resolved_title, now),
+            )
+            conn.execute(
+                "UPDATE tracks SET youtube_id = ?, updated_at = ? WHERE id = ?",
+                (youtube_id, now, track_id),
             )
 
     def mark_track_downloaded(

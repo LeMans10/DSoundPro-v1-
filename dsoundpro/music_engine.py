@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
+import io
 import json
 import re
 import time
@@ -80,7 +82,22 @@ _YT_UNWANTED_VARIANTS = (
     "cover", "piano", "guitar", "karaoke", "instrumental", "8d", "slowed", "sped up",
     "nightcore", "remix", "live", "concert", "reaction", "tutorial", "sheets", "sheet music",
     "voiceover", "amv", "best part", "1 hour", "10 hours", "loop", "extended", "pitched",
+    "acoustic", "acustico", "unplugged", "demo", "stripped", "orchestral", "symphonic",
+    "synthesis", "ballad", "lofi", "lo fi", "reimagined", "alternate", "alternative",
+    "sessions", "bliss mix", "choir", "strings", "mashup",
 )
+_YT_STRONG_ALT_VARIANTS = (
+    "demo", "synthesis", "acoustic", "acustico", "unplugged", "orchestral", "symphonic",
+    "stripped", "piano", "ballad", "lofi", "lo fi", "reimagined", "bliss mix",
+    "karaoke", "instrumental", "cover", "live", "concert", "slowed", "sped up", "nightcore",
+)
+
+
+def _has_variant_term(norm_text: str, term: str) -> bool:
+    """Whole-word/phrase check on normalized lowercase text so e.g. 'live' never matches 'alive'."""
+    if not norm_text or not term:
+        return False
+    return f" {term} " in f" {norm_text} "
 _YT_VERSION_KEYWORDS = {
     "remix", "mix", "acoustic", "acustico", "live", "vivo", "unplugged", "demo",
     "instrumental", "karaoke", "slowed", "sped", "nightcore", "reverb", "vip",
@@ -284,15 +301,15 @@ def score_youtube_candidate(
         if missing_q:
             score -= 7.5 * (len(missing_q) / len(required_qualifiers))
 
-    # 5. Penalize unwanted covers / piano / loops / AMVs unless explicitly requested
+    # 5. Penalize unwanted covers / demos / acoustic / orchestral / loops unless explicitly requested
     requested_context = f"{_norm_match_text(target_title)} {_norm_match_text(target_artist)}"
     candidate_context = f"{c_full_norm} {c_chan_norm}"
     collab_matched = bool(collab_tokens and any(w in cand_ctx_tokens for w in collab_tokens))
     for kw in _YT_UNWANTED_VARIANTS:
         if kw == "remix" and collab_matched:
             continue
-        if kw in candidate_context and kw not in requested_context:
-            score -= 3.5
+        if _has_variant_term(candidate_context, kw) and not _has_variant_term(requested_context, kw):
+            score -= 5.8 if kw in _YT_STRONG_ALT_VARIANTS else 3.8
 
     # 6. Prioritize pure Official Audio / Topic masters over Official Music Videos (which often contain SFX/skits)
     is_music_video = bool(_YT_MUSIC_VIDEO_RE.search(raw_cand_title))
@@ -368,7 +385,45 @@ def is_resolved_audio_mismatched(
             return True
         if censorship_filter and _YT_EXPLICIT_RE.search(resolved_title):
             return True
+        # Auto-heal cached unwanted alternate versions (Demo, Synthesis, Acoustic, Live, Cover, etc.)
+        req_norm = f"{_norm_match_text(target_title)} {_norm_match_text(track.get('artist') or '')}"
+        res_norm = _norm_match_text(resolved_title)
+        for kw in _YT_STRONG_ALT_VARIANTS:
+            if _has_variant_term(res_norm, kw) and not _has_variant_term(req_norm, kw):
+                return True
     return False
+
+
+def classify_youtube_version(title: str, channel: str = "") -> str:
+    """Return a clean human-readable Spanish version badge for a YouTube audio candidate."""
+    raw = title or ""
+    norm = _norm_match_text(raw)
+    chan_lower = (channel or "").lower()
+    if _has_variant_term(norm, "synthesis") or _has_variant_term(norm, "orchestral") or _has_variant_term(norm, "symphonic"):
+        return "Orquestal / Synthesis"
+    if _has_variant_term(norm, "acoustic") or _has_variant_term(norm, "acustico") or _has_variant_term(norm, "unplugged") or _has_variant_term(norm, "stripped"):
+        return "Acústica"
+    if _has_variant_term(norm, "demo"):
+        return "Demo"
+    if _has_variant_term(norm, "live") or _has_variant_term(norm, "concert"):
+        return "En vivo"
+    if _has_variant_term(norm, "remix") or _has_variant_term(norm, "bliss mix"):
+        return "Remix / Mix"
+    if _has_variant_term(norm, "piano") or _has_variant_term(norm, "cover"):
+        return "Piano / Cover"
+    if _has_variant_term(norm, "slowed") or _has_variant_term(norm, "sped up") or _has_variant_term(norm, "nightcore"):
+        return "Slowed / Sped Up"
+    if _has_variant_term(norm, "instrumental") or _has_variant_term(norm, "karaoke"):
+        return "Instrumental"
+    if _YT_CLEAN_RE.search(raw):
+        return "Versión Clean"
+    if _YT_MUSIC_VIDEO_RE.search(raw):
+        return "Video Oficial"
+    if chan_lower.endswith("- topic") or "official audio" in raw.lower() or "audio oficial" in raw.lower():
+        return "Audio Oficial"
+    if "remaster" in norm:
+        return "Estudio (Remastered)"
+    return "Audio / Estudio"
 
 
 def find_best_youtube_id_sync(track: dict[str, Any], censorship_filter: bool = False) -> str:
@@ -735,7 +790,9 @@ class MusicEngine:
         if cached and time.time() < cached["expires_at"]:
             return cached
 
-        youtube_id = (track.get("youtube_id") or "").strip()
+        pinned = self.db.get_pinned_source(track_id)
+        is_pinned = bool(pinned and pinned.get("youtube_id"))
+        youtube_id = (pinned["youtube_id"] if is_pinned else (track.get("youtube_id") or "")).strip()
         if not youtube_id and track_id.startswith("yt_"):
             youtube_id = track_id[3:]
 
@@ -743,7 +800,7 @@ class MusicEngine:
             resolved: dict[str, Any] | None = None
             if youtube_id:
                 resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, youtube_id, True)
-                if is_resolved_audio_mismatched(
+                if not is_pinned and is_resolved_audio_mismatched(
                     resolved.get("resolved_title", ""),
                     int(resolved.get("duration") or 0),
                     track,
@@ -1131,6 +1188,207 @@ class MusicEngine:
         extracted = await self.extract_youtube_playlist(raw, limit=limit)
         extracted["source"] = "YouTube"
         return extracted
+
+    async def find_track_versions(self, track: dict[str, Any], limit: int = 14) -> dict[str, Any]:
+        """Find studio, official audio, video, acoustic, live, demo, and remix versions for a track."""
+        artist = (track.get("artist") or "").strip()
+        title = (track.get("title") or "").strip()
+        expected_dur = int(track.get("duration") or 0)
+        clean_title = _YT_PAREN_RE.sub("", title).strip() or title
+        censorship_filter = bool(self.db.get_settings().get("censorship_filter", False))
+        track_id = str(track.get("id") or "")
+        pinned = self.db.get_pinned_source(track_id) if track_id else None
+        saved_db = self.db.get_track(track_id) if track_id else None
+        active_yt = (
+            (pinned or {}).get("youtube_id")
+            or (saved_db or {}).get("youtube_id")
+            or track.get("youtube_id")
+            or (track_id[3:] if track_id.startswith("yt_") else "")
+        )
+
+        def _search_sync() -> list[dict[str, Any]]:
+            flat_opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
+            seen: set[str] = set()
+            items: list[dict[str, Any]] = []
+            queries = [
+                (f'{artist} "{clean_title}" official audio', 6),
+                (f"{artist} - {clean_title}", 6),
+                (f"{artist} {clean_title} acoustic OR live OR remix", 5),
+            ]
+            with yt_dlp.YoutubeDL(flat_opts) as ydl:
+                for q, cnt in queries:
+                    try:
+                        info = ydl.extract_info(f"ytsearch{cnt}:{q.strip()}", download=False)
+                        for e in (info or {}).get("entries") or []:
+                            if not e or not e.get("id"):
+                                continue
+                            vid = str(e["id"])
+                            if vid in seen:
+                                continue
+                            dur = int(e.get("duration") or 0)
+                            if dur > 0 and (dur < 30 or dur > 1200):
+                                continue
+                            seen.add(vid)
+                            ctitle = str(e.get("title") or "Sin título").strip()
+                            cchan = str(e.get("channel") or e.get("uploader") or "YouTube").strip()
+                            sc = score_youtube_candidate(
+                                e, title, artist, expected_dur, censorship_filter=censorship_filter
+                            )
+                            badge = classify_youtube_version(ctitle, cchan)
+                            items.append({
+                                "youtube_id": vid,
+                                "title": ctitle,
+                                "channel": cchan,
+                                "duration": dur,
+                                "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                                "badge": badge,
+                                "score": sc,
+                                "is_active": vid == active_yt,
+                            })
+                    except Exception:
+                        pass
+            items.sort(key=lambda x: (1 if x["is_active"] else 0, x["score"]), reverse=True)
+            return items[:limit]
+
+        versions = await asyncio.to_thread(_search_sync)
+        return {
+            "track_id": track_id,
+            "active_youtube_id": active_yt,
+            "is_pinned": bool(pinned),
+            "versions": versions,
+        }
+
+    async def extract_playlist_from_csv(
+        self,
+        content: str,
+        fallback_title: str = "Playlist CSV",
+        limit: int = 300,
+    ) -> dict[str, Any]:
+        """Parse Exportify/Spotify CSV, generic CSV, or plain text (Artist - Song) up to 300 tracks."""
+        text = (content or "").lstrip("\ufeff").strip()
+        if not text:
+            raise ValueError("El archivo o texto está vacío.")
+        limit = max(1, min(int(limit or 300), 300))
+
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if not lines:
+            raise ValueError("No se encontraron canciones en el contenido.")
+
+        raw_items: list[dict[str, Any]] = []
+
+        # Detect delimiter & header row for CSV (Exportify / TuneMyMusic / Soundiiz / custom)
+        first_line = lines[0]
+        delim = ","
+        for candidate_d in (",", ";", "\t"):
+            if first_line.count(candidate_d) > first_line.count(delim):
+                delim = candidate_d
+
+        def _norm_col(name: str) -> str:
+            return re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
+
+        title_keys = {"track name", "title", "titulo", "cancion", "song", "song name", "name", "track"}
+        artist_keys = {"artist name s", "artist name", "artists", "artist", "artista", "artistas", "channel"}
+        album_keys = {"album name", "album"}
+        dur_ms_keys = {"duration ms", "track duration ms"}
+        dur_s_keys = {"duration", "duracion", "length"}
+
+        parsed_as_csv = False
+        if delim in first_line:
+            try:
+                reader = csv.DictReader(io.StringIO(text), delimiter=delim)
+                fieldnames = reader.fieldnames or []
+                col_map = {_norm_col(f): f for f in fieldnames if f}
+                t_col = next((col_map[k] for k in title_keys if k in col_map), None)
+                a_col = next((col_map[k] for k in artist_keys if k in col_map), None)
+                al_col = next((col_map[k] for k in album_keys if k in col_map), None)
+                dms_col = next((col_map[k] for k in dur_ms_keys if k in col_map), None)
+                ds_col = next((col_map[k] for k in dur_s_keys if k in col_map), None)
+                if t_col:
+                    parsed_as_csv = True
+                    for row in reader:
+                        if len(raw_items) >= limit:
+                            break
+                        tn = re.sub(r"\s+", " ", str(row.get(t_col) or "")).strip()
+                        if not tn:
+                            continue
+                        ta = re.sub(r"\s+", " ", str(row.get(a_col) or "")).strip() if a_col else ""
+                        ta = ta.replace(";", ", ")
+                        al = re.sub(r"\s+", " ", str(row.get(al_col) or "")).strip() if al_col else ""
+                        dur = 0
+                        if dms_col and row.get(dms_col):
+                            try:
+                                dur = int(float(str(row[dms_col]).strip()) // 1000)
+                            except Exception:
+                                dur = 0
+                        elif ds_col and row.get(ds_col):
+                            raw_d = str(row[ds_col]).strip()
+                            if ":" in raw_d:
+                                parts = raw_d.split(":")
+                                try:
+                                    dur = int(parts[0]) * 60 + int(parts[1])
+                                except Exception:
+                                    dur = 0
+                            else:
+                                try:
+                                    dv = int(float(raw_d))
+                                    dur = dv // 1000 if dv > 3600 else dv
+                                except Exception:
+                                    dur = 0
+                        raw_items.append({"title": tn, "artist": ta, "album": al, "duration": dur})
+            except Exception:
+                parsed_as_csv = False
+
+        if not parsed_as_csv:
+            for ln in lines[:limit]:
+                clean = re.sub(r"^\s*\d+[\.\)\-]\s*", "", ln).strip()
+                if not clean:
+                    continue
+                if " - " in clean:
+                    art, tit = [p.strip() for p in clean.split(" - ", 1)]
+                    raw_items.append({"title": tit, "artist": art, "album": "", "duration": 0})
+                elif " — " in clean:
+                    art, tit = [p.strip() for p in clean.split(" — ", 1)]
+                    raw_items.append({"title": tit, "artist": art, "album": "", "duration": 0})
+                else:
+                    raw_items.append({"title": clean, "artist": "", "album": "", "duration": 0})
+
+        if not raw_items:
+            raise ValueError("No se reconocieron canciones válidas en el CSV/texto.")
+
+        sem = asyncio.Semaphore(10)
+
+        async def _match_item(item: dict[str, Any]) -> dict[str, Any]:
+            tn = item["title"]
+            ta = item["artist"]
+            primary_art = ta.split(",")[0].strip() if ta else ""
+            q = f"{primary_art} {tn}".strip()
+            async with sem:
+                try:
+                    dz = await self._deezer_get("/search/track", {"q": q, "limit": 3})
+                    if dz and dz.get("data"):
+                        return self._normalize_deezer_track(dz["data"][0])
+                except Exception:
+                    pass
+                try:
+                    it = await self._itunes_search(q, limit=2)
+                    if it:
+                        return it[0]
+                except Exception:
+                    pass
+                return {
+                    "id": _make_track_id("csv", f"{ta}-{tn}"),
+                    "title": tn,
+                    "artist": ta or "Artista",
+                    "album": item.get("album") or fallback_title,
+                    "duration": int(item.get("duration") or 0),
+                    "cover_url": "",
+                    "source": "online",
+                    "youtube_id": "",
+                    "preview_url": "",
+                }
+
+        tracks = await asyncio.gather(*[_match_item(it) for it in raw_items[:limit]])
+        return {"title": fallback_title, "source": "CSV", "tracks": list(tracks)}
 
     def invalidate_stream_cache(self, track_id: str) -> None:
         tid = str(track_id or "")
