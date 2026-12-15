@@ -331,6 +331,9 @@ class SettingsUpdate(BaseModel):
     audio_output_id: str | None = None
     audio_output_label: str | None = None
     autoplay_radio: bool | None = None
+    auto_update_ytdlp: bool | None = None
+    local_music_folders: list[str] | None = None
+    local_music_folders_configured: bool | None = None
     theme_color: str | None = None
     dynamic_ambient: bool | None = None
 
@@ -1050,7 +1053,8 @@ def _ensure_local_track_cover(track: dict[str, Any] | None) -> Path | None:
     local_path_str = track.get("local_path") or ""
     if local_path_str:
         local_path = Path(local_path_str)
-        if is_path_within(local_path, (DOWNLOADS_DIR, UPLOADS_DIR)) and local_path.is_file():
+        allowed_cover_dirs = (DOWNLOADS_DIR, UPLOADS_DIR, Path.home() / "Music")
+        if is_path_within(local_path, allowed_cover_dirs) and local_path.suffix.lower() in AUDIO_EXTS and local_path.is_file():
             art_bytes = _extract_embedded_cover(local_path)
             if art_bytes and len(art_bytes) > 100:
                 try:
@@ -1488,10 +1492,74 @@ async def api_sync_pull_downloads(payload: SyncPullRequest, request: Request) ->
     return {"synced_count": synced, "skipped_count": skipped, "failed_count": failed}
 
 
+def _desktop_music_folders() -> list[dict[str, Any]]:
+    """List subfolders under ~/Music containing audio files for Desktop local folder selection."""
+    music_dir = Path.home() / "Music"
+    counts: dict[str, int] = {}
+    if music_dir.is_dir():
+        try:
+            for f in music_dir.rglob("*"):
+                if f.is_file() and f.suffix.lower() in AUDIO_EXTS:
+                    p = str(f.parent.resolve())
+                    counts[p] = counts.get(p, 0) + 1
+        except Exception:
+            pass
+        if str(music_dir.resolve()) not in counts:
+            counts[str(music_dir.resolve())] = 0
+    out: list[dict[str, Any]] = []
+    home_str = str(Path.home().resolve())
+    for p, cnt in sorted(counts.items(), key=lambda x: (-x[1], x[0].lower())):
+        lbl = p.replace(home_str, "~").lstrip("\\/")
+        out.append({"path": p, "label": lbl or p, "count": cnt, "is_noise": False})
+    return out
+
+
+def _desktop_path_in_folders(file_path: Path, allowed_folders: list[str] | None) -> bool:
+    if allowed_folders is None:
+        return True
+    if not allowed_folders:
+        return False
+    parent_low = str(file_path.parent.resolve()).replace("\\", "/").rstrip("/").lower()
+    for fld in allowed_folders:
+        f_low = fld.replace("\\", "/").rstrip("/").lower()
+        if f_low and (parent_low == f_low or parent_low.startswith(f_low + "/")):
+            return True
+    return False
+
+
+@app.get("/api/local/folders")
+async def api_list_local_folders() -> dict[str, Any]:
+    folders = await asyncio.to_thread(_desktop_music_folders)
+    st = db.get_settings()
+    configured = bool(st.get("local_music_folders_configured", False))
+    saved = [str(f) for f in (st.get("local_music_folders") or []) if str(f).strip()]
+    selected = saved if configured else [f["path"] for f in folders]
+    return {"folders": folders, "selected_folders": selected, "configured": configured}
+
+
+@app.put("/api/local/folders")
+async def api_save_local_folders(payload: dict[str, Any]) -> dict[str, Any]:
+    raw_folders = payload.get("folders")
+    if not isinstance(raw_folders, list):
+        raise HTTPException(status_code=400, detail="Lista de carpetas inválida.")
+    cleaned = [str(f).strip().rstrip("/\\") for f in raw_folders if str(f).strip()]
+    db.save_settings({"local_music_folders": cleaned, "local_music_folders_configured": True})
+    scan_res = await api_scan_device_music()
+    return {"selected_folders": cleaned, **scan_res}
+
+
 @app.post("/api/local/scan-device")
 async def api_scan_device_music() -> dict[str, Any]:
-    """Scan local Downloads, Uploads, and user's ~/Music folder for audio files."""
+    """Scan local Downloads, Uploads, and user's ~/Music folder (respecting selected folders)."""
     _scan_downloads_folder_sync()
+    st = db.get_settings()
+    configured = bool(st.get("local_music_folders_configured", False))
+    allowed = (
+        [str(f).strip().rstrip("/\\") for f in (st.get("local_music_folders") or []) if str(f).strip()]
+        if configured
+        else None
+    )
+    pruned = db.prune_unselected_local_tracks(allowed) if configured else 0
     music_dir = Path.home() / "Music"
     scanned = 0
     if music_dir.is_dir():
@@ -1499,6 +1567,8 @@ async def api_scan_device_music() -> dict[str, Any]:
             if scanned >= 400:
                 break
             if not file_path.is_file() or file_path.suffix.lower() not in AUDIO_EXTS:
+                continue
+            if not _desktop_path_in_folders(file_path, allowed):
                 continue
             tid = "local:" + hashlib.md5(str(file_path.resolve()).encode("utf-8")).hexdigest()[:16]
             if db.get_track(tid):
@@ -1536,7 +1606,7 @@ async def api_scan_device_music() -> dict[str, Any]:
                 }
             )
             scanned += 1
-    return {"scanned_count": scanned, "total_local": len(db.get_downloaded_tracks())}
+    return {"scanned_count": scanned, "pruned_count": pruned, "total_local": len(db.get_downloaded_tracks())}
 
 
 @app.get("/api/diagnostics")

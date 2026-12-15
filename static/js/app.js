@@ -150,6 +150,7 @@ const state = {
   playlists: [],
   likedIds: new Set(),
   likedTracks: [],
+  downloadedIds: new Set(),
   downloadedTracks: [],
   downloadJobs: [],
   settings: {
@@ -454,6 +455,7 @@ async function syncAllAppData(opts = {}) {
   state.likedTracks = likesRes.tracks || [];
   state.likedIds = new Set(state.likedTracks.map((t) => t.id));
   state.downloadedTracks = dlRes.tracks || [];
+  state.downloadedIds = new Set(state.downloadedTracks.map((t) => t.id));
   state.downloadJobs = dlRes.jobs || [];
   state.profiles = profRes.profiles || [];
   state.activeProfileId = profRes.active_id || "default";
@@ -607,6 +609,7 @@ async function refreshSidebarAndMeta() {
     state.likedTracks = likesRes.tracks || [];
     state.likedIds = new Set(state.likedTracks.map((t) => t.id));
     state.downloadedTracks = dlRes.tracks || [];
+    state.downloadedIds = new Set(state.downloadedTracks.map((t) => t.id));
     state.downloadJobs = dlRes.jobs || [];
     renderSidebarPlaylists();
     updateDownloadBadge();
@@ -1618,7 +1621,7 @@ async function renderPlaylistView(container, playlistId) {
           await refreshSidebarAndMeta();
           if (pl.auto_offline) {
             const q = Number(res?.queued_downloads || 0);
-            if (q > 0) startDownloadPoller();
+            if (q > 0) maybeStartDownloadPolling();
             showToast(q > 0 ? `Offline activado: descargando ${q} pista(s)...` : "Playlist disponible sin conexión");
           } else {
             showToast("Sincronización offline automática desactivada");
@@ -1826,6 +1829,7 @@ function renderDownloadJobsMarkup(activeJobs) {
 async function renderDownloadsView(container) {
   const res = await API.getDownloads();
   state.downloadedTracks = res.tracks || [];
+  state.downloadedIds = new Set(state.downloadedTracks.map((t) => t.id));
   state.downloadJobs = res.jobs || [];
   state.downloadedTracks.forEach(registerTrack);
   state._tempLists = { downloads: state.downloadedTracks };
@@ -1851,7 +1855,7 @@ async function renderDownloadsView(container) {
           <div class="hero-actions">
             ${shown.length ? `<button class="pill-btn accent-pill" id="btn-dl-play-all">▶ Reproducir Offline</button>` : ""}
             <button class="pill-btn ghost-pill" id="btn-dl-scan-device"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Escanear Música Local</button>
-            ${window.DSoundAndroid ? `<button class="pill-btn ghost-pill" id="btn-dl-local-folders"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i> Elegir carpetas</button>` : ""}
+            <button class="pill-btn ghost-pill" id="btn-dl-local-folders"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i> Elegir carpetas</button>
             <button class="pill-btn ghost-pill" id="btn-dl-upload"><i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i> Importar MP3 / WAV</button>
             <button class="pill-btn ghost-pill" id="btn-dl-open-folder"><i class="fa-solid fa-folder-open" aria-hidden="true"></i> Carpeta</button>
           </div>
@@ -3963,6 +3967,7 @@ function maybeStartDownloadPolling() {
         state.downloadJobs.filter((j) => j.status === "completed").map((j) => j.track_id)
       );
       state.downloadedTracks = res.tracks || [];
+      state.downloadedIds = new Set(state.downloadedTracks.map((t) => t.id));
       state.downloadJobs = res.jobs || [];
       updateDownloadBadge();
 
@@ -6059,7 +6064,10 @@ function bindGlobalEvents() {
     if (delDl) {
       e.stopPropagation();
       if (!confirm("¿Eliminar este archivo descargado del disco?")) return;
-      await API.deleteDownload(delDl.dataset.delDl);
+      const delId = delDl.dataset.delDl;
+      await API.deleteDownload(delId);
+      state.downloadedIds.delete(delId);
+      await refreshSidebarAndMeta();
       showToast("Archivo eliminado");
       renderCurrentView();
       return;
@@ -6083,6 +6091,11 @@ function bindGlobalEvents() {
       const plId = btn.dataset.plId;
       const idx = Number(plMoveUp ? plMoveUp.dataset.plMoveUp : plMoveDown.dataset.plMoveDown);
       const targetIdx = plMoveUp ? idx - 1 : idx + 1;
+      const cfg = state.collectionFilter.playlist || { q: "", sort: "default" };
+      if (cfg.q.trim() || cfg.sort !== "default") {
+        showToast("Quita el filtro/orden para reordenar la playlist");
+        return;
+      }
       const list = state._tempLists?.playlist;
       if (Array.isArray(list) && idx >= 0 && targetIdx >= 0 && targetIdx < list.length) {
         const [moved] = list.splice(idx, 1);
@@ -6386,6 +6399,8 @@ function bindGlobalEvents() {
       state.dragPlaylistIdx = null;
       state.dragPlaylistId = "";
       if (fromIdx === toIdx || !plId) return;
+      const cfg = state.collectionFilter.playlist || { q: "", sort: "default" };
+      if (cfg.q.trim() || cfg.sort !== "default") return;
       const list = state._tempLists?.playlist;
       if (!Array.isArray(list) || !list.length) return;
       const ids = list.map((t) => t.id);

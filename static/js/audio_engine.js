@@ -500,31 +500,38 @@ class AudioEngine {
   }
 
   /**
-   * Warm the browser/OS audio buffer for the next track ~12s before current finishes (Gapless).
+   * Warm the backend stream cache & browser buffer (~256 KB Range prefetch) ~12s before track end.
+   * Avoids opening a duplicate competing full stream on fadeDeck while guaranteeing instant start.
    */
   preloadNextGapless(streamUrl) {
     if (this.crossfade || !streamUrl || this._gaplessPreloadedUrl === streamUrl) return;
     this._gaplessPreloadedUrl = streamUrl;
     try {
-      this.fadeDeck.pause();
-      this.fadeDeck.volume = 0;
-      this.fadeDeck.muted = true;
-      this.fadeDeck.preload = "auto";
-      this.fadeDeck.src = streamUrl;
-      this.fadeDeck.load();
+      if (this._gaplessAbort) {
+        try {
+          this._gaplessAbort.abort();
+        } catch (_) {}
+      }
+      this._gaplessAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
+      fetch(streamUrl, {
+        method: "GET",
+        headers: { Range: "bytes=0-262143" },
+        signal: this._gaplessAbort ? this._gaplessAbort.signal : undefined,
+      })
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .catch(() => {});
     } catch (_) {}
   }
 
   clearGaplessPreload() {
     if (!this._gaplessPreloadedUrl) return;
     this._gaplessPreloadedUrl = "";
-    try {
-      this.fadeDeck.pause();
-      this.fadeDeck.removeAttribute("src");
-      this.fadeDeck.load();
-      this.fadeDeck.muted = false;
-      this.fadeDeck.volume = this.audio.volume;
-    } catch (_) {}
+    if (this._gaplessAbort) {
+      try {
+        this._gaplessAbort.abort();
+      } catch (_) {}
+      this._gaplessAbort = null;
+    }
   }
 
   /**

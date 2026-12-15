@@ -548,6 +548,25 @@ class Database:
         with _DB_LOCK, self._connect() as conn:
             conn.execute("DELETE FROM tracks WHERE id = ? AND is_local_import = 1", (track_id,))
 
+    def prune_unselected_local_tracks(self, allowed_folders: list[str] | None) -> int:
+        """Remove scanned external Music tracks (id LIKE 'local:%') outside selected folders."""
+        if allowed_folders is None:
+            return 0
+        norm_folders = [f.replace("\\", "/").rstrip("/").lower() for f in allowed_folders if f.strip()]
+        removed = 0
+        with _DB_LOCK, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, local_path FROM tracks WHERE id LIKE 'local:%' AND is_local_import = 1"
+            ).fetchall()
+            for r in rows:
+                lp = str(r["local_path"] or "").replace("\\", "/")
+                parent_low = (lp.rsplit("/", 1)[0] if "/" in lp else "").rstrip("/").lower()
+                keep = any(parent_low == f or parent_low.startswith(f + "/") for f in norm_folders)
+                if not keep:
+                    conn.execute("DELETE FROM tracks WHERE id = ?", (r["id"],))
+                    removed += 1
+        return removed
+
     def get_downloaded_tracks(self) -> list[dict[str, Any]]:
         with _DB_LOCK, self._connect() as conn:
             rows = conn.execute(

@@ -1258,6 +1258,14 @@ class TestRadioEngine(unittest.TestCase):
             self.assertEqual(len(ids2), 6)
             self.assertEqual(len(set(ids1) & set(ids2)), 0)
 
+            # 7. Bloque A: SettingsUpdate persists auto_update_ytdlp & Desktop /api/local/folders works
+            r_set = client.post("/api/settings", json={"auto_update_ytdlp": False})
+            self.assertEqual(r_set.status_code, 200)
+            self.assertFalse(r_set.json()["settings"]["auto_update_ytdlp"])
+            r_fld = client.get("/api/local/folders")
+            self.assertEqual(r_fld.status_code, 200)
+            self.assertIn("folders", r_fld.json())
+
 
 if __name__ == "__main__":
     unittest.main()
