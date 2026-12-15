@@ -1633,26 +1633,22 @@ img {
 
 .fx-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding: 3px;
+  gap: 5px;
+  padding: 5px;
   margin: 10px 0 12px;
   background: rgba(0, 0, 0, 0.32);
   border: 1px solid var(--border-subtle);
   border-radius: 11px;
 }
 
-.fx-tabs::-webkit-scrollbar {
-  display: none;
-}
-
 .fx-tab {
   position: relative;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   padding: 6px 10px;
   border-radius: 8px;

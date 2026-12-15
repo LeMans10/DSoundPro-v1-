@@ -4664,10 +4664,10 @@ function renderStudioInto(container) {
     { id: "eq", label: "Ecualizador", active: eqHasCurve },
     { id: "compressor", label: "Compresor", active: Boolean(fx.compressor.enabled) },
     { id: "spatializer", label: "Espacializador", active: Boolean(fx.spatializer.enabled) },
-    { id: "widener", label: "Estéreo", active: Boolean(fx.widener.enabled) },
+    { id: "widener", label: "Ampliador estéreo", active: Boolean(fx.widener.enabled) },
     {
       id: "pitch",
-      label: "Avanzado",
+      label: "Ajustar tono",
       active: Boolean(fx.pitch.enabled && Math.abs(Number(fx.pitch.semitones) || 0) > 0.01),
     },
   ];
