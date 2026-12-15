@@ -56,8 +56,13 @@ const API = {
     return this.request("/api/home");
   },
 
-  getForYou(limit = 12) {
-    return this.request(`/api/for-you?limit=${encodeURIComponent(limit)}`);
+  getForYou(limit = 12, opts = {}) {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (opts.refresh) params.set("refresh", "1");
+    if (Array.isArray(opts.excludeIds) && opts.excludeIds.length) {
+      params.set("exclude", opts.excludeIds.slice(0, 40).join(","));
+    }
+    return this.request(`/api/for-you?${params.toString()}`, { timeoutMs: 20000 });
   },
 
   search(q, mode = "all", opts = {}) {

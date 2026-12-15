@@ -608,12 +608,17 @@ class RadioEngine:
             "tracks": enriched,
         }
 
-    async def generate_for_you(self, limit: int = 12) -> dict[str, Any]:
+    async def generate_for_you(
+        self,
+        limit: int = 12,
+        refresh: bool = False,
+        exclude_ids: set[str] | None = None,
+    ) -> dict[str, Any]:
         """Build a personalized 'Recomendado para ti' Home section from the active profile's tastes."""
         now = time.time()
         active_pid = getattr(self.db, "active_profile_id", "default")
         cached = self._for_you_cache.get(active_pid)
-        if cached and now < cached.get("expires_at", 0):
+        if not refresh and cached and now < cached.get("expires_at", 0):
             return {
                 "tracks": self.db.enrich_tracks_with_flags(cached["tracks"]),
                 "subtitle": cached["subtitle"],
@@ -621,11 +626,19 @@ class RadioEngine:
             }
 
         taste = self.db.get_taste_profile()
-        top_artists = taste.get("top_artists") or []
-        liked_tracks = self.db.get_liked_tracks()[:6]
-        recent_tracks = self.db.get_recently_played(6)
+        top_artists = list(taste.get("top_artists") or [])
+        liked_tracks = list(self.db.get_liked_tracks()[:20])
+        recent_tracks = list(self.db.get_recently_played(20))
 
-        # Pick up to 3 seed tracks/artists reflecting the user's top tastes
+        # On manual refresh, shuffle across a wider taste window so the user gets genuinely fresh mixes
+        if refresh:
+            random.shuffle(liked_tracks)
+            random.shuffle(recent_tracks)
+            top_window = top_artists[:10]
+            random.shuffle(top_window)
+            top_artists = top_window + top_artists[10:]
+
+        # Pick up to 3 seed tracks/artists reflecting the user's tastes
         seed_artists: list[str] = [a["artist_name"] for a in top_artists[:3]]
         seed_tracks: list[dict[str, Any]] = []
         seen_aks: set[str] = set()
@@ -657,16 +670,34 @@ class RadioEngine:
         if not combined:
             return {"tracks": [], "subtitle": "", "based_on": []}
 
+        if refresh:
+            random.shuffle(combined)
+
+        excl = set(exclude_ids or set())
+        mode = "discover" if refresh and len(combined) >= limit * 2 else "mix"
         selected = self.score_and_sequence(
             combined,
             seed_tracks[0],
-            exclude_ids=set(),
+            exclude_ids=excl,
             exclude_keys=set(),
-            mode="mix",
+            mode=mode,
             limit=limit,
             taste_profile=taste,
         )
-        based_on = seed_artists[:3] or [t.get("artist", "") for t in seed_tracks[:3] if t.get("artist")]
+        # If exclusions left too few results on a small taste pool, backfill cleanly
+        if len(selected) < min(limit, 6) and excl:
+            extra = self.score_and_sequence(
+                combined,
+                seed_tracks[0],
+                exclude_ids={t["id"] for t in selected},
+                exclude_keys=set(),
+                mode="mix",
+                limit=limit - len(selected),
+                taste_profile=taste,
+            )
+            selected.extend(extra)
+
+        based_on = [t.get("artist", "") for t in seed_tracks[:3] if t.get("artist")] or seed_artists[:3]
         subtitle = (
             f"Porque escuchas {', '.join(based_on[:3])}"
             if based_on

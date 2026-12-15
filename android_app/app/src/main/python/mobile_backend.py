@@ -2469,18 +2469,32 @@ class MobileAppState:
         reason = f"Basado en {seed_artist} • {seed_title}" if seed_artist else f"Basado en {seed_title}"
         return {"seed": seed, "mode": mode, "reason": reason, "tracks": self.db.enrich(selected)}
 
-    def generate_for_you(self, limit: int = 12) -> dict[str, Any]:
+    def generate_for_you(
+        self,
+        limit: int = 12,
+        refresh: bool = False,
+        exclude_ids: set[str] | None = None,
+    ) -> dict[str, Any]:
         now = time.time()
         pid = self.db.active_profile_id
         cached = self.for_you_cache.get(pid)
-        if cached and now < cached.get("exp", 0):
+        if not refresh and cached and now < cached.get("exp", 0):
             return {"tracks": self.db.enrich(cached["tracks"]), "subtitle": cached["subtitle"], "based_on": cached["based_on"]}
         taste = self.db.get_taste_profile()
-        top_artists = taste.get("top_artists") or []
+        top_artists = list(taste.get("top_artists") or [])
+        likes_pool = list(self.db.get_likes()[:20])
+        recent_pool = list(self.db.get_recent(20))
+        if refresh:
+            random.shuffle(likes_pool)
+            random.shuffle(recent_pool)
+            top_win = top_artists[:10]
+            random.shuffle(top_win)
+            top_artists = top_win + top_artists[10:]
+
         seed_artists = [a["artist_name"] for a in top_artists[:3]]
         seeds: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for tr in self.db.get_likes()[:6] + self.db.get_recent(6):
+        for tr in likes_pool + recent_pool:
             ak = _norm_artist_key(tr.get("artist") or "")
             if ak and ak not in seen:
                 seen.add(ak)
@@ -2494,11 +2508,20 @@ class MobileAppState:
                 seeds.append({"id": f"seed_{ak}", "title": nm, "artist": nm, "source": "online"})
         if not seeds:
             return {"tracks": [], "subtitle": "", "based_on": []}
-        res = self.generate_radio(seeds[0], mode="mix", limit=limit)
-        based = seed_artists[:3] or [s.get("artist", "") for s in seeds[:3] if s.get("artist")]
+        excl = list(exclude_ids or set())
+        mode = "discover" if refresh and len(seeds) > 1 else "mix"
+        res = self.generate_radio(seeds[0], mode=mode, exclude_ids=excl, limit=limit)
+        tracks = list(res.get("tracks") or [])
+        if refresh and len(tracks) < min(limit, 6) and len(seeds) > 1:
+            res2 = self.generate_radio(seeds[1], mode="mix", exclude_ids=excl + [t["id"] for t in tracks], limit=limit - len(tracks))
+            tracks.extend(res2.get("tracks") or [])
+        if refresh and len(tracks) < min(limit, 4):
+            res3 = self.generate_radio(seeds[0], mode="mix", exclude_ids=[t["id"] for t in tracks], limit=limit - len(tracks))
+            tracks.extend(res3.get("tracks") or [])
+        based = [s.get("artist", "") for s in seeds[:3] if s.get("artist")] or seed_artists[:3]
         sub = f"Porque escuchas {', '.join(based[:3])}" if based else "Selección personalizada según tu historial"
-        self.for_you_cache[pid] = {"tracks": res["tracks"], "subtitle": sub, "based_on": based, "exp": now + 600}
-        return {"tracks": res["tracks"], "subtitle": sub, "based_on": based}
+        self.for_you_cache[pid] = {"tracks": tracks, "subtitle": sub, "based_on": based, "exp": now + 600}
+        return {"tracks": tracks, "subtitle": sub, "based_on": based}
 
     def invalidate_stream_cache(self, tid: str) -> None:
         key_base = str(tid or "")
@@ -3635,7 +3658,10 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_json(APP.get_home())
         if path == "/api/for-you":
             lim = int((qs.get("limit") or ["12"])[0])
-            return self._send_json(APP.generate_for_you(limit=max(4, min(24, lim))))
+            ref = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+            excl_raw = (qs.get("exclude") or [""])[0]
+            excl_ids = {x.strip() for x in excl_raw.split(",") if x.strip()}
+            return self._send_json(APP.generate_for_you(limit=max(4, min(24, lim)), refresh=ref, exclude_ids=excl_ids))
         if path == "/api/taste":
             tp = APP.db.get_taste_profile()
             return self._send_json({"top_artists": tp["top_artists"], "stats": tp["stats"]})

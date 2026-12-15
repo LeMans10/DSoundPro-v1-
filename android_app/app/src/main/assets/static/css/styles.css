@@ -3913,6 +3913,65 @@ select:focus-visible,
   text-align: center;
 }
 
+/* QR Wi-Fi Sync Scanner */
+.qr-scanner-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 260px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0b0d14;
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.qr-scanner-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.qr-scanner-reticle {
+  position: absolute;
+  width: 168px;
+  height: 168px;
+  border-radius: 16px;
+  border: 2.5px solid rgba(var(--accent-bright-rgb), 0.92);
+  box-shadow: 0 0 0 999px rgba(4, 6, 12, 0.42), 0 0 18px rgba(var(--accent-rgb), 0.45);
+  pointer-events: none;
+}
+
+.qr-scanner-placeholder {
+  text-align: center;
+  padding: 18px;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.qr-scanner-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.section-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

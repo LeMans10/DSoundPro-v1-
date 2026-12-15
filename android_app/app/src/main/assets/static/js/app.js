@@ -823,13 +823,18 @@ function renderHomeView(container) {
     ${
       forYouTracks.length
         ? `
-      <section class="section-block">
+      <section class="section-block" id="home-for-you-section">
         <div class="section-head">
           <div>
             <h2 class="section-title">Recomendado para ti</h2>
             ${forYouSub ? `<p class="greeting-sub" style="margin-top:2px">${esc(forYouSub)}</p>` : ""}
           </div>
-          <button class="section-link" id="btn-play-for-you">Reproducir mix</button>
+          <div class="section-head-actions">
+            <button class="section-link" id="btn-refresh-for-you" title="Ver otras recomendaciones">
+              <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Actualizar
+            </button>
+            <button class="section-link" id="btn-play-for-you">Reproducir mix</button>
+          </div>
         </div>
         <div class="cards-grid">
           ${forYouTracks.slice(0, 8).map((t) => renderTrackCard(t, "foryou")).join("")}
@@ -913,6 +918,34 @@ function renderHomeView(container) {
     };
   }
 
+  const refreshForYouBtn = $("#btn-refresh-for-you", container);
+  if (refreshForYouBtn) {
+    refreshForYouBtn.onclick = async () => {
+      if (refreshForYouBtn.disabled) return;
+      refreshForYouBtn.disabled = true;
+      refreshForYouBtn.innerHTML = `<i class="fa-solid fa-arrows-rotate fa-spin" aria-hidden="true"></i> Buscando...`;
+      triggerHaptic("tick");
+      try {
+        const excludeIds = (state.forYouData?.tracks || []).map((t) => t.id).filter(Boolean);
+        const fresh = await API.getForYou(12, { refresh: true, excludeIds });
+        if (fresh && Array.isArray(fresh.tracks) && fresh.tracks.length) {
+          state.forYouData = fresh;
+          renderHomeView(container);
+          const sec = $("#home-for-you-section", container);
+          if (sec) triggerTabAnimation(sec, "subtab-enter");
+          showToast("✓ Nuevas recomendaciones cargadas");
+        } else {
+          showToast("No se encontraron nuevas recomendaciones ahora");
+          refreshForYouBtn.disabled = false;
+          refreshForYouBtn.innerHTML = `<i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Actualizar`;
+        }
+      } catch (err) {
+        showToast(`No se pudieron actualizar: ${err.message}`);
+        refreshForYouBtn.disabled = false;
+        refreshForYouBtn.innerHTML = `<i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Actualizar`;
+      }
+    };
+  }
   const playForYouBtn = $("#btn-play-for-you", container);
   if (playForYouBtn) {
     playForYouBtn.onclick = () => {
@@ -4353,13 +4386,27 @@ function openSaveEqPresetModal() {
 // Modals (Playlists, Add to Playlist, QR Connect Mobile)
 // --------------------------------------------------------------------------
 
-function openModal(html) {
+let _modalCleanup = null;
+
+function openModal(html, onClose = null) {
+  if (typeof _modalCleanup === "function") {
+    try {
+      _modalCleanup();
+    } catch (_) {}
+  }
+  _modalCleanup = typeof onClose === "function" ? onClose : null;
   const overlay = $("#modal-overlay");
   $("#modal-card").innerHTML = html;
   overlay.hidden = false;
 }
 
 function closeModal() {
+  if (typeof _modalCleanup === "function") {
+    try {
+      _modalCleanup();
+    } catch (_) {}
+    _modalCleanup = null;
+  }
   $("#modal-overlay").hidden = true;
 }
 
@@ -4766,16 +4813,82 @@ async function openLocalFoldersModal(downloadsContainer = null) {
 }
 
 function openWifiSyncModal() {
-  openModal(`
+  let qrStream = null;
+  let qrRaf = 0;
+  let qrActive = false;
+
+  const stopQrCamera = () => {
+    qrActive = false;
+    if (qrRaf) {
+      cancelAnimationFrame(qrRaf);
+      qrRaf = 0;
+    }
+    if (qrStream) {
+      try {
+        qrStream.getTracks().forEach((t) => t.stop());
+      } catch (_) {}
+      qrStream = null;
+    }
+    const vid = $("#sync-qr-video");
+    if (vid) {
+      vid.srcObject = null;
+      vid.hidden = true;
+    }
+    const ret = $("#sync-qr-reticle");
+    if (ret) ret.hidden = true;
+    const ph = $("#sync-qr-placeholder");
+    if (ph) ph.hidden = false;
+    const camBtn = $("#btn-sync-start-cam");
+    if (camBtn) {
+      camBtn.innerHTML = `<i class="fa-solid fa-camera" aria-hidden="true"></i> Abrir cámara`;
+    }
+  };
+
+  openModal(
+    `
     <div class="modal-header">
       <h3>Sincronizar Perfil por Wi-Fi</h3>
       <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
     </div>
     <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
-      Importa tus Me Gusta, playlists, algoritmo de gustos y tema desde tu PC (o viceversa) estando en la misma red Wi-Fi.
-      En el dispositivo origen pulsa <strong>Celular (QR)</strong> para ver la URL de sincronización.
+      Importa tus Me Gusta, playlists, algoritmo de gustos y tema desde otro dispositivo en la misma red Wi-Fi.
+      En el dispositivo origen pulsa <strong>Celular (QR)</strong> para mostrar el código QR o URL.
     </p>
-    <form id="form-wifi-sync">
+    <div class="modal-tabs" role="tablist">
+      <button type="button" class="modal-tab-btn active" data-sync-tab="qr" role="tab" aria-selected="true">
+        <i class="fa-solid fa-qrcode" aria-hidden="true"></i> Escanear QR
+      </button>
+      <button type="button" class="modal-tab-btn" data-sync-tab="url" role="tab" aria-selected="false">
+        <i class="fa-solid fa-link" aria-hidden="true"></i> URL manual
+      </button>
+    </div>
+
+    <div id="sync-panel-qr">
+      <div class="qr-scanner-stage">
+        <video id="sync-qr-video" playsinline muted hidden></video>
+        <div class="qr-scanner-reticle" id="sync-qr-reticle" hidden></div>
+        <div class="qr-scanner-placeholder" id="sync-qr-placeholder">
+          <i class="fa-solid fa-qrcode" style="font-size:2rem;color:var(--accent-bright)" aria-hidden="true"></i>
+          <span id="sync-qr-status">Apunta la cámara al código QR de DSoundPro en tu PC o sube una captura.</span>
+        </div>
+        <canvas id="sync-qr-canvas" hidden></canvas>
+      </div>
+      <div class="qr-scanner-actions">
+        <button type="button" class="pill-btn accent-pill" id="btn-sync-start-cam">
+          <i class="fa-solid fa-camera" aria-hidden="true"></i> Abrir cámara
+        </button>
+        <button type="button" class="pill-btn ghost-pill" id="btn-sync-pick-qr-img">
+          <i class="fa-solid fa-image" aria-hidden="true"></i> Desde foto / captura
+        </button>
+        <input type="file" id="sync-qr-file-input" accept="image/*" hidden />
+      </div>
+      <label class="sync-checkbox-row" style="margin-top:6px">
+        <input type="checkbox" id="sync-include-downloads-qr" />
+        <span>Transferir también archivos MP3/M4A descargados por Wi-Fi</span>
+      </label>
+    </div>
+
+    <form id="form-wifi-sync" hidden>
       <div class="form-field">
         <label>URL de DSoundPro origen (incluye ?token=... o puerto)</label>
         <input type="url" id="sync-server-url" required placeholder="http://192.168.0.105:8765" />
@@ -4793,9 +4906,197 @@ function openWifiSyncModal() {
         <button type="submit" class="pill-btn accent-pill" id="btn-submit-wifi-sync">Sincronizar ahora</button>
       </div>
     </form>
-  `);
-  $("#sync-server-url").focus();
-  $("#form-wifi-sync").onsubmit = async (e) => {
+  `,
+    stopQrCamera
+  );
+
+  const panelQr = $("#sync-panel-qr");
+  const formUrl = $("#form-wifi-sync");
+  const urlInput = $("#sync-server-url");
+  const tokInput = $("#sync-server-token");
+  const dlCbUrl = $("#sync-include-downloads");
+  const dlCbQr = $("#sync-include-downloads-qr");
+  const statusEl = $("#sync-qr-status");
+
+  if (dlCbQr && dlCbUrl) {
+    dlCbQr.onchange = () => {
+      dlCbUrl.checked = dlCbQr.checked;
+    };
+    dlCbUrl.onchange = () => {
+      dlCbQr.checked = dlCbUrl.checked;
+    };
+  }
+
+  const switchSyncTab = (tab) => {
+    $$("[data-sync-tab]").forEach((b) => {
+      const act = b.dataset.syncTab === tab;
+      b.classList.toggle("active", act);
+      b.setAttribute("aria-selected", String(act));
+    });
+    if (tab === "qr") {
+      panelQr.hidden = false;
+      formUrl.hidden = true;
+    } else {
+      stopQrCamera();
+      panelQr.hidden = true;
+      formUrl.hidden = false;
+      urlInput?.focus();
+    }
+  };
+
+  $$("[data-sync-tab]").forEach((b) => {
+    b.onclick = () => switchSyncTab(b.dataset.syncTab);
+  });
+
+  const handleDecodedQr = (rawText) => {
+    const decoded = String(rawText || "").trim();
+    if (!decoded) return false;
+    try {
+      const parsed = new URL(decoded);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error("URL inválida");
+      }
+      const token = parsed.searchParams.get("token") || "";
+      const cleanBase = `${parsed.protocol}//${parsed.host}`;
+      stopQrCamera();
+      triggerHaptic("success");
+      urlInput.value = cleanBase;
+      tokInput.value = token;
+      switchSyncTab("url");
+      showToast("✓ Código QR leído. Iniciando sincronización...");
+      setTimeout(() => {
+        if ($("#form-wifi-sync")) {
+          formUrl.requestSubmit();
+        }
+      }, 220);
+      return true;
+    } catch (_) {
+      if (statusEl) statusEl.textContent = "El QR escaneado no es un enlace de DSoundPro.";
+      showToast("El QR no contiene una URL válida de DSoundPro");
+      return false;
+    }
+  };
+
+  const decodeCanvasQr = async (canvas, ctx) => {
+    const w = canvas.width;
+    const h = canvas.height;
+    if (!w || !h) return "";
+    if (typeof window.jsQR === "function") {
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const code = window.jsQR(imgData.data, w, h, { inversionAttempts: "attemptBoth" });
+      if (code && code.data) return code.data;
+    }
+    if ("BarcodeDetector" in window) {
+      try {
+        const det = new window.BarcodeDetector({ formats: ["qr_code"] });
+        const found = await det.detect(canvas);
+        if (found && found[0] && found[0].rawValue) return found[0].rawValue;
+      } catch (_) {}
+    }
+    return "";
+  };
+
+  const startQrCamera = async () => {
+    if (qrActive) {
+      stopQrCamera();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      if (statusEl) statusEl.textContent = "Cámara no disponible aquí. Usa 'Desde foto / captura' o 'URL manual'.";
+      showToast("Cámara no disponible en este navegador");
+      return;
+    }
+    const camBtn = $("#btn-sync-start-cam");
+    const vid = $("#sync-qr-video");
+    const ret = $("#sync-qr-reticle");
+    const ph = $("#sync-qr-placeholder");
+    const canvas = $("#sync-qr-canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    camBtn.disabled = true;
+    camBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Abriendo...`;
+    try {
+      qrStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 960 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      vid.srcObject = qrStream;
+      await vid.play();
+      qrActive = true;
+      ph.hidden = true;
+      vid.hidden = false;
+      ret.hidden = false;
+      camBtn.disabled = false;
+      camBtn.innerHTML = `<i class="fa-solid fa-stop" aria-hidden="true"></i> Detener cámara`;
+
+      let lastCheck = 0;
+      const scanLoop = async (ts) => {
+        if (!qrActive) return;
+        if (ts - lastCheck >= 220 && vid.readyState >= 2 && vid.videoWidth > 0) {
+          lastCheck = ts;
+          const maxW = 640;
+          const scale = Math.min(1, maxW / vid.videoWidth);
+          canvas.width = Math.round(vid.videoWidth * scale);
+          canvas.height = Math.round(vid.videoHeight * scale);
+          ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+          const decoded = await decodeCanvasQr(canvas, ctx);
+          if (decoded && handleDecodedQr(decoded)) {
+            return;
+          }
+        }
+        qrRaf = requestAnimationFrame(scanLoop);
+      };
+      qrRaf = requestAnimationFrame(scanLoop);
+    } catch (err) {
+      stopQrCamera();
+      camBtn.disabled = false;
+      if (statusEl) {
+        statusEl.textContent = "No se pudo abrir la cámara (verifica el permiso). Puedes usar 'Desde foto' o 'URL manual'.";
+      }
+      showToast(`No se pudo abrir la cámara: ${err.message || "permiso denegado"}`);
+    }
+  };
+
+  $("#btn-sync-start-cam").onclick = startQrCamera;
+  $("#btn-sync-pick-qr-img").onclick = () => $("#sync-qr-file-input").click();
+  $("#sync-qr-file-input").onchange = async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    try {
+      const imgUrl = URL.createObjectURL(file);
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = imgUrl;
+      });
+      URL.revokeObjectURL(imgUrl);
+      const canvas = $("#sync-qr-canvas");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const maxDim = 1024;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const decoded = await decodeCanvasQr(canvas, ctx);
+      if (!decoded) {
+        showToast("No se detectó ningún código QR en esa imagen");
+      } else {
+        handleDecodedQr(decoded);
+      }
+    } catch (_) {
+      showToast("No se pudo leer la imagen seleccionada");
+    } finally {
+      ev.target.value = "";
+    }
+  };
+
+  // On PC (without touch/Android), default to URL manual tab while keeping QR tab one click away
+  if (!window.DSoundAndroid && window.innerWidth > 768) {
+    switchSyncTab("url");
+  }
+
+  formUrl.onsubmit = async (e) => {
     e.preventDefault();
     const rawUrl = $("#sync-server-url").value.trim();
     const rawToken = $("#sync-server-token").value.trim();

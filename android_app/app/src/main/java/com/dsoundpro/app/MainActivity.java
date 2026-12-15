@@ -27,6 +27,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -70,6 +71,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView splashStatus;
     private AndroidBridge bridge;
     private ValueCallback<Uri[]> fileUploadCallback;
+    private PermissionRequest pendingCameraPermissionRequest;
     private AudioManager audioManager;
     private AudioDeviceCallback audioDeviceCallback;
     private volatile String activeAudioOutputId = "default";
@@ -154,6 +156,44 @@ public class MainActivity extends AppCompatActivity {
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                if (request == null) return;
+                Uri origin = request.getOrigin();
+                boolean isLocal = origin != null && ("127.0.0.1".equals(origin.getHost()) || "localhost".equals(origin.getHost()));
+                boolean wantsCamera = false;
+                if (request.getResources() != null) {
+                    for (String res : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                            wantsCamera = true;
+                            break;
+                        }
+                    }
+                }
+                if (!isLocal || !wantsCamera) {
+                    request.deny();
+                    return;
+                }
+                runOnUiThread(() -> {
+                    if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA)
+                            == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                    } else {
+                        if (pendingCameraPermissionRequest != null) {
+                            try {
+                                pendingCameraPermissionRequest.deny();
+                            } catch (Exception ignored) {}
+                        }
+                        pendingCameraPermissionRequest = request;
+                        ActivityCompat.requestPermissions(
+                                MainActivity.this,
+                                new String[]{Manifest.permission.CAMERA},
+                                103
+                        );
+                    }
+                });
+            }
+
+            @Override
             public boolean onShowFileChooser(
                     WebView webView,
                     ValueCallback<Uri[]> filePathCallback,
@@ -167,12 +207,17 @@ public class MainActivity extends AppCompatActivity {
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 boolean wantsJson = false;
                 boolean wantsCsv = false;
+                boolean wantsImage = false;
                 if (fileChooserParams != null && fileChooserParams.getAcceptTypes() != null) {
                     for (String t : fileChooserParams.getAcceptTypes()) {
                         if (t == null) continue;
                         String tl = t.toLowerCase();
                         if (tl.contains("json")) {
                             wantsJson = true;
+                            break;
+                        }
+                        if (tl.contains("image")) {
+                            wantsImage = true;
                             break;
                         }
                         if (tl.contains("csv") || tl.contains("text") || tl.contains("txt")) {
@@ -183,6 +228,8 @@ public class MainActivity extends AppCompatActivity {
                 if (wantsJson) {
                     intent.setType("*/*");
                     intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
+                } else if (wantsImage) {
+                    intent.setType("image/*");
                 } else if (wantsCsv) {
                     intent.setType("*/*");
                     intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
@@ -378,6 +425,25 @@ public class MainActivity extends AppCompatActivity {
                         new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE},
                         102);
             }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 103 && pendingCameraPermissionRequest != null) {
+            PermissionRequest req = pendingCameraPermissionRequest;
+            pendingCameraPermissionRequest = null;
+            boolean granted = grantResults != null
+                    && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            try {
+                if (granted) {
+                    req.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                } else {
+                    req.deny();
+                }
+            } catch (Exception ignored) {}
         }
     }
 

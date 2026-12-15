@@ -1236,6 +1236,28 @@ class TestRadioEngine(unittest.TestCase):
         self.assertLess(MusicEngine._score_catalog_match(karaoke, "Bring Me To Life", "Evanescence", 236), 0.0)
         self.assertLess(MusicEngine._score_catalog_match(wrong, "Bring Me To Life", "Evanescence", 236), 0.0)
 
+        # 6. /api/for-you supports refresh=1 & exclude=... to return fresh recommendations
+        pool = [_mk_track(f"dz_fy_{i}", f"Artist {i % 5}", f"Track {i}") for i in range(1, 16)]
+        self.db.toggle_like(pool[0])
+
+        async def _fake_pool(_seed):
+            return [{"track": t, "signal": "artist_radio", "rank": i} for i, t in enumerate(pool)]
+
+        with patch.object(server, "db", self.db), patch.object(server, "radio", self.radio), patch.object(
+            self.radio, "_gather_candidate_pool", side_effect=_fake_pool
+        ):
+            client = TestClient(server.app)
+            r1 = client.get("/api/for-you?limit=6")
+            self.assertEqual(r1.status_code, 200)
+            ids1 = [t["id"] for t in r1.json()["tracks"]]
+            self.assertEqual(len(ids1), 6)
+
+            r2 = client.get(f"/api/for-you?limit=6&refresh=1&exclude={','.join(ids1)}")
+            self.assertEqual(r2.status_code, 200)
+            ids2 = [t["id"] for t in r2.json()["tracks"]]
+            self.assertEqual(len(ids2), 6)
+            self.assertEqual(len(set(ids1) & set(ids2)), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

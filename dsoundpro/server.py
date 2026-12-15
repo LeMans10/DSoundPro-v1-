@@ -540,9 +540,14 @@ async def api_radio(payload: RadioRequest) -> dict[str, Any]:
 
 
 @app.get("/api/for-you")
-async def api_for_you(limit: int = Query(12, ge=4, le=24)) -> dict[str, Any]:
+async def api_for_you(
+    limit: int = Query(12, ge=4, le=24),
+    refresh: bool = Query(False),
+    exclude: str = Query(""),
+) -> dict[str, Any]:
     """Generate personalized 'Recomendado para ti' tracks from the active profile's tastes."""
-    return await radio.generate_for_you(limit=limit)
+    excl_ids = {x.strip() for x in (exclude or "").split(",") if x.strip()}
+    return await radio.generate_for_you(limit=limit, refresh=refresh, exclude_ids=excl_ids)
 
 
 @app.post("/api/tracks/feedback")
