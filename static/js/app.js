@@ -139,6 +139,8 @@ const state = {
   activeArtist: null,
   activeAlbumId: null,
   libraryTab: "likes",
+  downloadsTab: "songs", // "songs" | "artists" | "albums"
+  batchSelect: { active: false, scope: "", playlistId: "", ids: new Set() },
   searchQuery: "",
   searchMode: "all", // "all" | "youtube"
   searchResults: null,
@@ -374,17 +376,40 @@ function canonicalTrackKeyJS(track) {
   return `${artist}::${title}`;
 }
 
-function showToast(msg) {
+function showToast(msg, opts = {}) {
   const wrap = $("#toast-container");
   const el = document.createElement("div");
-  el.className = "toast";
-  el.textContent = msg;
-  wrap.appendChild(el);
-  setTimeout(() => {
+  const hasAction = Boolean(opts && opts.actionLabel && typeof opts.onAction === "function");
+  el.className = hasAction ? "toast toast-with-action" : "toast";
+  const textSpan = document.createElement("span");
+  textSpan.textContent = msg;
+  el.appendChild(textSpan);
+
+  let dismissed = false;
+  const removeToast = () => {
+    if (dismissed) return;
+    dismissed = true;
     el.style.opacity = "0";
     el.style.transition = "opacity 0.25s";
     setTimeout(() => el.remove(), 260);
-  }, 2900);
+  };
+
+  if (hasAction) {
+    const actBtn = document.createElement("button");
+    actBtn.type = "button";
+    actBtn.className = "toast-action-btn";
+    actBtn.textContent = opts.actionLabel;
+    actBtn.onclick = () => {
+      removeToast();
+      try {
+        opts.onAction();
+      } catch (_) {}
+    };
+    el.appendChild(actBtn);
+  }
+  wrap.appendChild(el);
+  const ttl = Number(opts?.durationMs) || (hasAction ? 4800 : 2900);
+  setTimeout(removeToast, ttl);
 }
 
 function updateSliderFill(input) {
@@ -1298,6 +1323,25 @@ async function renderLibraryView(container) {
       ? `<div class="track-list">${state.likedTracks.map((t, i) => renderTrackRow(t, i, "likes")).join("")}</div>`
       : `<div class="empty-state"><p>Aún no tienes canciones en Me Gusta. Toca el corazón en cualquier canción.</p></div>`;
   } else if (state.libraryTab === "playlists") {
+    const renderSmartArt = (sp) => {
+      const covers = [];
+      const seenCov = new Set();
+      for (const tr of sp.tracks || []) {
+        const c = getTrackCover(tr);
+        if (c && c !== FALLBACK_COVER && !seenCov.has(c)) {
+          seenCov.add(c);
+          covers.push(c);
+          if (covers.length >= 4) break;
+        }
+      }
+      if (covers.length >= 2) {
+        while (covers.length < 4) covers.push(covers[covers.length % seenCov.size]);
+        return `<div class="smart-mosaic">${covers
+          .map((c) => `<img src="${esc(c)}" alt="" loading="lazy" />`)
+          .join("")}</div>`;
+      }
+      return `<i class="fa-solid ${esc(sp.icon || "fa-wand-magic-sparkles")}" aria-hidden="true" style="font-size:2.3rem;opacity:0.9"></i>`;
+    };
     const smartSectionHtml = smartPlaylists.length
       ? `
         <h3 class="section-title" style="font-size:1.05rem;margin-bottom:12px">Playlists Inteligentes (Automáticas)</h3>
@@ -1307,7 +1351,7 @@ async function renderLibraryView(container) {
               (sp, spIdx) => `
             <div class="media-card smart-pl-card" data-open-smart-pl="${spIdx}">
               <div class="media-card-art" style="background:${safeGradient(sp.gradient)};display:flex;align-items:center;justify-content:center">
-                <i class="fa-solid ${esc(sp.icon || "fa-wand-magic-sparkles")}" aria-hidden="true" style="font-size:2.3rem;opacity:0.9"></i>
+                ${renderSmartArt(sp)}
                 <span class="floating-play"><i class="fa-solid fa-play" aria-hidden="true"></i></span>
               </div>
               <div class="media-card-title">${esc(sp.name)}</div>
@@ -1580,6 +1624,7 @@ async function renderPlaylistView(container, playlistId) {
               <span>${pl.auto_offline ? "Disponible sin conexión" : "Sincronizar offline"}</span>
             </button>
             ${tracks.length ? `<button class="pill-btn ghost-pill" id="btn-pl-dl-all"><i class="fa-solid fa-download" aria-hidden="true"></i> Descargar (MP3)</button>` : ""}
+            ${tracks.length ? `<button class="pill-btn ghost-pill ${state.batchSelect.active && state.batchSelect.scope === "playlist" && state.batchSelect.playlistId === pl.id ? "offline-on" : ""}" id="btn-pl-batch-toggle"><i class="fa-solid fa-list-check" aria-hidden="true"></i> ${state.batchSelect.active && state.batchSelect.scope === "playlist" && state.batchSelect.playlistId === pl.id ? "Listo" : "Seleccionar"}</button>` : ""}
             <button class="pill-btn ghost-pill" id="btn-pl-edit"><i class="fa-solid fa-pen" aria-hidden="true"></i> Editar</button>
             <button class="pill-btn danger-pill" id="btn-pl-delete">Eliminar</button>
           </div>
@@ -1594,15 +1639,38 @@ async function renderPlaylistView(container, playlistId) {
                ${tracks.length ? "" : `<button class="pill-btn accent-pill" onclick="navigate('search')">Buscar música</button>`}
              </div>`
       }
+      <div id="pl-batch-bar-host"></div>
     `;
 
+    const isPlBatch = Boolean(
+      state.batchSelect.active && state.batchSelect.scope === "playlist" && state.batchSelect.playlistId === pl.id
+    );
     if (shown.length) {
       renderProgressiveTrackList($("#playlist-track-list", container), shown, "playlist", {
         playlistId: pl.id,
-        playlistLen: isDefaultOrder ? shown.length : 0,
+        playlistLen: isDefaultOrder && !isPlBatch ? shown.length : 0,
+        batchMode: isPlBatch,
+      });
+    }
+    if (isPlBatch) {
+      renderBatchActionBar($("#pl-batch-bar-host", container), shown, {
+        scope: "playlist",
+        playlistId: pl.id,
+        onRefresh: () => renderPlaylistView(container, pl.id),
       });
     }
     bindCollectionToolbar(container, "playlist", drawPlaylist);
+    const batchBtn = $("#btn-pl-batch-toggle", container);
+    if (batchBtn) {
+      batchBtn.onclick = () => {
+        if (isPlBatch) {
+          state.batchSelect = { active: false, scope: "", playlistId: "", ids: new Set() };
+        } else {
+          state.batchSelect = { active: true, scope: "playlist", playlistId: pl.id, ids: new Set() };
+        }
+        drawPlaylist();
+      };
+    }
     $("#btn-pl-play", container).onclick = () => {
       if (shown.length) playTrack(shown[0], shown, { sourceLabel: pl.name });
     };
@@ -1848,6 +1916,67 @@ async function renderDownloadsView(container) {
   const drawDownloads = () => {
     const shown = applyCollectionFilterSort(state.downloadedTracks, "downloads");
     state._tempLists = { downloads: shown };
+    const dlTab = state.downloadsTab || "songs";
+    const isDlBatch = Boolean(state.batchSelect.active && state.batchSelect.scope === "downloads" && dlTab === "songs");
+
+    // Build offline Artist and Album groupings cleanly in memory
+    const artistGroupsMap = new Map();
+    const albumGroupsMap = new Map();
+    for (const tr of shown) {
+      const aName = (tr.artist || "Artista desconocido").trim();
+      const aKey = aName.toLowerCase();
+      if (!artistGroupsMap.has(aKey)) artistGroupsMap.set(aKey, { name: aName, tracks: [], coverTrack: tr });
+      artistGroupsMap.get(aKey).tracks.push(tr);
+
+      const alName = (tr.album || "Sin álbum").trim();
+      const alKey = `${alName.toLowerCase()}::${aKey}`;
+      if (!albumGroupsMap.has(alKey)) albumGroupsMap.set(alKey, { name: alName, artist: aName, tracks: [], coverTrack: tr });
+      albumGroupsMap.get(alKey).tracks.push(tr);
+    }
+    const artistGroups = [...artistGroupsMap.values()].sort((a, b) => b.tracks.length - a.tracks.length || a.name.localeCompare(b.name));
+    const albumGroups = [...albumGroupsMap.values()].sort((a, b) => b.tracks.length - a.tracks.length || a.name.localeCompare(b.name));
+
+    let dlBodyHtml = "";
+    if (!shown.length) {
+      dlBodyHtml = `<div class="empty-state">
+        <p>${state.downloadedTracks.length ? "Ninguna pista coincide con tu filtro." : "Todavía no has descargado canciones. Pulsa <strong>⬇</strong> en cualquier canción o usa <strong>Escanear Música Local</strong>."}</p>
+        ${state.downloadedTracks.length ? "" : `<button class="pill-btn accent-pill" onclick="navigate('search')">Buscar canciones para descargar</button>`}
+      </div>`;
+    } else if (dlTab === "artists") {
+      dlBodyHtml = `<div class="cards-grid">
+        ${artistGroups
+          .map(
+            (g, gIdx) => `
+          <div class="media-card" data-play-dl-artist="${gIdx}">
+            <div class="media-card-art" style="border-radius:50%">
+              <img ${trackCoverImgAttrs(g.coverTrack)} alt="${esc(g.name)}" loading="lazy" />
+              <span class="floating-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg></span>
+            </div>
+            <div class="media-card-title" style="text-align:center">${esc(g.name)}</div>
+            <div class="media-card-sub" style="text-align:center">${g.tracks.length} canción(es) offline</div>
+          </div>`
+          )
+          .join("")}
+      </div>`;
+    } else if (dlTab === "albums") {
+      dlBodyHtml = `<div class="cards-grid">
+        ${albumGroups
+          .map(
+            (g, gIdx) => `
+          <div class="media-card" data-play-dl-album="${gIdx}">
+            <div class="media-card-art">
+              <img ${trackCoverImgAttrs(g.coverTrack)} alt="${esc(g.name)}" loading="lazy" />
+              <span class="floating-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg></span>
+            </div>
+            <div class="media-card-title">${esc(g.name)}</div>
+            <div class="media-card-sub">${esc(g.artist)} • ${g.tracks.length} pista(s)</div>
+          </div>`
+          )
+          .join("")}
+      </div>`;
+    } else {
+      dlBodyHtml = `<div class="track-list" id="downloads-track-list"></div><div id="dl-batch-bar-host"></div>`;
+    }
 
     container.innerHTML = `
       <div class="view-hero" style="background:linear-gradient(135deg, rgba(var(--accent-rgb),0.34), rgba(var(--accent-bright-rgb),0.14), rgba(18,18,22,0.95))">
@@ -1863,6 +1992,7 @@ async function renderDownloadsView(container) {
             <button class="pill-btn ghost-pill" id="btn-dl-scan-device"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Escanear Música Local</button>
             <button class="pill-btn ghost-pill" id="btn-dl-local-folders"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i> Elegir carpetas</button>
             <button class="pill-btn ghost-pill" id="btn-dl-upload"><i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i> Importar MP3 / WAV</button>
+            ${shown.length && dlTab === "songs" ? `<button class="pill-btn ghost-pill ${isDlBatch ? "offline-on" : ""}" id="btn-dl-batch-toggle"><i class="fa-solid fa-list-check" aria-hidden="true"></i> ${isDlBatch ? "Listo" : "Seleccionar"}</button>` : ""}
             <button class="pill-btn ghost-pill" id="btn-dl-open-folder"><i class="fa-solid fa-folder-open" aria-hidden="true"></i> Carpeta</button>
           </div>
         </div>
@@ -1888,19 +2018,63 @@ async function renderDownloadsView(container) {
 
       <div id="dl-jobs-section">${renderDownloadJobsMarkup(activeJobs)}</div>
 
-      ${state.downloadedTracks.length ? renderCollectionToolbar("downloads") : ""}
       ${
-        shown.length
-          ? `<div class="track-list" id="downloads-track-list"></div>`
-          : `<div class="empty-state">
-               <p>${state.downloadedTracks.length ? "Ninguna pista coincide con tu filtro." : "Todavía no has descargado canciones. Pulsa <strong>⬇</strong> en cualquier canción o usa <strong>Escanear Música Local</strong>."}</p>
-               ${state.downloadedTracks.length ? "" : `<button class="pill-btn accent-pill" onclick="navigate('search')">Buscar canciones para descargar</button>`}
-             </div>`
+        state.downloadedTracks.length
+          ? `<div class="sub-tabs" style="margin-bottom:12px">
+               <button class="sub-tab ${dlTab === "songs" ? "active" : ""}" data-dl-tab="songs">Canciones (${shown.length})</button>
+               <button class="sub-tab ${dlTab === "artists" ? "active" : ""}" data-dl-tab="artists">Artistas (${artistGroups.length})</button>
+               <button class="sub-tab ${dlTab === "albums" ? "active" : ""}" data-dl-tab="albums">Álbumes (${albumGroups.length})</button>
+             </div>
+             ${renderCollectionToolbar("downloads")}`
+          : ""
       }
+      ${dlBodyHtml}
     `;
 
-    if (shown.length) {
-      renderProgressiveTrackList($("#downloads-track-list", container), shown, "downloads", { isDownloadsView: true });
+    $$("[data-dl-tab]", container).forEach((b) => {
+      b.onclick = () => {
+        state.downloadsTab = b.dataset.dlTab;
+        if (state.downloadsTab !== "songs" && state.batchSelect.scope === "downloads") {
+          state.batchSelect = { active: false, scope: "", playlistId: "", ids: new Set() };
+        }
+        drawDownloads();
+      };
+    });
+    $$("[data-play-dl-artist]", container).forEach((card) => {
+      card.onclick = () => {
+        const g = artistGroups[Number(card.dataset.playDlArtist)];
+        if (g && g.tracks.length) playTrack(g.tracks[0], g.tracks, { sourceLabel: `${g.name} (Offline)` });
+      };
+    });
+    $$("[data-play-dl-album]", container).forEach((card) => {
+      card.onclick = () => {
+        const g = albumGroups[Number(card.dataset.playDlAlbum)];
+        if (g && g.tracks.length) playTrack(g.tracks[0], g.tracks, { sourceLabel: `${g.name} (Offline)` });
+      };
+    });
+
+    if (shown.length && dlTab === "songs") {
+      renderProgressiveTrackList($("#downloads-track-list", container), shown, "downloads", {
+        isDownloadsView: true,
+        batchMode: isDlBatch,
+      });
+      if (isDlBatch) {
+        renderBatchActionBar($("#dl-batch-bar-host", container), shown, {
+          scope: "downloads",
+          onRefresh: () => renderDownloadsView(container),
+        });
+      }
+    }
+    const dlBatchBtn = $("#btn-dl-batch-toggle", container);
+    if (dlBatchBtn) {
+      dlBatchBtn.onclick = () => {
+        if (isDlBatch) {
+          state.batchSelect = { active: false, scope: "", playlistId: "", ids: new Set() };
+        } else {
+          state.batchSelect = { active: true, scope: "downloads", playlistId: "", ids: new Set() };
+        }
+        drawDownloads();
+      };
     }
     bindCollectionToolbar(container, "downloads", drawDownloads);
     const playAll = $("#btn-dl-play-all", container);
@@ -2899,15 +3073,136 @@ function renderProgressiveTrackList(hostEl, tracks, listKey, extra = {}, batchSi
   state._listObserver = observer;
 }
 
+function renderBatchActionBar(hostEl, tracks, { scope, playlistId = "", onRefresh }) {
+  if (!hostEl) return;
+  const selIds = state.batchSelect.ids;
+  const selectedTracks = tracks.filter((t) => selIds.has(t.id));
+  const count = selectedTracks.length;
+  hostEl.innerHTML = `
+    <div class="batch-action-bar">
+      <div class="batch-action-group">
+        <strong style="font-size:0.86rem">${count} seleccionada(s)</strong>
+        <button type="button" class="pill-btn ghost-pill" id="btn-batch-all" style="padding:5px 10px;font-size:0.76rem">${count === tracks.length ? "Deseleccionar" : "Todas"}</button>
+      </div>
+      <div class="batch-action-group">
+        <button type="button" class="pill-btn ghost-pill" id="btn-batch-add-pl" ${count ? "" : "disabled"}><i class="fa-solid fa-plus" aria-hidden="true"></i> A playlist</button>
+        ${scope === "playlist" ? `<button type="button" class="pill-btn ghost-pill" id="btn-batch-dl" ${count ? "" : "disabled"}><i class="fa-solid fa-download" aria-hidden="true"></i> Descargar</button>` : ""}
+        <button type="button" class="pill-btn danger-pill" id="btn-batch-remove" ${count ? "" : "disabled"}><i class="fa-solid fa-trash" aria-hidden="true"></i> ${scope === "playlist" ? "Quitar" : "Eliminar"}</button>
+      </div>
+    </div>
+  `;
+
+  $("#btn-batch-all", hostEl).onclick = () => {
+    if (count === tracks.length) selIds.clear();
+    else tracks.forEach((t) => selIds.add(t.id));
+    onRefresh();
+  };
+
+  $("#btn-batch-add-pl", hostEl).onclick = () => {
+    if (!selectedTracks.length) return;
+    openBatchAddToPlaylistModal(selectedTracks);
+  };
+
+  const dlBtn = $("#btn-batch-dl", hostEl);
+  if (dlBtn) {
+    dlBtn.onclick = () => {
+      if (!selectedTracks.length) return;
+      downloadBatch(selectedTracks);
+      state.batchSelect = { active: false, scope: "", playlistId: "", ids: new Set() };
+    };
+  }
+
+  $("#btn-batch-remove", hostEl).onclick = async () => {
+    if (!selectedTracks.length) return;
+    if (scope === "playlist" && playlistId) {
+      const ok = await openConfirmModal({
+        title: "Quitar canciones",
+        message: `¿Quitar ${selectedTracks.length} canción(es) de esta playlist?`,
+        confirmLabel: "Quitar",
+        danger: true,
+      });
+      if (!ok) return;
+      for (const tr of selectedTracks) {
+        await API.removeTrackFromPlaylist(playlistId, tr.id).catch(() => {});
+      }
+      state.batchSelect = { active: false, scope: "", playlistId: "", ids: new Set() };
+      await refreshSidebarAndMeta();
+      showToast(`✓ ${selectedTracks.length} canción(es) quitada(s)`);
+      onRefresh();
+    } else if (scope === "downloads") {
+      const ok = await openConfirmModal({
+        title: "Eliminar archivos descargados",
+        message: `¿Eliminar ${selectedTracks.length} archivo(s) de audio del disco?`,
+        confirmLabel: "Eliminar",
+        danger: true,
+      });
+      if (!ok) return;
+      for (const tr of selectedTracks) {
+        await API.deleteDownload(tr.id).catch(() => {});
+        state.downloadedIds.delete(tr.id);
+      }
+      state.batchSelect = { active: false, scope: "", playlistId: "", ids: new Set() };
+      await refreshSidebarAndMeta();
+      showToast(`✓ ${selectedTracks.length} archivo(s) eliminado(s)`);
+      onRefresh();
+    }
+  };
+}
+
+function openBatchAddToPlaylistModal(tracks) {
+  openModal(`
+    <div class="modal-header">
+      <h3>Añadir ${tracks.length} canción(es) a Playlist</h3>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;max-height:55vh;overflow-y:auto">
+      ${
+        state.playlists.length
+          ? state.playlists
+              .map(
+                (pl) => `
+            <button type="button" class="ctx-item" data-batch-pick-pl="${esc(pl.id)}" style="width:100%;justify-content:space-between;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04)">
+              <span><i class="fa-solid fa-music fa-fw" aria-hidden="true"></i> ${esc(pl.name)}</span>
+              <span style="font-size:0.75rem;color:var(--text-muted)">${pl.track_count || 0}</span>
+            </button>`
+              )
+              .join("")
+          : `<p style="color:var(--text-secondary);font-size:0.84rem">Aún no tienes playlists. Crea una primero.</p>`
+      }
+    </div>
+  `);
+  $$("[data-batch-pick-pl]").forEach((btn) => {
+    btn.onclick = async () => {
+      const pid = btn.dataset.batchPickPl;
+      btn.disabled = true;
+      try {
+        await API.addTracksBatch(pid, tracks);
+        closeModal();
+        state.batchSelect = { active: false, scope: "", playlistId: "", ids: new Set() };
+        await refreshSidebarAndMeta();
+        showToast(`✓ ${tracks.length} canción(es) añadida(s) a la playlist`);
+        renderCurrentView();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(`Error: ${err.message}`);
+      }
+    };
+  });
+}
+
 function renderTrackRow(track, idx, listKey, extra = {}) {
   const isCurrent = state.currentTrack && state.currentTrack.id === track.id;
   const isLiked = state.likedIds.has(track.id) || track.is_liked;
-  const isLocal = track.is_downloaded || track.has_local_file;
+  const isLocal = track.is_downloaded || track.has_local_file || state.downloadedIds.has(track.id);
+  const inBatch = Boolean(extra.batchMode);
+  const isBatchChecked = inBatch && state.batchSelect.ids.has(track.id);
   const activeJob = state.downloadJobs.find(
     (j) => j.track_id === track.id && ["queued", "downloading", "converting", "tagging"].includes(j.status)
   );
 
-  const numCell = isCurrent
+  const numCell = inBatch
+    ? `<input type="checkbox" class="batch-check-input" data-batch-check="${esc(track.id)}" ${isBatchChecked ? "checked" : ""} aria-label="Seleccionar ${esc(track.title)}" />`
+    : isCurrent
     ? `<div class="eq-bars ${state.isPlaying ? "" : "paused"}"><span></span><span></span><span></span></div>`
     : `<span>${idx + 1}</span>`;
 
@@ -2936,9 +3231,9 @@ function renderTrackRow(track, idx, listKey, extra = {}) {
        <button class="icon-btn" data-rm-pl-track="${esc(track.id)}" data-pl-id="${esc(extra.playlistId)}" title="Quitar de la playlist">&times;</button>`
     : "";
 
-  const canDragPlaylist = Boolean(extra.playlistId && extra.playlistLen > 1);
+  const canDragPlaylist = Boolean(extra.playlistId && extra.playlistLen > 1 && !inBatch);
   return `
-    <div class="track-row ${isCurrent ? "playing" : ""} ${canDragPlaylist ? "pl-draggable-row" : ""}" ${canDragPlaylist ? `draggable="true" data-pl-drag-idx="${idx}" data-pl-drag-id="${esc(extra.playlistId)}"` : ""} data-ctx-track="${esc(track.id)}" data-row-idx="${idx + 1}">
+    <div class="track-row ${isCurrent ? "playing" : ""} ${isBatchChecked ? "batch-selected" : ""} ${canDragPlaylist ? "pl-draggable-row" : ""}" ${canDragPlaylist ? `draggable="true" data-pl-drag-idx="${idx}" data-pl-drag-id="${esc(extra.playlistId)}"` : ""} data-ctx-track="${esc(track.id)}" data-row-idx="${idx + 1}">
       <div class="track-num">${numCell}</div>
       <div class="track-row-main" data-play-track="${esc(track.id)}" data-list-key="${esc(listKey)}">
         <img class="track-thumb" ${trackCoverImgAttrs(track)} alt="" loading="lazy" />
@@ -3851,6 +4146,22 @@ function updatePlayerMetaUI() {
   fsArt.dataset.openArtistId = t.artist_id || "";
   $("#fs-album").textContent = t.album || "DSoundPro Hi-Fi";
   syncHeartBtn($("#btn-fs-like"), liked);
+
+  // Source / Quality badge pill (Offline MP3 / Audio Local / Streaming HD)
+  const isOfflineLocal = Boolean(t.is_downloaded || t.has_local_file || state.downloadedIds.has(t.id));
+  const fmtLbl = (t.file_format || "MP3").toUpperCase();
+  const pillText = isOfflineLocal
+    ? t.is_local_import
+      ? `Local ${fmtLbl}`
+      : `Offline ${fmtLbl}`
+    : "Streaming HD";
+  ["#player-quality-pill", "#fs-quality-pill"].forEach((sel) => {
+    const el = $(sel);
+    if (!el) return;
+    el.textContent = pillText;
+    el.classList.toggle("is-offline", isOfflineLocal);
+    el.hidden = false;
+  });
 }
 
 function updatePlayPauseUI() {
@@ -6148,13 +6459,45 @@ function bindGlobalEvents() {
       return;
     }
 
+    const batchCb = e.target.closest("[data-batch-check]");
+    if (batchCb) {
+      e.stopPropagation();
+      const tid = batchCb.dataset.batchCheck;
+      if (batchCb.checked) state.batchSelect.ids.add(tid);
+      else state.batchSelect.ids.delete(tid);
+      const row = batchCb.closest(".track-row");
+      if (row) row.classList.toggle("batch-selected", batchCb.checked);
+      const countEl = $(".batch-action-bar strong");
+      if (countEl) countEl.textContent = `${state.batchSelect.ids.size} seleccionada(s)`;
+      $$("#btn-batch-add-pl, #btn-batch-dl, #btn-batch-remove").forEach((b) => {
+        b.disabled = state.batchSelect.ids.size === 0;
+      });
+      return;
+    }
+
     const rmPlTrack = e.target.closest("[data-rm-pl-track]");
     if (rmPlTrack) {
       e.stopPropagation();
-      await API.removeTrackFromPlaylist(rmPlTrack.dataset.plId, rmPlTrack.dataset.rmPlTrack);
+      const plId = rmPlTrack.dataset.plId;
+      const trackId = rmPlTrack.dataset.rmPlTrack;
+      const removedTrack = state.trackMap.get(trackId);
+      await API.removeTrackFromPlaylist(plId, trackId);
       await refreshSidebarAndMeta();
       renderCurrentView();
-      showToast("Canción quitada de la playlist");
+      showToast(
+        "Canción quitada de la playlist",
+        removedTrack
+          ? {
+              actionLabel: "Deshacer",
+              onAction: async () => {
+                await API.addTrackToPlaylist(plId, removedTrack).catch(() => {});
+                await refreshSidebarAndMeta();
+                if (state.view === "playlist" && state.activePlaylistId === plId) renderCurrentView();
+                showToast("✓ Canción restaurada en la playlist");
+              },
+            }
+          : {}
+      );
       return;
     }
 
@@ -6274,6 +6617,17 @@ function bindGlobalEvents() {
         renderRightPanelIfOpen();
         renderFsExtraIfOpen();
         maybeRefillRadioQueue();
+        if (removed) {
+          showToast(`Quitada de la cola: ${removed.title}`, {
+            actionLabel: "Deshacer",
+            onAction: () => {
+              const restoreAt = Math.max(state.queueIndex + 1, Math.min(idx, state.queue.length));
+              state.queue.splice(restoreAt, 0, removed);
+              renderRightPanelIfOpen();
+              renderFsExtraIfOpen();
+            },
+          });
+        }
       }
       return;
     }

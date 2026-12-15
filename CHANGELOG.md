@@ -10,7 +10,14 @@ A partir de **`V2026.12.12`**, el proyecto utiliza versionado basado en fecha **
 
 ### Añadido
 - **Auto-actualización de `yt-dlp` integrada (Windows `.exe` y Android `.apk`)**: Descarga del wheel oficial desde PyPI con verificación SHA-256, protección anti zip-slip, recarga en caliente sin reiniciar la app, comprobación automática cada 24 h y rollback automático (`dsoundpro/ytdlp_updater.py` y paridad en `mobile_backend.py`).
-- **Selector de carpetas de música local en Android**: Nuevo modal *"Elegir carpetas"* en **Descargas** (`GET`/`PUT /api/local/folders` + `AndroidBridge.listDeviceMusicFolders()`) que excluye por defecto audios de WhatsApp, Telegram, grabaciones y tonos, y limpia pistas fuera de las carpetas elegidas.
+- **Selector de carpetas de música local (Android y PC)**: Modal *"Elegir carpetas"* en **Descargas** (`GET`/`PUT /api/local/folders`) que excluye por defecto audios de WhatsApp/Telegram/grabaciones/tonos en Android y permite filtrar subcarpetas de `~/Music` en Windows.
+- **Escáner QR en Sync Wi-Fi + URL manual**: Lector en vivo con cámara (100 % offline con `jsQR.js` + permiso `CAMERA` en Android) y opción desde foto/captura junto al formulario manual.
+- **Recomendaciones de Inicio refrescables**: Botón **"Actualizar"** en *Recomendado para ti* (`GET /api/for-you?refresh=1&exclude=...`) en PC y Android.
+- **Nuevo color de tema *"Naranja Sospechoso"* (`#FFA31A`)** y balance refinado de acentos del tema en PC y móvil.
+- **Auditoría Bloques A, B y C**:
+  - **Bloque A**: persistencia de `auto_update_ytdlp` en `SettingsUpdate`, sincronización en vivo de `state.downloadedIds`, protección de reordenado de playlists con filtro/orden activo, fix de `maybeStartDownloadPolling()` al activar offline en playlists, portada local en `~/Music` de Windows y prefetch gapless ligero por `Range`.
+  - **Bloque B**: modales oscuros propios de confirmación (eliminando `confirm()` nativos), cierre global con `Escape`, accesibilidad/zoom móvil sin bloqueo, `color-scheme: dark`, `tabular-nums`, `aria-live="polite"` y estadísticas de portadas al importar playlists.
+  - **Bloque C**: toasts con acción **"Deshacer"** (al quitar canciones de playlists o de *A continuación*), portadas en mosaico 2×2 para *Smart Playlists*, sub-pestañas *Canciones / Artistas / Álbumes* en Descargas offline, selección múltiple por lote (*Añadir a playlist / Descargar / Quitar*) y píldora de origen/calidad (*Offline MP3 / Local / Streaming HD*) en el reproductor.
 
 ### Mejorado y Corregido
 - **Refresco automático de *A continuación***: `openFs()`, `visibilitychange` y `window.focus` ahora actualizan siempre la vista de cola/letra/ecualizador y metadatos al abrir o volver de segundo plano.

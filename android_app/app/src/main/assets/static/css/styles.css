@@ -4089,6 +4089,115 @@ select:focus-visible,
   }
 }
 
+/* ==========================================================================
+   BLOQUE C: UNDO TOAST, SMART MOSAIC, QUALITY PILL, BATCH MULTI-SELECT
+   ========================================================================== */
+
+.toast.toast-with-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  pointer-events: auto;
+}
+
+.toast-action-btn {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.toast-action-btn:hover {
+  background: var(--accent-bright);
+}
+
+.smart-mosaic {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.smart-mosaic img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.player-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.source-quality-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent-bright);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.source-quality-pill.is-offline {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.34);
+}
+
+.batch-check-input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.track-row.batch-selected {
+  background: rgba(var(--accent-rgb), 0.14);
+}
+
+.batch-action-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 25;
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(18, 18, 24, 0.96);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+
+.batch-action-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
