@@ -3,6 +3,7 @@
    ========================================================================== */
 
 :root {
+  color-scheme: dark;
   --bg-base: #08080a;
   --bg-surface: #121215;
   --bg-elevated: #18181d;
@@ -63,6 +64,20 @@ button {
   background: none;
   border: none;
   cursor: pointer;
+  touch-action: manipulation;
+}
+
+a, [role="button"], input[type="range"] {
+  touch-action: manipulation;
+}
+
+.time-label,
+.fs-times,
+.track-num,
+.track-dur,
+.nav-badge,
+.track-row-dur {
+  font-variant-numeric: tabular-nums;
 }
 
 img {

@@ -1634,7 +1634,13 @@ async function renderPlaylistView(container, playlistId) {
 
     $("#btn-pl-edit", container).onclick = () => openEditPlaylistModal(pl);
     $("#btn-pl-delete", container).onclick = async () => {
-      if (!confirm(`¿Eliminar la playlist "${pl.name}"?`)) return;
+      const ok = await openConfirmModal({
+        title: "Eliminar playlist",
+        message: `¿Eliminar la playlist "${pl.name}"? Esta acción no borra tus archivos descargados.`,
+        confirmLabel: "Eliminar",
+        danger: true,
+      });
+      if (!ok) return;
       await API.deletePlaylist(pl.id);
       showToast("Playlist eliminada");
       await refreshSidebarAndMeta();
@@ -2360,7 +2366,13 @@ async function renderSettingsView(container) {
       e.stopPropagation();
       const pid = btn.dataset.delProfile;
       const target = state.profiles.find((p) => p.id === pid);
-      if (!confirm(`¿Eliminar el perfil "${target?.name || pid}" y sus gustos/playlists?`)) return;
+      const ok = await openConfirmModal({
+        title: "Eliminar perfil",
+        message: `¿Eliminar el perfil "${target?.name || pid}" y sus gustos/playlists privadas?`,
+        confirmLabel: "Eliminar perfil",
+        danger: true,
+      });
+      if (!ok) return;
       await API.deleteProfile(pid);
       showToast("Perfil eliminado");
       await syncAllAppData();
@@ -2368,7 +2380,13 @@ async function renderSettingsView(container) {
   });
 
   $("#btn-reset-taste", container).onclick = async () => {
-    if (!confirm("¿Reiniciar el algoritmo de gustos de este perfil? (Tus playlists y descargas se conservan)")) return;
+    const ok = await openConfirmModal({
+      title: "Reiniciar gustos",
+      message: "¿Reiniciar el algoritmo de gustos de este perfil? Tus playlists y descargas se conservan.",
+      confirmLabel: "Reiniciar",
+      danger: true,
+    });
+    if (!ok) return;
     await API.resetTaste();
     state.forYouData = null;
     showToast("Algoritmo de gustos reiniciado");
@@ -4426,6 +4444,54 @@ function closeModal() {
   $("#modal-overlay").hidden = true;
 }
 
+function openConfirmModal({ title = "Confirmar", message = "", confirmLabel = "Confirmar", cancelLabel = "Cancelar", danger = false } = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    openModal(
+      `
+      <div class="modal-header">
+        <h3>${esc(title)}</h3>
+        <button class="icon-btn-sm" id="btn-confirm-x" aria-label="Cerrar">&times;</button>
+      </div>
+      <p style="font-size:0.88rem;color:var(--text-secondary);line-height:1.5;margin-bottom:18px">${esc(message)}</p>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button type="button" class="pill-btn ghost-pill" id="btn-confirm-cancel">${esc(cancelLabel)}</button>
+        <button type="button" class="pill-btn ${danger ? "danger-pill" : "accent-pill"}" id="btn-confirm-ok">${esc(confirmLabel)}</button>
+      </div>
+    `,
+      () => finish(false)
+    );
+    const cancelBtn = $("#btn-confirm-cancel");
+    const okBtn = $("#btn-confirm-ok");
+    const xBtn = $("#btn-confirm-x");
+    if (cancelBtn) {
+      cancelBtn.onclick = () => {
+        finish(false);
+        closeModal();
+      };
+      if (danger) cancelBtn.focus();
+    }
+    if (xBtn) {
+      xBtn.onclick = () => {
+        finish(false);
+        closeModal();
+      };
+    }
+    if (okBtn) {
+      okBtn.onclick = () => {
+        finish(true);
+        closeModal();
+      };
+      if (!danger) okBtn.focus();
+    }
+  });
+}
+
 function openCreatePlaylistModal() {
   openModal(`
     <div class="modal-header">
@@ -4542,13 +4608,16 @@ function openImportYoutubePlaylistModal() {
     const btn = $("#btn-submit-yt-pl");
     if (!url) return;
     btn.disabled = true;
-    btn.textContent = "Importando...";
-    showToast("Importando playlist, esto puede tardar unos segundos...");
+    btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Emparejando...`;
+    showToast("Importando playlist y buscando portadas HD (puede tardar unos segundos)...");
     try {
       const res = await API.importYoutubePlaylist(url, name);
       closeModal();
       await refreshSidebarAndMeta();
-      showToast(`✓ Playlist importada (${res.imported_count || 0} canciones)`);
+      const tracksImp = res.playlist?.tracks || [];
+      const withArt = tracksImp.filter((t) => Boolean(t.cover_url)).length;
+      const artNote = tracksImp.length ? ` • ${withArt}/${tracksImp.length} con portada` : "";
+      showToast(`✓ Playlist importada (${res.imported_count || tracksImp.length} canciones${artNote})`);
       if (res.playlist?.id) navigate("playlist", { playlistId: res.playlist.id });
     } catch (err) {
       btn.disabled = false;
@@ -6063,7 +6132,13 @@ function bindGlobalEvents() {
     const delDl = e.target.closest("[data-del-dl]");
     if (delDl) {
       e.stopPropagation();
-      if (!confirm("¿Eliminar este archivo descargado del disco?")) return;
+      const ok = await openConfirmModal({
+        title: "Eliminar archivo descargado",
+        message: "¿Eliminar este archivo de audio del disco? Podrás volver a descargarlo cuando quieras.",
+        confirmLabel: "Eliminar",
+        danger: true,
+      });
+      if (!ok) return;
       const delId = delDl.dataset.delDl;
       await API.deleteDownload(delId);
       state.downloadedIds.delete(delId);
@@ -6494,6 +6569,24 @@ function bindGlobalEvents() {
 
   // Keyboard shortcuts
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const ctxMenu = $("#context-menu");
+      if (ctxMenu && !ctxMenu.hidden) {
+        ctxMenu.hidden = true;
+        return;
+      }
+      const modal = $("#modal-overlay");
+      if (modal && !modal.hidden) {
+        closeModal();
+        return;
+      }
+      if (state.fsOpen) {
+        state.fsOpen = false;
+        $("#fullscreen-player")?.classList.remove("open");
+        $("#fullscreen-player")?.setAttribute("aria-hidden", "true");
+        return;
+      }
+    }
     const tag = (e.target.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select") return;
     if (e.code === "Space") {
