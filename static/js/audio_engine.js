@@ -1546,5 +1546,20 @@ class AudioEngine {
         }
       } catch (_) {}
     }
+
+    if (
+      typeof window !== "undefined" &&
+      window.pywebview &&
+      window.pywebview.api &&
+      typeof window.pywebview.api.update_playback_state === "function"
+    ) {
+      try {
+        window.pywebview.api.update_playback_state(
+          String(track.title || "DSoundPro"),
+          String(track.artist || "DSoundPro"),
+          Boolean(isPlaying)
+        );
+      } catch (_) {}
+    }
   }
 }

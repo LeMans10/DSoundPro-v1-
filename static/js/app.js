@@ -7419,6 +7419,16 @@ function bindGlobalEvents() {
       openRightPanel("lyrics");
     }
   });
+  // Windows Taskbar Preview Thumbnail Toolbar actions (Prev / Play-Pause / Next)
+  window.__dsoundTaskbarAction = (action) => {
+    if (action === "prev") {
+      $("#btn-prev")?.click();
+    } else if (action === "play_pause") {
+      togglePlayPause();
+    } else if (action === "next") {
+      $("#btn-next")?.click();
+    }
+  };
 }
 
 window.addEventListener("DOMContentLoaded", initApp);

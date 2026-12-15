@@ -14,7 +14,9 @@ A partir de **`V2026.12.12`**, el proyecto utiliza versionado basado en fecha **
 - **Escáner QR en Sync Wi-Fi + URL manual**: Lector en vivo con cámara (100 % offline con `jsQR.js` + permiso `CAMERA` en Android) y opción desde foto/captura junto al formulario manual.
 - **Recomendaciones de Inicio refrescables**: Botón **"Actualizar"** en *Recomendado para ti* (`GET /api/for-you?refresh=1&exclude=...`) en PC y Android.
 - **Nuevo color de tema *"Naranja Sospechoso"* (`#FFA31A`)** y balance refinado de acentos del tema en PC y móvil.
-- **Consola de Efectos de Audio tipo VLC (Tab View)**:
+- **Ventana nativa de Windows (Edge WebView2) + Controles en la vista previa de la barra de tareas**: Reemplaza el lanzamiento externo del navegador por una ventana propia (`pywebview`) con `ITaskbarList3::ThumbBarAddButtons` (`dsoundpro/win_taskbar.py`) para mostrar botones nativos **Anterior / Reproducir-Pausar / Siguiente** directamente en la miniatura de la barra de tareas de Windows.
+- **Velocidad de reproducción con barra deslizable (`0.50x`–`2.00x`) + control de tono**: Slider continuo junto a chips rápidos y casilla *"Ajustar tono al cambiar velocidad"* (`preservesPitch`).
+- **Consola de Efectos de Audio (Tab View + Combo Box)**:
   - **Ecualizador de 10 bandas (`60 Hz` a `16 kHz`)** con **Preamp (`-20` a `+20 dB`)**, botón **Habilitar**, modo **Pase 2** (doble cascada), 12 predefiniciones + presets personalizados (migración automática de presets antiguos de 5 bandas) y doble clic para resetear faders.
   - **Compresor dinámico** (7 controles: `RMS/pico`, `Ataque`, `Publicación`, `Umbral`, `Proporción`, `Radio Knee`, `Ganancia de maquillaje`) con limitador de seguridad anticlipping.
   - **Espacializador** (5 controles: `Tamaño`, `Anchura`, `Mojado`, `Seco`, `Húmedo`) mediante convolución acústica estéreo algorítmica en tiempo real.
