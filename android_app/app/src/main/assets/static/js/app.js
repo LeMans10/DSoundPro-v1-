@@ -4695,7 +4695,7 @@ function renderStudioInto(container) {
           <input type="checkbox" data-fx-toggle="eq.enabled" ${fx.eq.enabled ? "checked" : ""} />
           <span>Habilitar</span>
         </label>
-        <label class="fx-check ${!fx.eq.enabled ? "is-muted" : ""}" title="Aplica el ecualizador en doble cascada (como Pase 2 de VLC)">
+        <label class="fx-check ${!fx.eq.enabled ? "is-muted" : ""}" title="Aplica el ecualizador en doble cascada para mayor pendiente">
           <input type="checkbox" data-fx-toggle="eq.twoPass" ${fx.eq.twoPass ? "checked" : ""} ${!fx.eq.enabled ? "disabled" : ""} />
           <span>Pase 2</span>
         </label>
@@ -4771,7 +4771,7 @@ function renderStudioInto(container) {
           ).join("")}
         </div>
       </div>
-      <div class="fx-footnote">${fx.eq.enabled ? "10 bandas VLC • Doble clic en un fader para volver a 0 dB" : "Ecualizador desactivado (bypass limpio)"}</div>
+      <div class="fx-footnote">${fx.eq.enabled ? "10 bandas • Doble clic en un fader para volver a 0 dB" : "Ecualizador desactivado (bypass limpio)"}</div>
     `;
   } else if (activeTab === "compressor") {
     tabBodyHtml = `
@@ -4781,7 +4781,7 @@ function renderStudioInto(container) {
           <span>Habilitar compresor</span>
         </label>
         <div class="fx-toolbar-actions">
-          <button class="fx-mini-btn" data-fx-reset="compressor" title="Valores predeterminados de VLC"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
+          <button class="fx-mini-btn" data-fx-reset="compressor" title="Restablecer valores predeterminados"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
         </div>
       </div>
       <div class="fx-mixer-scroll">
@@ -4805,7 +4805,7 @@ function renderStudioInto(container) {
           <span>Habilitar espacializador</span>
         </label>
         <div class="fx-toolbar-actions">
-          <button class="fx-mini-btn" data-fx-reset="spatializer" title="Valores predeterminados de VLC"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
+          <button class="fx-mini-btn" data-fx-reset="spatializer" title="Restablecer valores predeterminados"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
         </div>
       </div>
       <div class="fx-mixer-scroll">
@@ -4827,7 +4827,7 @@ function renderStudioInto(container) {
           <span>Habilitar ampliador estéreo</span>
         </label>
         <div class="fx-toolbar-actions">
-          <button class="fx-mini-btn" data-fx-reset="widener" title="Valores predeterminados de VLC"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
+          <button class="fx-mini-btn" data-fx-reset="widener" title="Restablecer valores predeterminados"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
         </div>
       </div>
       <div class="fx-mixer-scroll">
