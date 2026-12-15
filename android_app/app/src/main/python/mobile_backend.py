@@ -1629,7 +1629,7 @@ class MobileDB:
             raise ValueError("Archivo inválido")
         st = payload.get("settings")
         if isinstance(st, dict) and st:
-            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "crossfade", "normalize_volume", "censorship_filter", "audio_cache_mb", "audio_output_id", "audio_output_label", "autoplay_radio", "theme_color", "dynamic_ambient"}
+            allowed = {"download_format", "download_bitrate", "eq_preset", "eq_gains", "custom_eq_presets", "audio_effects", "crossfade", "normalize_volume", "censorship_filter", "audio_cache_mb", "audio_output_id", "audio_output_label", "autoplay_radio", "theme_color", "dynamic_ambient"}
             flt = {k: v for k, v in st.items() if k in allowed}
             if flt:
                 self.save_settings(flt)
@@ -1721,8 +1721,9 @@ class MobileDB:
             "download_format": "m4a",
             "download_bitrate": "256",
             "eq_preset": "Flat",
-            "eq_gains": [0, 0, 0, 0, 0],
+            "eq_gains": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             "custom_eq_presets": {},
+            "audio_effects": {},
             "crossfade": False,
             "normalize_volume": False,
             "censorship_filter": False,

@@ -1,4 +1,4 @@
-const CACHE_NAME = "dsoundpro-shell-v30";
+const CACHE_NAME = "dsoundpro-shell-v31";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -10,6 +10,7 @@ const SHELL_ASSETS = [
   "/static/css/styles.css",
   "/static/vendor/jsqr/jsQR.js",
   "/static/js/api.js",
+  "/static/js/pitch_shifter_worklet.js",
   "/static/js/audio_engine.js",
   "/static/js/app.js",
   "/static/icons/logo.png",

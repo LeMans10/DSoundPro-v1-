@@ -159,8 +159,9 @@ const state = {
     download_format: "mp3",
     download_bitrate: "320",
     eq_preset: "Flat",
-    eq_gains: [0, 0, 0, 0, 0],
+    eq_gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     custom_eq_presets: {},
+    audio_effects: {},
     autoplay_radio: true,
     crossfade: false,
     normalize_volume: false,
@@ -173,6 +174,7 @@ const state = {
   },
   isOffline: typeof navigator !== "undefined" ? !navigator.onLine : false,
   dragQueueIdx: null,
+  studioFxTab: "eq",
 
   // Player & Smart Up-Next Radio state
   queue: [],
@@ -488,8 +490,9 @@ async function syncAllAppData(opts = {}) {
     download_format: "mp3",
     download_bitrate: "320",
     eq_preset: "Flat",
-    eq_gains: [0, 0, 0, 0, 0],
+    eq_gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     custom_eq_presets: {},
+    audio_effects: {},
     autoplay_radio: true,
     crossfade: false,
     normalize_volume: false,
@@ -512,11 +515,13 @@ async function syncAllAppData(opts = {}) {
   }
   applyThemeColor(state.settings.theme_color || DEFAULT_THEME_ID);
 
-  // Apply saved EQ settings (built-in, custom preset, or manual curve)
+  // Apply saved audio effects & 10-band EQ settings (auto-migrates legacy 5-band curves)
+  audioEngine.setEffectsConfig(state.settings.audio_effects || {});
   if (state.settings.eq_preset && audioEngine.getPresetGains(state.settings.eq_preset)) {
     audioEngine.applyPreset(state.settings.eq_preset);
-  } else if (Array.isArray(state.settings.eq_gains) && state.settings.eq_gains.length === 5) {
-    state.settings.eq_gains.forEach((g, i) => audioEngine.setBandGain(i, g));
+  } else if (Array.isArray(state.settings.eq_gains) && state.settings.eq_gains.length > 0) {
+    audioEngine.setAllBandGains(state.settings.eq_gains);
+    audioEngine.eqPreset = "Personalizado";
   }
 
   updateTopbarProfileUI();
@@ -4599,6 +4604,40 @@ function renderLyricsInto(container) {
   container.innerHTML = `<div class="empty-state"><p>No encontramos la letra de "${esc(state.currentTrack.title)}".</p></div>`;
 }
 
+function formatFxValue(key, val) {
+  const n = Number(val) || 0;
+  switch (key) {
+    case "eq.preamp":
+      return `${n > 0 ? "+" : ""}${n.toFixed(1)} dB`;
+    case "compressor.rmsPeak":
+      return n.toFixed(2);
+    case "compressor.attack":
+    case "compressor.release":
+    case "widener.delay":
+      return `${n.toFixed(1)} ms`;
+    case "compressor.threshold":
+    case "compressor.knee":
+    case "compressor.makeupGain":
+      return `${n.toFixed(1)} dB`;
+    case "compressor.ratio":
+      return `${n.toFixed(1)} :1`;
+    case "spatializer.size":
+    case "spatializer.width":
+    case "spatializer.wet":
+    case "spatializer.dry":
+    case "spatializer.damp":
+      return n.toFixed(1);
+    case "widener.feedback":
+    case "widener.crossfeed":
+    case "widener.dryMix":
+      return `${Math.round(n * 100)}%`;
+    case "pitch.semitones":
+      return `${n > 0 ? "+" : ""}${n.toFixed(1)} st`;
+    default:
+      return String(n);
+  }
+}
+
 function renderStudioInto(container) {
   const presets = Object.keys(EQ_PRESETS);
   const customPresets = Object.keys(state.settings.custom_eq_presets || {});
@@ -4612,19 +4651,98 @@ function renderStudioInto(container) {
     { v: "eot", l: "Fin canción" },
   ];
 
-  container.innerHTML = `
-    <div class="studio-card">
-      <h4>Visualizador en vivo</h4>
-      <canvas class="visualizer-canvas" id="panel-visualizer"></canvas>
-    </div>
+  const fx = audioEngine.getEffectsConfig();
+  const activeTab = state.studioFxTab || "eq";
+  const activeCount = audioEngine.getActiveEffectsCount();
 
-    <div class="studio-card">
-      <div class="studio-card-head-row">
-        <h4>Ecualizador 5 Bandas</h4>
-        <button class="section-link" data-save-eq-preset="1"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Guardar preset</button>
+  const eqHasCurve =
+    fx.eq.enabled &&
+    (audioEngine.eqGains.some((g) => Math.abs(Number(g) || 0) > 0.05) ||
+      Math.abs(Number(fx.eq.preamp) || 0) > 0.05);
+
+  const fxTabs = [
+    { id: "eq", label: "Ecualizador", active: eqHasCurve },
+    { id: "compressor", label: "Compresor", active: Boolean(fx.compressor.enabled) },
+    { id: "spatializer", label: "Espacializador", active: Boolean(fx.spatializer.enabled) },
+    { id: "widener", label: "Estéreo", active: Boolean(fx.widener.enabled) },
+    {
+      id: "pitch",
+      label: "Avanzado",
+      active: Boolean(fx.pitch.enabled && Math.abs(Number(fx.pitch.semitones) || 0) > 0.01),
+    },
+  ];
+
+  const renderFader = (key, label, min, max, step, val, opts = {}) => {
+    const safeId = `fx-val-${key.replace(".", "-")}`;
+    const cls = opts.extraClass ? ` ${opts.extraClass}` : "";
+    const titleAttr = opts.tooltip ? ` title="${esc(opts.tooltip)}"` : "";
+    return `
+      <div class="fx-fader${cls}"${titleAttr}>
+        <span class="fx-fader-val" id="${safeId}">${formatFxValue(key, val)}</span>
+        <input type="range" min="${min}" max="${max}" step="${step}" value="${val}" data-fx-slider="${key}" data-fx-default="${opts.def ?? val}" aria-label="${esc(opts.tooltip || label)}" />
+        <span class="fx-fader-lbl">${esc(label)}</span>
+      </div>`;
+  };
+
+  let tabBodyHtml = "";
+
+  if (activeTab === "eq") {
+    const quickPresets = ["Flat", "Bass Boost", "Pop", "Rock", "Electrónica", "Vocal"];
+    const isCustomSelected = customPresets.includes(audioEngine.eqPreset);
+    tabBodyHtml = `
+      <div class="fx-toolbar">
+        <label class="fx-check">
+          <input type="checkbox" data-fx-toggle="eq.enabled" ${fx.eq.enabled ? "checked" : ""} />
+          <span>Habilitar</span>
+        </label>
+        <label class="fx-check ${!fx.eq.enabled ? "is-muted" : ""}" title="Aplica el ecualizador en doble cascada (como Pase 2 de VLC)">
+          <input type="checkbox" data-fx-toggle="eq.twoPass" ${fx.eq.twoPass ? "checked" : ""} ${!fx.eq.enabled ? "disabled" : ""} />
+          <span>Pase 2</span>
+        </label>
+        <div class="fx-toolbar-actions">
+          <button class="fx-mini-btn" data-fx-reset="eq" title="Restablecer a Flat"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
+          <button class="fx-mini-btn accent" data-save-eq-preset="1" title="Guardar curva actual"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Guardar</button>
+        </div>
       </div>
-      <div class="preset-chips">
-        ${presets
+
+      <div class="fx-preset-row">
+        <label class="fx-preset-label" for="fx-eq-preset-select">Predefiniciones</label>
+        <div class="fx-preset-select-wrap">
+          <select id="fx-eq-preset-select" class="fx-preset-select" data-eq-preset-select="1">
+            <optgroup label="Predefinidos">
+              ${presets
+                .map(
+                  (p) => `<option value="${esc(p)}" ${audioEngine.eqPreset === p ? "selected" : ""}>${esc(p)}</option>`
+                )
+                .join("")}
+            </optgroup>
+            ${
+              customPresets.length
+                ? `<optgroup label="Mis presets">
+                    ${customPresets
+                      .map(
+                        (p) => `<option value="${esc(p)}" ${audioEngine.eqPreset === p ? "selected" : ""}>${esc(p)}</option>`
+                      )
+                      .join("")}
+                  </optgroup>`
+                : ""
+            }
+            ${
+              audioEngine.eqPreset === "Personalizado"
+                ? `<option value="Personalizado" selected>Personalizado</option>`
+                : ""
+            }
+          </select>
+          ${
+            isCustomSelected
+              ? `<button class="fx-mini-btn danger" data-del-eq-preset="${esc(audioEngine.eqPreset)}" title="Eliminar preset guardado"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="preset-chips fx-quick-chips">
+        ${quickPresets
           .map(
             (p) => `<button class="preset-chip ${audioEngine.eqPreset === p ? "active" : ""}" data-eq-preset="${esc(p)}">${esc(p)}</button>`
           )
@@ -4634,21 +4752,158 @@ function renderStudioInto(container) {
             (p) => `<span class="preset-chip custom-eq-chip ${audioEngine.eqPreset === p ? "active" : ""}" data-eq-preset="${esc(p)}"><span>${esc(p)}</span><button class="preset-del-x" data-del-eq-preset="${esc(p)}" title="Eliminar preset">&times;</button></span>`
           )
           .join("")}
+      </div>
+
+      <div class="fx-mixer-scroll">
+        <div class="fx-mixer fx-mixer-eq ${!fx.eq.enabled ? "is-disabled" : ""}">
+          ${renderFader("eq.preamp", "Preamp", -20, 20, 0.5, fx.eq.preamp, {
+            def: 0,
+            extraClass: "fx-fader-preamp",
+            tooltip: "Preamplificador (-20 a +20 dB)",
+          })}
+          ${EQ_LABELS.map(
+            (lbl, i) => `
+            <div class="fx-fader" title="Banda ${lbl} (doble clic para 0 dB)">
+              <span class="fx-fader-val" id="eq-val-${i}">${audioEngine.eqGains[i] > 0 ? "+" : ""}${Number(audioEngine.eqGains[i] || 0).toFixed(1)} dB</span>
+              <input type="range" min="-20" max="20" step="0.5" value="${audioEngine.eqGains[i] || 0}" data-eq-band="${i}" data-fx-default="0" aria-label="Banda ${lbl}" />
+              <span class="fx-fader-lbl">${lbl}</span>
+            </div>`
+          ).join("")}
+        </div>
+      </div>
+      <div class="fx-footnote">${fx.eq.enabled ? "10 bandas VLC • Doble clic en un fader para volver a 0 dB" : "Ecualizador desactivado (bypass limpio)"}</div>
+    `;
+  } else if (activeTab === "compressor") {
+    tabBodyHtml = `
+      <div class="fx-toolbar">
+        <label class="fx-check">
+          <input type="checkbox" data-fx-toggle="compressor.enabled" ${fx.compressor.enabled ? "checked" : ""} />
+          <span>Habilitar compresor</span>
+        </label>
+        <div class="fx-toolbar-actions">
+          <button class="fx-mini-btn" data-fx-reset="compressor" title="Valores predeterminados de VLC"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
+        </div>
+      </div>
+      <div class="fx-mixer-scroll">
+        <div class="fx-mixer fx-mixer-7 ${!fx.compressor.enabled ? "is-disabled" : ""}">
+          ${renderFader("compressor.rmsPeak", "RMS/pico", 0, 1, 0.05, fx.compressor.rmsPeak, { def: 0.2, tooltip: "Balance RMS / detección de pico" })}
+          ${renderFader("compressor.attack", "Ataque", 1.5, 400, 0.5, fx.compressor.attack, { def: 25, tooltip: "Tiempo de ataque (ms)" })}
+          ${renderFader("compressor.release", "Publicación", 2, 800, 1, fx.compressor.release, { def: 100, tooltip: "Tiempo de liberación / release (ms)" })}
+          ${renderFader("compressor.threshold", "Umbral", -30, 0, 0.5, fx.compressor.threshold, { def: -11, tooltip: "Umbral de compresión (dB)" })}
+          ${renderFader("compressor.ratio", "Proporción", 1, 20, 0.5, fx.compressor.ratio, { def: 4, tooltip: "Relación de compresión" })}
+          ${renderFader("compressor.knee", "Radio Knee", 1, 10, 0.5, fx.compressor.knee, { def: 5, tooltip: "Suavidad de codo (Knee dB)" })}
+          ${renderFader("compressor.makeupGain", "Maquillaje", 0, 24, 0.5, fx.compressor.makeupGain, { def: 7, tooltip: "Ganancia de maquillaje (Makeup Gain dB)" })}
+        </div>
+      </div>
+      <div class="fx-footnote">Controla el rango dinámico con limitador de seguridad anticlipping.</div>
+    `;
+  } else if (activeTab === "spatializer") {
+    tabBodyHtml = `
+      <div class="fx-toolbar">
+        <label class="fx-check">
+          <input type="checkbox" data-fx-toggle="spatializer.enabled" ${fx.spatializer.enabled ? "checked" : ""} />
+          <span>Habilitar espacializador</span>
+        </label>
+        <div class="fx-toolbar-actions">
+          <button class="fx-mini-btn" data-fx-reset="spatializer" title="Valores predeterminados de VLC"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
+        </div>
+      </div>
+      <div class="fx-mixer-scroll">
+        <div class="fx-mixer fx-mixer-5 ${!fx.spatializer.enabled ? "is-disabled" : ""}">
+          ${renderFader("spatializer.size", "Tamaño", 0, 10, 0.1, fx.spatializer.size, { def: 8.0, tooltip: "Tamaño de la sala (reverberación)" })}
+          ${renderFader("spatializer.width", "Anchura", 0, 10, 0.1, fx.spatializer.width, { def: 10.0, tooltip: "Amplitud estéreo de la sala" })}
+          ${renderFader("spatializer.wet", "Mojado", 0, 10, 0.1, fx.spatializer.wet, { def: 4.0, tooltip: "Nivel de señal reverberada (Wet)" })}
+          ${renderFader("spatializer.dry", "Seco", 0, 10, 0.1, fx.spatializer.dry, { def: 5.0, tooltip: "Nivel de señal original directa (Dry)" })}
+          ${renderFader("spatializer.damp", "Húmedo", 0, 10, 0.1, fx.spatializer.damp, { def: 5.0, tooltip: "Amortiguación de frecuencias agudas (Damp)" })}
+        </div>
+      </div>
+      <div class="fx-footnote">Reverberación acústica estéreo en tiempo real (sala virtual).</div>
+    `;
+  } else if (activeTab === "widener") {
+    tabBodyHtml = `
+      <div class="fx-toolbar">
+        <label class="fx-check">
+          <input type="checkbox" data-fx-toggle="widener.enabled" ${fx.widener.enabled ? "checked" : ""} />
+          <span>Habilitar ampliador estéreo</span>
+        </label>
+        <div class="fx-toolbar-actions">
+          <button class="fx-mini-btn" data-fx-reset="widener" title="Valores predeterminados de VLC"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
+        </div>
+      </div>
+      <div class="fx-mixer-scroll">
+        <div class="fx-mixer fx-mixer-4 ${!fx.widener.enabled ? "is-disabled" : ""}">
+          ${renderFader("widener.delay", "Retraso", 1, 100, 0.5, fx.widener.delay, { def: 20.0, tooltip: "Tiempo de retraso Haas (ms)" })}
+          ${renderFader("widener.feedback", "Retroalim.", 0, 0.82, 0.02, fx.widener.feedback, { def: 0.3, tooltip: "Ganancia de retroalimentación" })}
+          ${renderFader("widener.crossfeed", "Diafonía", 0, 0.8, 0.02, fx.widener.crossfeed, { def: 0.3, tooltip: "Diafonía cruzada L↔R" })}
+          ${renderFader("widener.dryMix", "Mezcla seca", 0, 1.0, 0.02, fx.widener.dryMix, { def: 0.8, tooltip: "Proporción de señal directa" })}
+        </div>
+      </div>
+      <div class="fx-footnote">Efecto Haas + diafonía cruzada para abrir la escena en audífonos y bocinas.</div>
+    `;
+  } else {
+    const pitchSteps = [-4, -2, -1, 0, 1, 2, 4];
+    tabBodyHtml = `
+      <div class="fx-toolbar">
+        <label class="fx-check">
+          <input type="checkbox" data-fx-toggle="pitch.enabled" ${fx.pitch.enabled ? "checked" : ""} />
+          <span>Habilitar ajuste de tono</span>
+        </label>
+        <div class="fx-toolbar-actions">
+          <button class="fx-mini-btn" data-fx-reset="pitch" title="Volver a 0 semitonos"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
+        </div>
+      </div>
+      <div class="fx-pitch-layout ${!fx.pitch.enabled ? "is-disabled" : ""}">
+        ${renderFader("pitch.semitones", "Ajustar tono", -12, 12, 0.5, fx.pitch.semitones, {
+          def: 0.0,
+          extraClass: "fx-fader-pitch",
+          tooltip: "Desplazamiento tonal en semitonos (-12 a +12)",
+        })}
+        <div class="fx-pitch-side">
+          <p class="fx-pitch-desc">Cambia la tonalidad en tiempo real <strong>sin alterar la velocidad</strong> de la canción (motor AudioWorklet).</p>
+          <div class="preset-chips">
+            ${pitchSteps
+              .map(
+                (st) =>
+                  `<button class="preset-chip ${Math.abs((Number(fx.pitch.semitones) || 0) - st) < 0.01 ? "active" : ""}" data-pitch-step="${st}">${st > 0 ? `+${st}` : st} st</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+      <div class="fx-footnote">Rango: -12 a +12 semitonos (±1 octava completa).</div>
+    `;
+  }
+
+  container.innerHTML = `
+    <div class="studio-card">
+      <h4>Visualizador en vivo</h4>
+      <canvas class="visualizer-canvas" id="panel-visualizer"></canvas>
+    </div>
+
+    <div class="studio-card fx-studio-card">
+      <div class="studio-card-head-row">
+        <div class="fx-head-title">
+          <h4>Efectos de audio</h4>
+          ${activeCount > 0 ? `<span class="fx-active-badge">${activeCount} ${activeCount === 1 ? "activo" : "activos"}</span>` : ""}
+        </div>
         ${
-          audioEngine.eqPreset === "Personalizado"
-            ? `<span class="preset-chip active" style="cursor:default">Personalizado</span>`
+          activeCount > 0
+            ? `<button class="section-link" data-fx-disable-all="1"><i class="fa-solid fa-power-off" aria-hidden="true"></i> Apagar</button>`
             : ""
         }
       </div>
-      <div class="eq-sliders">
-        ${EQ_LABELS.map(
-          (lbl, i) => `
-          <div class="eq-band">
-            <span class="eq-val" id="eq-val-${i}">${audioEngine.eqGains[i] > 0 ? "+" : ""}${audioEngine.eqGains[i]}dB</span>
-            <input type="range" min="-12" max="12" step="1" value="${audioEngine.eqGains[i]}" data-eq-band="${i}" />
-            <span>${lbl}</span>
-          </div>`
-        ).join("")}
+
+      <div class="fx-tabs" role="tablist" aria-label="Efectos de audio">
+        ${fxTabs
+          .map(
+            (t) =>
+              `<button class="fx-tab ${activeTab === t.id ? "active" : ""}" role="tab" aria-selected="${activeTab === t.id ? "true" : "false"}" data-fx-tab="${t.id}"><span>${t.label}</span>${t.active ? `<i class="fx-dot" aria-hidden="true"></i>` : ""}</button>`
+          )
+          .join("")}
+      </div>
+
+      <div class="fx-panel" role="tabpanel">
+        ${tabBodyHtml}
       </div>
     </div>
 
@@ -4681,11 +4936,11 @@ function renderStudioInto(container) {
 function openSaveEqPresetModal() {
   openModal(`
     <div class="modal-header">
-      <h3>Guardar Preset de Ecualizador</h3>
+      <h3>Guardar Preset de Ecualizador (10 Bandas)</h3>
       <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
     </div>
-    <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
-      Curva actual: <strong>${audioEngine.eqGains.map((g, i) => `${EQ_LABELS[i]} ${g > 0 ? "+" : ""}${g}dB`).join(" • ")}</strong>
+    <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:12px;line-height:1.5">
+      Curva actual: <strong>${audioEngine.eqGains.map((g, i) => `${EQ_LABELS[i]} ${g > 0 ? "+" : ""}${Number(g || 0).toFixed(1)}dB`).join(" • ")}</strong>
     </p>
     <form id="form-save-eq">
       <div class="form-field">
@@ -4712,7 +4967,7 @@ function openSaveEqPresetModal() {
       showToast("Máximo 20 presets personalizados");
       return;
     }
-    const gains = audioEngine.eqGains.map((g) => Math.max(-12, Math.min(12, Number(g) || 0)));
+    const gains = audioEngine.eqGains.map((g) => Math.max(-20, Math.min(20, Number(g) || 0)));
     existing[name] = gains;
     state.settings.custom_eq_presets = existing;
     state.settings.eq_preset = name;
@@ -6707,6 +6962,61 @@ function bindGlobalEvents() {
       return;
     }
 
+    const fxTabBtn = e.target.closest("[data-fx-tab]");
+    if (fxTabBtn) {
+      state.studioFxTab = fxTabBtn.dataset.fxTab || "eq";
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      return;
+    }
+
+    const fxResetBtn = e.target.closest("[data-fx-reset]");
+    if (fxResetBtn) {
+      const sec = fxResetBtn.dataset.fxReset;
+      audioEngine.resetEffectSection(sec);
+      const nextFx = audioEngine.getEffectsConfig();
+      state.settings.audio_effects = nextFx;
+      if (sec === "eq") {
+        state.settings.eq_preset = audioEngine.eqPreset;
+        state.settings.eq_gains = [...audioEngine.eqGains];
+        API.saveSettings({
+          eq_preset: audioEngine.eqPreset,
+          eq_gains: [...audioEngine.eqGains],
+          audio_effects: nextFx,
+        }).catch(() => {});
+      } else {
+        API.saveSettings({ audio_effects: nextFx }).catch(() => {});
+      }
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      showToast("Valores restablecidos");
+      return;
+    }
+
+    if (e.target.closest("[data-fx-disable-all]")) {
+      audioEngine.disableAllEffects();
+      const nextFx = audioEngine.getEffectsConfig();
+      state.settings.audio_effects = nextFx;
+      API.saveSettings({ audio_effects: nextFx }).catch(() => {});
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      showToast("Todos los efectos apagados");
+      return;
+    }
+
+    const pitchStepBtn = e.target.closest("[data-pitch-step]");
+    if (pitchStepBtn) {
+      const st = Number(pitchStepBtn.dataset.pitchStep) || 0;
+      audioEngine.ensureGraph();
+      audioEngine.updateEffectSection("pitch", { enabled: st !== 0 ? true : audioEngine.effects.pitch.enabled, semitones: st });
+      const nextFx = audioEngine.getEffectsConfig();
+      state.settings.audio_effects = nextFx;
+      API.saveSettings({ audio_effects: nextFx }).catch(() => {});
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      return;
+    }
+
     if (e.target.closest("[data-save-eq-preset]")) {
       openSaveEqPresetModal();
       return;
@@ -6862,7 +7172,7 @@ function bindGlobalEvents() {
       try {
         await API.retryDownloadJob(tid);
         showToast("Reintentando descarga...");
-        startDownloadPoller();
+        maybeStartDownloadPolling();
         if (state.view === "downloads") renderCurrentView();
       } catch (err) {
         showToast(`Error: ${err.message}`);
@@ -6881,27 +7191,102 @@ function bindGlobalEvents() {
     }
   });
 
-  // EQ band sliders (input event delegation + debounced DB persistence)
+  // EQ band sliders + Audio Effects sliders, toggles, preset dropdown & double-click reset
   let eqSaveTimer = null;
+  let fxSaveTimer = null;
+
+  document.addEventListener("change", (e) => {
+    const presetSel = e.target.closest("[data-eq-preset-select]");
+    if (presetSel) {
+      const pname = presetSel.value;
+      if (pname && pname !== "Personalizado") {
+        audioEngine.ensureGraph();
+        audioEngine.applyPreset(pname);
+        state.settings.eq_preset = audioEngine.eqPreset;
+        state.settings.eq_gains = [...audioEngine.eqGains];
+        API.saveSettings({ eq_preset: audioEngine.eqPreset, eq_gains: [...audioEngine.eqGains] }).catch(() => {});
+        renderRightPanelIfOpen();
+        renderFsExtraIfOpen();
+      }
+      return;
+    }
+
+    const toggle = e.target.closest("[data-fx-toggle]");
+    if (toggle) {
+      const [section, prop] = (toggle.dataset.fxToggle || "").split(".");
+      if (!section || !prop) return;
+      const checked = Boolean(toggle.checked);
+      if (checked) audioEngine.ensureGraph();
+      audioEngine.updateEffectSection(section, { [prop]: checked });
+      const nextFx = audioEngine.getEffectsConfig();
+      state.settings.audio_effects = nextFx;
+      API.saveSettings({ audio_effects: nextFx }).catch(() => {});
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      return;
+    }
+  });
+
+  document.addEventListener("dblclick", (e) => {
+    const band = e.target.closest("[data-eq-band]");
+    if (band) {
+      band.value = "0";
+      band.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    const fxSlider = e.target.closest("[data-fx-slider]");
+    if (fxSlider && fxSlider.dataset.fxDefault != null) {
+      fxSlider.value = fxSlider.dataset.fxDefault;
+      fxSlider.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+
   document.addEventListener("input", (e) => {
     const band = e.target.closest("[data-eq-band]");
-    if (!band) return;
-    audioEngine.ensureGraph();
-    const idx = Number(band.dataset.eqBand);
-    const val = Number(band.value);
-    audioEngine.setBandGain(idx, val);
-    const lbl = document.getElementById(`eq-val-${idx}`);
-    if (lbl) lbl.textContent = `${val > 0 ? "+" : ""}${val}dB`;
+    if (band) {
+      audioEngine.ensureGraph();
+      const idx = Number(band.dataset.eqBand);
+      const val = Number(band.value);
+      audioEngine.setBandGain(idx, val);
+      const lbl = document.getElementById(`eq-val-${idx}`);
+      if (lbl) lbl.textContent = `${val > 0 ? "+" : ""}${val.toFixed(1)} dB`;
 
-    // Clear active highlight from preset chips when manually tweaking
-    $$("[data-eq-preset].active").forEach((el) => el.classList.remove("active"));
-    state.settings.eq_preset = "Personalizado";
-    state.settings.eq_gains = [...audioEngine.eqGains];
+      $$("[data-eq-preset].active").forEach((el) => el.classList.remove("active"));
+      const sel = document.getElementById("fx-eq-preset-select");
+      if (sel && !sel.querySelector('option[value="Personalizado"]')) {
+        const opt = document.createElement("option");
+        opt.value = "Personalizado";
+        opt.textContent = "Personalizado";
+        sel.appendChild(opt);
+      }
+      if (sel) sel.value = "Personalizado";
+      state.settings.eq_preset = "Personalizado";
+      state.settings.eq_gains = [...audioEngine.eqGains];
 
-    clearTimeout(eqSaveTimer);
-    eqSaveTimer = setTimeout(() => {
-      API.saveSettings({ eq_preset: "Personalizado", eq_gains: [...audioEngine.eqGains] }).catch(() => {});
-    }, 350);
+      clearTimeout(eqSaveTimer);
+      eqSaveTimer = setTimeout(() => {
+        API.saveSettings({ eq_preset: "Personalizado", eq_gains: [...audioEngine.eqGains] }).catch(() => {});
+      }, 350);
+      return;
+    }
+
+    const fxSlider = e.target.closest("[data-fx-slider]");
+    if (fxSlider) {
+      const key = fxSlider.dataset.fxSlider || "";
+      const [section, prop] = key.split(".");
+      if (!section || !prop) return;
+      const val = Number(fxSlider.value);
+      audioEngine.updateEffectSection(section, { [prop]: val });
+      const lbl = document.getElementById(`fx-val-${key.replace(".", "-")}`);
+      if (lbl) lbl.textContent = formatFxValue(key, val);
+      const nextFx = audioEngine.getEffectsConfig();
+      state.settings.audio_effects = nextFx;
+
+      clearTimeout(fxSaveTimer);
+      fxSaveTimer = setTimeout(() => {
+        API.saveSettings({ audio_effects: nextFx }).catch(() => {});
+      }, 350);
+    }
   });
 
   // Save playback session when app goes to background or closes; refresh queue/UI on resume

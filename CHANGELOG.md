@@ -14,6 +14,12 @@ A partir de **`V2026.12.12`**, el proyecto utiliza versionado basado en fecha **
 - **Escáner QR en Sync Wi-Fi + URL manual**: Lector en vivo con cámara (100 % offline con `jsQR.js` + permiso `CAMERA` en Android) y opción desde foto/captura junto al formulario manual.
 - **Recomendaciones de Inicio refrescables**: Botón **"Actualizar"** en *Recomendado para ti* (`GET /api/for-you?refresh=1&exclude=...`) en PC y Android.
 - **Nuevo color de tema *"Naranja Sospechoso"* (`#FFA31A`)** y balance refinado de acentos del tema en PC y móvil.
+- **Consola de Efectos de Audio tipo VLC (Tab View)**:
+  - **Ecualizador de 10 bandas (`60 Hz` a `16 kHz`)** con **Preamp (`-20` a `+20 dB`)**, botón **Habilitar**, modo **Pase 2** (doble cascada), 12 predefiniciones + presets personalizados (migración automática de presets antiguos de 5 bandas) y doble clic para resetear faders.
+  - **Compresor dinámico** (7 controles: `RMS/pico`, `Ataque`, `Publicación`, `Umbral`, `Proporción`, `Radio Knee`, `Ganancia de maquillaje`) con limitador de seguridad anticlipping.
+  - **Espacializador** (5 controles: `Tamaño`, `Anchura`, `Mojado`, `Seco`, `Húmedo`) mediante convolución acústica estéreo algorítmica en tiempo real.
+  - **Ampliador estéreo** (4 controles: `Retraso`, `Retroalimentación`, `Diafonía`, `Mezcla seca`) con grafo nativo Haas + crossfeed L↔R idéntico a VLC.
+  - **Avanzado — Ajustar tono (`-12` a `+12` semitonos)** en tiempo real sin alterar la velocidad mediante `AudioWorkletProcessor` (`static/js/pitch_shifter_worklet.js`).
 - **Auditoría Bloques A, B y C**:
   - **Bloque A**: persistencia de `auto_update_ytdlp` en `SettingsUpdate`, sincronización en vivo de `state.downloadedIds`, protección de reordenado de playlists con filtro/orden activo, fix de `maybeStartDownloadPolling()` al activar offline en playlists, portada local en `~/Music` de Windows y prefetch gapless ligero por `Range`.
   - **Bloque B**: modales oscuros propios de confirmación (eliminando `confirm()` nativos), cierre global con `Escape`, accesibilidad/zoom móvil sin bloqueo, `color-scheme: dark`, `tabular-nums`, `aria-live="polite"` y estadísticas de portadas al importar playlists.

@@ -324,6 +324,7 @@ class SettingsUpdate(BaseModel):
     eq_preset: str | None = None
     eq_gains: list[float] | None = None
     custom_eq_presets: dict[str, list[float]] | None = None
+    audio_effects: dict[str, Any] | None = None
     crossfade: bool | None = None
     normalize_volume: bool | None = None
     censorship_filter: bool | None = None
