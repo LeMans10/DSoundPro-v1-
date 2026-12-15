@@ -3972,6 +3972,168 @@ select:focus-visible,
   flex-wrap: wrap;
 }
 
+/* ==========================================================================
+   ENHANCED THEME COLOR PROMINENCE (Desktop + Mobile — isolated for easy revert)
+   ========================================================================== */
+
+.main-column {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--ambient-rgb), 0.24) 0%,
+    rgba(var(--accent-rgb), 0.08) 210px,
+    var(--bg-surface) 440px
+  );
+  border-color: rgba(var(--accent-rgb), 0.22);
+}
+
+.topbar {
+  border-bottom: 1px solid rgba(var(--accent-rgb), 0.18);
+}
+
+.sidebar-top {
+  background: linear-gradient(165deg, rgba(var(--accent-rgb), 0.14) 0%, var(--bg-surface) 62%);
+  border-color: rgba(var(--accent-rgb), 0.18);
+}
+
+.sidebar-library {
+  border-color: rgba(var(--accent-rgb), 0.14);
+}
+
+.nav-item.active {
+  color: var(--text-primary);
+  background: rgba(var(--accent-rgb), 0.18);
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
+  box-shadow: inset 3px 0 0 var(--accent), 0 4px 16px rgba(var(--accent-rgb), 0.14);
+}
+
+.nav-item.active i,
+.nav-item.active svg {
+  color: var(--accent-bright);
+  filter: drop-shadow(0 0 8px rgba(var(--accent-rgb), 0.55));
+}
+
+.playlist-mini-item.active {
+  background: rgba(var(--accent-rgb), 0.16);
+  border: 1px solid rgba(var(--accent-rgb), 0.30);
+}
+
+.playlist-mini-item.active .playlist-mini-title {
+  color: var(--accent-bright);
+}
+
+.search-bar:focus-within {
+  border-color: rgba(var(--accent-rgb), 0.72);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.22), 0 0 18px rgba(var(--accent-rgb), 0.16);
+}
+
+.sub-tab.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  box-shadow: 0 4px 16px rgba(var(--accent-rgb), 0.34);
+}
+
+.section-link {
+  color: var(--accent-bright);
+}
+
+.section-link:hover {
+  color: var(--text-primary);
+  text-shadow: 0 0 10px rgba(var(--accent-rgb), 0.55);
+}
+
+.home-resume-hero {
+  border-color: rgba(var(--accent-rgb), 0.32);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(var(--accent-bright-rgb), 0.22);
+}
+
+.home-resume-eyebrow {
+  color: var(--accent-bright);
+}
+
+.media-card:hover {
+  border-color: rgba(var(--accent-rgb), 0.38);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(var(--accent-rgb), 0.18);
+}
+
+.track-row.playing {
+  background: rgba(var(--accent-rgb), 0.16);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.track-row.playing .track-row-title {
+  color: var(--accent-bright);
+}
+
+.player-bar {
+  border-top: 1px solid rgba(var(--accent-rgb), 0.30);
+  background: linear-gradient(
+    90deg,
+    rgba(var(--accent-rgb), 0.12) 0%,
+    rgba(12, 12, 16, 0.96) 36%,
+    rgba(12, 12, 16, 0.96) 68%,
+    rgba(var(--accent-rgb), 0.10) 100%
+  );
+  box-shadow: 0 -6px 26px rgba(var(--accent-rgb), 0.10);
+}
+
+.right-panel {
+  border-color: rgba(var(--accent-rgb), 0.22);
+}
+
+.rp-tab.active {
+  color: var(--accent-bright);
+  border-bottom-color: var(--accent);
+}
+
+.settings-card {
+  border-color: rgba(var(--accent-rgb), 0.16);
+}
+
+.theme-swatch-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.35), 0 8px 20px rgba(var(--accent-rgb), 0.20);
+}
+
+@media (max-width: 768px) {
+  .mobile-mini-player {
+    background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.20) 0%, rgba(20, 20, 26, 0.96) 55%);
+    border-color: rgba(var(--accent-rgb), 0.40);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.65), 0 0 18px rgba(var(--accent-rgb), 0.18);
+  }
+
+  .mini-progress-fill {
+    background: linear-gradient(90deg, var(--accent), var(--accent-bright));
+    box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.7);
+  }
+
+  .mobile-bottom-nav {
+    border-top: 1px solid rgba(var(--accent-rgb), 0.28);
+    background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.08) 0%, rgba(10, 10, 14, 0.98) 42%);
+  }
+
+  .mnav-item.active {
+    color: var(--accent-bright);
+    position: relative;
+  }
+
+  .mnav-item.active i,
+  .mnav-item.active svg {
+    filter: drop-shadow(0 0 8px rgba(var(--accent-rgb), 0.65));
+  }
+
+  .mnav-item.active::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 22%;
+    right: 22%;
+    height: 2.5px;
+    border-radius: 0 0 4px 4px;
+    background: var(--accent);
+    box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.85);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

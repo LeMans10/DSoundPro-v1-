@@ -115,6 +115,17 @@ const THEME_PALETTES = [
     brightRgb: "253, 224, 71",
     contrast: "#141105",
   },
+  {
+    id: "suspicious-orange",
+    name: "Naranja Sospechoso",
+    tag: "Negro & ámbar intenso",
+    accent: "#ffa31a",
+    bright: "#ffbd59",
+    deep: "#995c00",
+    rgb: "255, 163, 26",
+    brightRgb: "255, 189, 89",
+    contrast: "#0b0800",
+  },
 ];
 
 const THEME_MAP = Object.fromEntries(THEME_PALETTES.map((t) => [t.id, t]));
