@@ -160,6 +160,7 @@ class AudioEngine {
     this.customPresets = {};
     this.effects = defaultAudioEffects();
     this.playbackRate = 1.0;
+    this.preservesPitch = true;
     this.outputDeviceId = "default";
     this.outputDeviceLabel = "Predeterminado del sistema";
     this._outputChangeListeners = new Set();
@@ -1101,6 +1102,7 @@ class AudioEngine {
       this.fadeDeck.src = srcToClone;
       this.fadeDeck.volume = this.audio.volume;
       this.fadeDeck.playbackRate = this.audio.playbackRate || 1.0;
+      this._applyPreservesPitch();
       const curPos = this.audio.currentTime || 0;
       let started = false;
       const startOverlap = () => {
@@ -1226,9 +1228,28 @@ class AudioEngine {
     this._applyEqParams(false);
   }
 
+  _applyPreservesPitch() {
+    const val = Boolean(this.preservesPitch);
+    for (const el of [this.audio, this.fadeDeck]) {
+      if (!el) continue;
+      try {
+        if ("preservesPitch" in el) el.preservesPitch = val;
+        if ("mozPreservesPitch" in el) el.mozPreservesPitch = val;
+        if ("webkitPreservesPitch" in el) el.webkitPreservesPitch = val;
+      } catch (_) {}
+    }
+  }
+
+  setPreservesPitch(preserve) {
+    this.preservesPitch = Boolean(preserve);
+    this._applyPreservesPitch();
+  }
+
   setPlaybackRate(rate) {
-    this.playbackRate = Number(rate) || 1.0;
+    const clamped = Math.max(0.25, Math.min(2.5, Number(rate) || 1.0));
+    this.playbackRate = Math.round(clamped * 100) / 100;
     this.audio.playbackRate = this.playbackRate;
+    this._applyPreservesPitch();
   }
 
   setLikeStateResolver(fn) {

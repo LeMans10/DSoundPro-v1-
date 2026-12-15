@@ -1932,6 +1932,28 @@ img {
   line-height: 1.35;
 }
 
+.speed-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.speed-bound {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.speed-range {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 /* ==========================================================================
    DESKTOP PLAYER BAR
    ========================================================================== */

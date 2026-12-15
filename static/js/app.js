@@ -4641,7 +4641,7 @@ function formatFxValue(key, val) {
 function renderStudioInto(container) {
   const presets = Object.keys(EQ_PRESETS);
   const customPresets = Object.keys(state.settings.custom_eq_presets || {});
-  const speeds = [0.75, 1.0, 1.15, 1.25, 1.5];
+  const speeds = [0.75, 1.0, 1.15, 1.25, 1.5, 2.0];
   const timers = [
     { v: "off", l: "Apagado" },
     { v: "15", l: "15 min" },
@@ -4918,14 +4918,33 @@ function renderStudioInto(container) {
     </div>
 
     <div class="studio-card">
-      <h4>Velocidad de reproducción</h4>
-      <div class="preset-chips">
+      <div class="studio-card-head-row" style="margin-bottom:10px">
+        <div class="fx-head-title">
+          <h4>Velocidad de reproducción</h4>
+          <span class="fx-active-badge" id="speed-val-badge">${Number(audioEngine.playbackRate || 1).toFixed(2)}x</span>
+        </div>
+        ${
+          Math.abs((Number(audioEngine.playbackRate) || 1) - 1.0) > 0.01
+            ? `<button class="fx-mini-btn" data-speed="1.0" title="Volver a 1.00x"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> 1x</button>`
+            : ""
+        }
+      </div>
+      <div class="speed-slider-row">
+        <span class="speed-bound">0.5x</span>
+        <input type="range" class="speed-range" min="0.5" max="2.0" step="0.05" value="${audioEngine.playbackRate}" data-speed-slider="1" data-fx-default="1.0" aria-label="Velocidad de reproducción" />
+        <span class="speed-bound">2.0x</span>
+      </div>
+      <div class="preset-chips" style="margin-bottom:10px">
         ${speeds
           .map(
-            (s) => `<button class="preset-chip ${audioEngine.playbackRate === s ? "active" : ""}" data-speed="${s}">${s}x</button>`
+            (s) => `<button class="preset-chip ${Math.abs(audioEngine.playbackRate - s) < 0.01 ? "active" : ""}" data-speed="${s}">${s}x</button>`
           )
           .join("")}
       </div>
+      <label class="fx-check" title="Si se activa, la altura tonal sube o baja junto con la velocidad (estilo vinilo/Nightcore o Slowed)">
+        <input type="checkbox" data-speed-pitch-shift="1" ${!audioEngine.preservesPitch ? "checked" : ""} />
+        <span>Ajustar tono al cambiar velocidad</span>
+      </label>
     </div>
 
     <div class="studio-card">
@@ -7225,6 +7244,14 @@ function bindGlobalEvents() {
       return;
     }
 
+    const speedPitchChk = e.target.closest("[data-speed-pitch-shift]");
+    if (speedPitchChk) {
+      const shiftWithSpeed = Boolean(speedPitchChk.checked);
+      audioEngine.setPreservesPitch(!shiftWithSpeed);
+      showToast(shiftWithSpeed ? "Tono vinculado a la velocidad" : "Tono original conservado");
+      return;
+    }
+
     const presetSel = e.target.closest("[data-eq-preset-select]");
     if (presetSel) {
       const pname = presetSel.value;
@@ -7263,14 +7290,32 @@ function bindGlobalEvents() {
       band.dispatchEvent(new Event("input", { bubbles: true }));
       return;
     }
-    const fxSlider = e.target.closest("[data-fx-slider]");
-    if (fxSlider && fxSlider.dataset.fxDefault != null) {
-      fxSlider.value = fxSlider.dataset.fxDefault;
-      fxSlider.dispatchEvent(new Event("input", { bubbles: true }));
+    const fxSliderDbl = e.target.closest("[data-fx-slider]");
+    if (fxSliderDbl && fxSliderDbl.dataset.fxDefault != null) {
+      fxSliderDbl.value = fxSliderDbl.dataset.fxDefault;
+      fxSliderDbl.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    const speedSliderDbl = e.target.closest("[data-speed-slider]");
+    if (speedSliderDbl) {
+      speedSliderDbl.value = "1.0";
+      speedSliderDbl.dispatchEvent(new Event("input", { bubbles: true }));
     }
   });
 
   document.addEventListener("input", (e) => {
+    const speedSlider = e.target.closest("[data-speed-slider]");
+    if (speedSlider) {
+      const rate = Number(speedSlider.value) || 1.0;
+      audioEngine.setPlaybackRate(rate);
+      audioEngine.syncPlaybackNotification(state.currentTrack, state.isPlaying);
+      const badge = document.getElementById("speed-val-badge");
+      if (badge) badge.textContent = `${audioEngine.playbackRate.toFixed(2)}x`;
+      $$("[data-speed]").forEach((btn) => {
+        btn.classList.toggle("active", Math.abs(Number(btn.dataset.speed) - audioEngine.playbackRate) < 0.01);
+      });
+      return;
+    }
     const band = e.target.closest("[data-eq-band]");
     if (band) {
       audioEngine.ensureGraph();
