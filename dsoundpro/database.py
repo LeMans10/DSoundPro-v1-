@@ -1284,9 +1284,16 @@ class Database:
             aff = [dict(r) for r in conn.execute("SELECT * FROM artist_affinity").fetchall()]
             fb = [dict(r) for r in conn.execute("SELECT * FROM track_feedback").fetchall()]
             pinned = [dict(r) for r in conn.execute("SELECT track_id, youtube_id, resolved_title FROM pinned_sources").fetchall()]
+            liked_rows = conn.execute(
+                """
+                SELECT t.*, l.liked_at AS _liked_at FROM tracks t
+                INNER JOIN likes l ON l.track_id = t.id
+                ORDER BY l.liked_at DESC
+                """
+            ).fetchall()
 
         def _strip_local(tr: dict[str, Any]) -> dict[str, Any]:
-            return {
+            item = {
                 "id": tr.get("id", ""),
                 "title": tr.get("title", ""),
                 "artist": tr.get("artist", ""),
@@ -1297,17 +1304,22 @@ class Database:
                 "youtube_id": tr.get("youtube_id", ""),
                 "preview_url": tr.get("preview_url", ""),
             }
+            if tr.get("_liked_at") is not None:
+                item["liked_at"] = float(tr["_liked_at"])
+            return item
 
+        liked_export = [_strip_local(dict(r)) for r in liked_rows]
         return {
             "app": "DSoundPro",
-            "schema_version": 1,
+            "schema_version": 2,
             "exported_at": time.time(),
             "profile": {
                 "name": profile.get("name", "Principal"),
                 "avatar_color": sanitize_hex_color(profile.get("avatar_color", "#1e4fa3")),
             },
             "settings": self.get_settings(),
-            "likes": [_strip_local(t) for t in self.get_liked_tracks()],
+            "likes": liked_export,
+            "liked_track_ids": [t["id"] for t in liked_export if t.get("id")],
             "playlists": [
                 {
                     "name": pl.get("name", "Playlist"),
@@ -1352,14 +1364,19 @@ class Database:
                 self.save_settings(filtered)
 
         likes_imported = 0
-        for tr in payload.get("likes") or []:
+        raw_likes = payload.get("likes") or []
+        base_ts = time.time()
+        imported_like_ids: set[str] = set()
+        for idx, tr in enumerate(raw_likes):
             if isinstance(tr, dict) and tr.get("id"):
                 saved = self.upsert_track(tr)
+                liked_ts = float(tr.get("liked_at") or (base_ts - idx * 0.001))
                 with _DB_LOCK, self._connect() as conn:
                     conn.execute(
-                        "INSERT OR IGNORE INTO likes (track_id, liked_at) VALUES (?, ?)",
-                        (saved["id"], time.time()),
+                        "INSERT OR REPLACE INTO likes (track_id, liked_at) VALUES (?, ?)",
+                        (saved["id"], liked_ts),
                     )
+                imported_like_ids.add(saved["id"])
                 likes_imported += 1
 
         existing_pl_by_name = {p["name"].strip().lower(): p["id"] for p in self.list_playlists()}
@@ -1383,6 +1400,20 @@ class Database:
             if pl_tracks:
                 self.add_tracks_to_playlist_batch(pid, pl_tracks)
             playlists_imported += 1
+
+        # Also honor liked_track_ids if any track came via playlists/history or already existed
+        for idx, tid in enumerate(payload.get("liked_track_ids") or []):
+            tid_s = str(tid or "").strip()
+            if not tid_s or tid_s in imported_like_ids:
+                continue
+            with _DB_LOCK, self._connect() as conn:
+                if conn.execute("SELECT 1 FROM tracks WHERE id = ?", (tid_s,)).fetchone():
+                    conn.execute(
+                        "INSERT OR IGNORE INTO likes (track_id, liked_at) VALUES (?, ?)",
+                        (tid_s, base_ts - (len(raw_likes) + idx) * 0.001),
+                    )
+                    imported_like_ids.add(tid_s)
+                    likes_imported += 1
 
         artists_imported = 0
         now = time.time()

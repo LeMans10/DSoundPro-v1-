@@ -848,6 +848,7 @@ async def api_list_downloads() -> dict[str, Any]:
         "tracks": db.get_downloaded_tracks(),
         "jobs": downloader.get_all_jobs(),
         "downloads_dir": str(DOWNLOADS_DIR),
+        "device_id": _get_device_id(),
     }
 
 
@@ -1298,9 +1299,53 @@ async def api_create_profile(payload: ProfileCreate) -> dict[str, Any]:
     }
 
 
+def _get_device_id() -> str:
+    """Return a persistent unique identifier for this DSoundPro installation."""
+    ensure_directories()
+    id_file = DATA_DIR / "device_id.txt"
+    try:
+        if id_file.is_file():
+            existing = id_file.read_text(encoding="utf-8").strip()
+            if len(existing) >= 16:
+                return existing
+    except Exception:
+        pass
+    new_id = f"pc_{uuid.uuid4().hex}"
+    try:
+        id_file.write_text(new_id, encoding="utf-8")
+    except Exception:
+        pass
+    return new_id
+
+
+def _is_self_sync_url(base_url: str, local_port: int = DEFAULT_PORT) -> bool:
+    """Return True if base_url targets this same device/port (loopback or own LAN IP)."""
+    try:
+        parsed = urlparse(base_url)
+        host = (parsed.hostname or "").strip().lower()
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if not host:
+            return True
+        if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+            return True
+        own_ips = {get_local_ip().lower()}
+        try:
+            import socket
+            for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+                own_ips.add(ip.lower())
+        except Exception:
+            pass
+        if host in own_ips and port == int(local_port):
+            return True
+    except Exception:
+        return False
+    return False
+
+
 @app.get("/api/profiles/export")
 async def api_export_profile():
     snap = db.export_profile_snapshot()
+    snap["device_id"] = _get_device_id()
     pname = sanitize_filename(snap.get("profile", {}).get("name") or "perfil", max_length=40)
     raw = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
     return Response(
@@ -1327,7 +1372,7 @@ async def api_import_profile(request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/sync/pull")
-async def api_sync_pull(payload: SyncPullRequest) -> dict[str, Any]:
+async def api_sync_pull(payload: SyncPullRequest, request: Request) -> dict[str, Any]:
     """Pull & merge a profile snapshot directly over local Wi-Fi from another DSoundPro instance."""
     raw_url = payload.server_url.strip()
     parsed = urlparse(raw_url)
@@ -1337,6 +1382,12 @@ async def api_sync_pull(payload: SyncPullRequest) -> dict[str, Any]:
         raise HTTPException(
             status_code=400,
             detail="Por seguridad, la sincronización directa solo permite direcciones de red local (Wi-Fi).",
+        )
+    local_port = request.url.port or DEFAULT_PORT
+    if _is_self_sync_url(base_url, local_port):
+        raise HTTPException(
+            status_code=400,
+            detail="No puedes sincronizar este dispositivo consigo mismo.",
         )
     headers = {"X-DSound-Token": token} if token else {}
     try:
@@ -1354,13 +1405,20 @@ async def api_sync_pull(payload: SyncPullRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"No se pudo conectar al otro dispositivo: {exc}") from exc
 
+    remote_device_id = str((data or {}).get("device_id") or "").strip()
+    if remote_device_id and remote_device_id == _get_device_id():
+        raise HTTPException(
+            status_code=400,
+            detail="No puedes sincronizar este dispositivo consigo mismo.",
+        )
+
     summary = db.import_profile_snapshot(data)
     radio.invalidate_caches()
     return {**summary, "settings": db.get_settings()}
 
 
 @app.post("/api/sync/pull-downloads")
-async def api_sync_pull_downloads(payload: SyncPullRequest) -> dict[str, Any]:
+async def api_sync_pull_downloads(payload: SyncPullRequest, request: Request) -> dict[str, Any]:
     """Pull missing downloaded MP3/M4A files directly over local Wi-Fi from another DSoundPro instance."""
     raw_url = payload.server_url.strip()
     parsed = urlparse(raw_url)
@@ -1368,6 +1426,9 @@ async def api_sync_pull_downloads(payload: SyncPullRequest) -> dict[str, Any]:
     token = payload.token.strip() or (parse_qs(parsed.query).get("token") or [""])[0].strip()
     if not is_private_lan_url(base_url):
         raise HTTPException(status_code=400, detail="Solo se permiten direcciones de red local (Wi-Fi).")
+    local_port = request.url.port or DEFAULT_PORT
+    if _is_self_sync_url(base_url, local_port):
+        raise HTTPException(status_code=400, detail="No puedes sincronizar este dispositivo consigo mismo.")
 
     headers = {"X-DSound-Token": token} if token else {}
     existing_ids = {t["id"] for t in db.get_downloaded_tracks()}
@@ -1379,7 +1440,11 @@ async def api_sync_pull_downloads(payload: SyncPullRequest) -> dict[str, Any]:
                 raise HTTPException(status_code=401, detail="Token de sincronización inválido.")
             if r_list.status_code >= 400:
                 raise HTTPException(status_code=502, detail=f"El otro dispositivo respondió {r_list.status_code}")
-            remote_tracks = r_list.json().get("tracks") or []
+            list_json = r_list.json() or {}
+            remote_device_id = str(list_json.get("device_id") or "").strip()
+            if remote_device_id and remote_device_id == _get_device_id():
+                raise HTTPException(status_code=400, detail="No puedes sincronizar este dispositivo consigo mismo.")
+            remote_tracks = list_json.get("tracks") or []
             for tr in remote_tracks[:40]:
                 tid = str(tr.get("id") or "")
                 if not tid:
@@ -1587,6 +1652,7 @@ async def api_network_info(request: Request) -> dict[str, Any]:
         "sync_token": SESSION_TOKEN,
         "ip": local_ip,
         "port": port,
+        "device_id": _get_device_id(),
         "downloads_dir": str(DOWNLOADS_DIR),
     }
 

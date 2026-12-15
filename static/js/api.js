@@ -375,7 +375,19 @@ const API = {
   },
 
   scanDeviceMusic() {
-    return this.request("/api/local/scan-device", { method: "POST" });
+    return this.request("/api/local/scan-device", { method: "POST", timeoutMs: 25000 });
+  },
+
+  getLocalFolders() {
+    return this.request("/api/local/folders", { timeoutMs: 12000 });
+  },
+
+  saveLocalFolders(folders) {
+    return this.request("/api/local/folders", {
+      method: "PUT",
+      timeoutMs: 25000,
+      body: JSON.stringify({ folders }),
+    });
   },
 
   getDiagnostics(runProbe = false) {

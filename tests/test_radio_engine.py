@@ -1180,6 +1180,62 @@ class TestRadioEngine(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ytdlp_updater._safe_extract_ytdlp_wheel(bad_buf.getvalue(), Path(tmpdir) / "bad")
 
+    def test_polish_folder_filter_sync_likes_self_sync_and_spotify_matching(self) -> None:
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+        from dsoundpro.music_engine import MusicEngine
+
+        # 1. Android local folder filter blocks WhatsApp/Recordings by default and respects chosen folders
+        self.assertFalse(mobile_backend._is_local_path_allowed("/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Audio/AUD-1.opus", None, skip_noise=True))
+        self.assertTrue(mobile_backend._is_local_path_allowed("/storage/emulated/0/Music/Rock/song.mp3", None, skip_noise=True))
+        self.assertTrue(mobile_backend._is_local_path_allowed("/storage/emulated/0/Music/song.mp3", ["/storage/emulated/0/Music"]))
+        self.assertFalse(mobile_backend._is_local_path_allowed("/storage/emulated/0/Download/voice.mp3", ["/storage/emulated/0/Music"]))
+
+        # 2. MobileDB prunes unselected local tracks while keeping Music tracks
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            mdb = mobile_backend.MobileDB(Path(tmpdir) / "mob_fold.db")
+            mdb.upsert_track({"id": "local:wa1", "title": "Nota de voz", "artist": "WA", "source": "local", "local_path": "/storage/emulated/0/WhatsApp/Media/WhatsApp Audio/a.mp3", "is_downloaded": True, "is_local_import": True})
+            mdb.upsert_track({"id": "local:mu1", "title": "Mi Cancion", "artist": "Artista", "source": "local", "local_path": "/storage/emulated/0/Music/b.mp3", "is_downloaded": True, "is_local_import": True})
+            pruned = mdb.prune_unselected_local_tracks(["/storage/emulated/0/Music"])
+            self.assertEqual(pruned, 1)
+            self.assertIsNone(mdb.get_track("local:wa1"))
+            self.assertIsNotNone(mdb.get_track("local:mu1"))
+
+            # 3. Likes export & import preserve likes + liked_track_ids
+            t1 = _mk_track("dz_lk_1", "Tame Impala", "Let It Happen")
+            t2 = _mk_track("dz_lk_2", "Daft Punk", "Instant Crush")
+            mdb.toggle_like(t1)
+            mdb.toggle_like(t2)
+            snap = mdb.export_profile_snapshot()
+            self.assertEqual(len(snap["likes"]), 2)
+            self.assertEqual(set(snap["liked_track_ids"]), {"dz_lk_1", "dz_lk_2"})
+
+            mdb2 = mobile_backend.MobileDB(Path(tmpdir) / "mob_dest.db")
+            res = mdb2.import_profile_snapshot(snap)
+            self.assertEqual(res["likes_imported"], 2)
+            self.assertEqual(mdb2.get_liked_ids(), {"dz_lk_1", "dz_lk_2"})
+            mdb.close()
+            mdb2.close()
+
+        # 4. Self-sync blocking on Desktop (/api/sync/pull rejects loopback and matching device_id)
+        self.assertTrue(server._is_self_sync_url("http://127.0.0.1:8765", 8765))
+        self.assertTrue(server._is_self_sync_url("http://localhost:8765", 8765))
+        with patch.object(server, "db", self.db):
+            client = TestClient(server.app)
+            r_self = client.post("/api/sync/pull", json={"server_url": "http://127.0.0.1:8765", "token": "abc"})
+            self.assertEqual(r_self.status_code, 400)
+            self.assertIn("consigo mismo", r_self.json()["detail"].lower())
+
+        # 5. Spotify catalog matcher rejects karaoke/wrong artist and selects real cover match
+        good = {"id": "dz_1", "title": "Bring Me To Life", "artist": "Evanescence", "album": "Fallen", "duration": 236, "cover_url": "https://cdn.example/fallen.jpg"}
+        karaoke = {"id": "dz_2", "title": "Bring Me To Life (Karaoke Tribute)", "artist": "Karaoke Stars", "album": "Hits", "duration": 236, "cover_url": "https://cdn.example/k.jpg"}
+        wrong = {"id": "dz_3", "title": "Completely Other Song", "artist": "Other Artist", "album": "Other", "duration": 200, "cover_url": "https://cdn.example/o.jpg"}
+        self.assertGreater(MusicEngine._score_catalog_match(good, "Bring Me To Life", "Evanescence", 236), 70.0)
+        self.assertLess(MusicEngine._score_catalog_match(karaoke, "Bring Me To Life", "Evanescence", 236), 0.0)
+        self.assertLess(MusicEngine._score_catalog_match(wrong, "Bring Me To Life", "Evanescence", 236), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

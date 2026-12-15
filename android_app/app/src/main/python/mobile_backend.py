@@ -308,6 +308,10 @@ def _norm_match_text(text: str) -> str:
     return _NON_ALNUM_RE.sub(" ", _strip_accents(text).lower()).strip()
 
 
+def _match_tokens(text: str) -> set[str]:
+    return {t for t in _norm_match_text(text).split() if len(t) >= 2}
+
+
 def _extract_version_qualifiers(title: str, artist: str = "") -> tuple[list[str], list[str]]:
     collab_tokens: list[str] = []
     version_tokens: list[str] = []
@@ -1104,6 +1108,21 @@ class MobileDB:
         with _DB_LOCK, self._conn() as c:
             c.execute("DELETE FROM tracks WHERE id=? AND is_local_import=1", (tid,))
 
+    def prune_unselected_local_tracks(self, allowed_folders: list[str] | None, skip_noise: bool = True) -> int:
+        """Remove scanned external device tracks (id LIKE 'local:%') outside selected folders."""
+        removed = 0
+        with _DB_LOCK, self._conn() as c:
+            rows = c.execute(
+                "SELECT id, local_path FROM tracks WHERE id LIKE 'local:%' AND is_local_import = 1"
+            ).fetchall()
+            for r in rows:
+                lp = str(r["local_path"] or "")
+                keep = _is_local_path_allowed(lp, allowed_folders, skip_noise=skip_noise)
+                if not keep:
+                    c.execute("DELETE FROM tracks WHERE id = ?", (r["id"],))
+                    removed += 1
+        return removed
+
     def get_downloads(self) -> list[dict[str, Any]]:
         with _DB_LOCK, self._conn() as c:
             rows = c.execute("SELECT * FROM tracks WHERE is_downloaded=1 OR is_local_import=1 ORDER BY updated_at DESC").fetchall()
@@ -1576,20 +1595,28 @@ class MobileDB:
             aff = [dict(r) for r in c.execute("SELECT * FROM artist_affinity").fetchall()]
             fb = [dict(r) for r in c.execute("SELECT * FROM track_feedback").fetchall()]
             pinned = [dict(r) for r in c.execute("SELECT track_id, youtube_id, resolved_title FROM pinned_sources").fetchall()]
+            liked_rows = c.execute(
+                "SELECT t.*, l.liked_at AS _liked_at FROM tracks t JOIN likes l ON l.track_id=t.id ORDER BY l.liked_at DESC"
+            ).fetchall()
 
         def _clean(t: dict[str, Any]) -> dict[str, Any]:
-            return {
+            item = {
                 "id": t.get("id", ""), "title": t.get("title", ""), "artist": t.get("artist", ""),
                 "album": t.get("album", ""), "duration": int(t.get("duration") or 0),
                 "cover_url": t.get("cover_url", ""), "source": t.get("source", "online"),
                 "youtube_id": t.get("youtube_id", ""), "preview_url": t.get("preview_url", ""),
             }
+            if t.get("_liked_at") is not None:
+                item["liked_at"] = float(t["_liked_at"])
+            return item
 
+        liked_export = [_clean(dict(r)) for r in liked_rows]
         return {
-            "app": "DSoundPro", "schema_version": 1, "exported_at": time.time(),
+            "app": "DSoundPro", "schema_version": 2, "exported_at": time.time(),
             "profile": {"name": prof.get("name", "Principal"), "avatar_color": _sanitize_hex_color(prof.get("avatar_color", "#1e4fa3"))},
             "settings": self.get_settings(),
-            "likes": [_clean(t) for t in self.get_likes()],
+            "likes": liked_export,
+            "liked_track_ids": [t["id"] for t in liked_export if t.get("id")],
             "playlists": [{"name": p["name"], "description": p.get("description", ""), "cover_gradient": p.get("cover_gradient", ""), "auto_offline": bool(p.get("auto_offline")), "tracks": [_clean(t) for t in (p.get("tracks") or [])]} for p in pls],
             "history": [_clean(t) for t in self.get_recent(50)],
             "artist_affinity": aff,
@@ -1607,11 +1634,16 @@ class MobileDB:
             if flt:
                 self.save_settings(flt)
         likes_n = 0
-        for tr in payload.get("likes") or []:
+        raw_likes = payload.get("likes") or []
+        base_ts = time.time()
+        imported_like_ids: set[str] = set()
+        for idx, tr in enumerate(raw_likes):
             if isinstance(tr, dict) and tr.get("id"):
                 s = self.upsert_track(tr)
+                liked_ts = float(tr.get("liked_at") or (base_ts - idx * 0.001))
                 with _DB_LOCK, self._conn() as c:
-                    c.execute("INSERT OR IGNORE INTO likes VALUES (?, ?)", (s["id"], time.time()))
+                    c.execute("INSERT OR REPLACE INTO likes (track_id, liked_at) VALUES (?, ?)", (s["id"], liked_ts))
+                imported_like_ids.add(s["id"])
                 likes_n += 1
         by_name = {p["name"].strip().lower(): p["id"] for p in self.list_playlists()}
         pls_n = 0
@@ -1629,6 +1661,18 @@ class MobileDB:
             if pl_tracks:
                 self.add_playlist_tracks_batch(pid, pl_tracks)
             pls_n += 1
+        for idx, tid in enumerate(payload.get("liked_track_ids") or []):
+            tid_s = str(tid or "").strip()
+            if not tid_s or tid_s in imported_like_ids:
+                continue
+            with _DB_LOCK, self._conn() as c:
+                if c.execute("SELECT 1 FROM tracks WHERE id = ?", (tid_s,)).fetchone():
+                    c.execute(
+                        "INSERT OR IGNORE INTO likes (track_id, liked_at) VALUES (?, ?)",
+                        (tid_s, base_ts - (len(raw_likes) + idx) * 0.001),
+                    )
+                    imported_like_ids.add(tid_s)
+                    likes_n += 1
         art_n = 0
         now = time.time()
         with _DB_LOCK, self._conn() as c:
@@ -1687,6 +1731,8 @@ class MobileDB:
             "audio_output_label": "",
             "autoplay_radio": True,
             "auto_update_ytdlp": True,
+            "local_music_folders": [],
+            "local_music_folders_configured": False,
             "theme_color": "indigo",
             "dynamic_ambient": False,
         }
@@ -1747,6 +1793,7 @@ class MobileAppState:
         self.ytdlp_override_dir = files_dir / "yt_dlp_override"
         for d in (self.downloads_dir, self.uploads_dir, self.covers_dir, self.audio_cache_dir):
             d.mkdir(parents=True, exist_ok=True)
+        self.device_id = self._load_or_create_device_id()
         _activate_ytdlp_override(self.ytdlp_override_dir)
         self.db = MobileDB(files_dir / "dsoundpro.db")
         self.bridge = bridge
@@ -1761,6 +1808,36 @@ class MobileAppState:
         self.radio_cache: dict[str, dict[str, Any]] = {}
         self.for_you_cache: dict[str, Any] = {}
         self.jobs: dict[str, dict[str, Any]] = {}
+
+    def _load_or_create_device_id(self) -> str:
+        id_file = self.files_dir / "device_id.txt"
+        try:
+            if id_file.is_file():
+                existing = id_file.read_text(encoding="utf-8").strip()
+                if len(existing) >= 16:
+                    return existing
+        except Exception:
+            pass
+        new_id = f"mob_{uuid.uuid4().hex}"
+        try:
+            id_file.write_text(new_id, encoding="utf-8")
+        except Exception:
+            pass
+        return new_id
+
+    @staticmethod
+    def is_self_sync_url(base_url: str, local_port: int = 8765) -> bool:
+        try:
+            parsed = urlparse(base_url)
+            host = (parsed.hostname or "").strip().lower()
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            if not host or host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+                return True
+            if host == get_local_ip().lower() and port == int(local_port):
+                return True
+        except Exception:
+            return False
+        return False
 
     def audio_cache_path(self, tid: str, censorship_filter: bool) -> Path:
         key = hashlib.sha256(f"{tid}:{int(censorship_filter)}".encode("utf-8")).hexdigest()[:32]
@@ -2644,12 +2721,16 @@ class MobileAppState:
                     continue
                 t_name = re.sub(r"\s+", " ", str(it.get("title") or "")).strip()
                 t_art = re.sub(r"\s+", " ", str(it.get("subtitle") or "")).strip()
+                uri = str(it.get("uri") or "")
+                m_tid = re.search(r"track[:/]([A-Za-z0-9]+)", uri)
+                sp_tid = m_tid.group(1) if m_tid else ""
                 if t_name:
                     raw_items.append({
                         "title": t_name,
                         "artist": t_art,
                         "duration": int((it.get("duration") or 0) // 1000),
-                        "cover_url": pl_cover,
+                        "cover_url": pl_cover if kind == "album" else "",
+                        "spotify_track_id": sp_tid,
                     })
 
             if kind == "playlist" and len(raw_items) >= 100 and len(raw_items) < limit:
@@ -2663,7 +2744,7 @@ class MobileAppState:
                                 params={
                                     "offset": offset,
                                     "limit": min(100, limit - len(raw_items)),
-                                    "fields": "items(track(name,duration_ms,artists(name),album(images)))",
+                                    "fields": "items(track(id,name,duration_ms,artists(name),album(images)))",
                                 },
                                 headers={"Authorization": f"Bearer {tok}"},
                                 timeout=8,
@@ -2684,12 +2765,13 @@ class MobileAppState:
                                     if isinstance(a, dict) and a.get("name")
                                 )
                                 imgs = ((tr.get("album") or {}).get("images")) or []
-                                cov = str(imgs[0].get("url") or pl_cover) if imgs and isinstance(imgs[0], dict) else pl_cover
+                                cov = str(imgs[0].get("url") or "") if imgs and isinstance(imgs[0], dict) else ""
                                 raw_items.append({
                                     "title": tn,
                                     "artist": arts,
                                     "duration": int((tr.get("duration_ms") or 0) // 1000),
                                     "cover_url": cov,
+                                    "spotify_track_id": str(tr.get("id") or ""),
                                 })
                             offset += len(batch)
                             if len(batch) < 100:
@@ -2701,30 +2783,17 @@ class MobileAppState:
                 raise RuntimeError("La playlist de Spotify está vacía o es privada.")
 
             def _match_one(item: dict[str, Any]) -> dict[str, Any]:
-                t_name = item["title"]
-                t_art = item["artist"]
-                primary_art = t_art.split(",")[0].strip() if t_art else ""
-                q = f"{primary_art} {t_name}".strip()
-                try:
-                    dz = self._dz_get("/search/track", {"q": q, "limit": 2})
-                    if dz and dz.get("data"):
-                        return self._norm_dz(dz["data"][0])
-                except Exception:
-                    pass
-                digest = hashlib.sha1(f"{t_art}-{t_name}".encode("utf-8", errors="ignore")).hexdigest()[:12]
-                return {
-                    "id": f"sp_{digest}",
-                    "title": t_name,
-                    "artist": t_art or "Artista",
-                    "album": pl_title,
-                    "duration": int(item.get("duration") or 0),
-                    "cover_url": item.get("cover_url") or pl_cover,
-                    "source": "online",
-                    "youtube_id": "",
-                    "preview_url": "",
-                }
+                return self._match_imported_track(
+                    title=item["title"],
+                    artist=item["artist"],
+                    album=pl_title,
+                    duration=int(item.get("duration") or 0),
+                    fallback_cover=item.get("cover_url") or (pl_cover if kind == "album" else ""),
+                    spotify_track_id=item.get("spotify_track_id") or "",
+                    id_prefix="sp",
+                )
 
-            with ThreadPoolExecutor(max_workers=8) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 tracks = list(pool.map(_match_one, raw_items[:limit]))
             return {"title": pl_title, "source": "Spotify", "tracks": tracks}
 
@@ -2880,31 +2949,185 @@ class MobileAppState:
             raise ValueError("No se reconocieron canciones válidas en el CSV/texto.")
 
         def _match_one(item: dict[str, Any]) -> dict[str, Any]:
-            tn, ta = item["title"], item["artist"]
-            primary_art = ta.split(",")[0].strip() if ta else ""
-            q = f"{primary_art} {tn}".strip()
-            try:
-                dz = self._dz_get("/search/track", {"q": q, "limit": 2})
-                if dz and dz.get("data"):
-                    return self._norm_dz(dz["data"][0])
-            except Exception:
-                pass
-            digest = hashlib.sha1(f"{ta}-{tn}".encode("utf-8", errors="ignore")).hexdigest()[:12]
-            return {
-                "id": f"csv_{digest}",
-                "title": tn,
-                "artist": ta or "Artista",
-                "album": item.get("album") or fallback_title,
-                "duration": int(item.get("duration") or 0),
-                "cover_url": "",
-                "source": "online",
-                "youtube_id": "",
-                "preview_url": "",
-            }
+            return self._match_imported_track(
+                title=item["title"],
+                artist=item["artist"],
+                album=item.get("album") or fallback_title,
+                duration=int(item.get("duration") or 0),
+                fallback_cover="",
+                spotify_track_id="",
+                id_prefix="csv",
+            )
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             tracks = list(pool.map(_match_one, raw_items[:limit]))
         return {"title": fallback_title, "source": "CSV", "tracks": tracks}
+
+    @staticmethod
+    def _score_catalog_match(
+        cand: dict[str, Any],
+        target_title: str,
+        target_artist: str,
+        target_duration: int = 0,
+    ) -> float:
+        c_title_raw = str(cand.get("title") or "")
+        c_art_raw = str(cand.get("artist") or "")
+        t_clean = _PAREN_RE.sub("", target_title or "").strip() or (target_title or "")
+        c_clean = _PAREN_RE.sub("", c_title_raw).strip() or c_title_raw
+        t_norm = _norm_match_text(t_clean)
+        c_norm = _norm_match_text(c_clean)
+        if not t_norm or not c_norm:
+            return -100.0
+        t_toks = _match_tokens(t_clean)
+        c_toks = _match_tokens(c_clean)
+        t_ov = len(t_toks & c_toks) / max(1, len(t_toks)) if t_toks else (1.0 if t_norm == c_norm else 0.0)
+        if t_norm != c_norm and t_norm not in c_norm and t_ov < 0.5:
+            return -100.0
+
+        primary_art = re.split(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b)\s*", target_artist or "", flags=re.I)[0].strip()
+        a_norm = _norm_match_text(primary_art)
+        ca_norm = _norm_match_text(c_art_raw)
+        a_toks = _match_tokens(primary_art)
+        ca_toks = _match_tokens(c_art_raw)
+        a_ov = len(a_toks & ca_toks) / max(1, len(a_toks)) if a_toks else 1.0
+        if a_norm and ca_norm:
+            if a_norm not in ca_norm and ca_norm not in a_norm and a_ov < 0.5:
+                return -100.0
+
+        score = 45.0 if t_norm == c_norm else (32.0 if t_norm in c_norm else t_ov * 32.0)
+        score += (35.0 if (a_norm == ca_norm or a_norm in ca_norm) else a_ov * 30.0) if a_norm else 15.0
+
+        t_low = (target_title or "").lower()
+        c_low = f"{c_title_raw} {c_art_raw} {cand.get('album') or ''}".lower()
+        for bad in ("karaoke", "tribute", "8-bit", "lullaby", "ringtone", "instrumental", "cover version", "made famous", "slowed", "reverb", "sped up"):
+            if bad in c_low and bad not in t_low:
+                score -= 55.0
+        for var in ("remix", "live", "acoustic", "acústico"):
+            if var in c_low and var not in t_low:
+                score -= 18.0
+        if cand.get("cover_url"):
+            score += 15.0
+        c_dur = int(cand.get("duration") or 0)
+        if target_duration > 0 and c_dur > 0:
+            diff = abs(c_dur - target_duration)
+            if diff <= 8:
+                score += 12.0
+            elif diff > 45:
+                score -= 22.0
+        return score
+
+    def _itunes_search_sync(self, query: str, limit: int = 6) -> list[dict[str, Any]]:
+        try:
+            r = self.session.get(
+                "https://itunes.apple.com/search",
+                params={"term": query, "media": "music", "entity": "song", "limit": limit},
+                timeout=7,
+            )
+            if r.status_code != 200:
+                return []
+            out: list[dict[str, Any]] = []
+            for item in (r.json() or {}).get("results") or []:
+                tid = item.get("trackId")
+                if not tid:
+                    continue
+                art = str(item.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")
+                out.append({
+                    "id": f"it_{tid}",
+                    "title": str(item.get("trackName") or "Sin título"),
+                    "artist": str(item.get("artistName") or "Artista"),
+                    "album": str(item.get("collectionName") or ""),
+                    "duration": int((item.get("trackTimeMillis") or 0) // 1000),
+                    "cover_url": art,
+                    "source": "itunes",
+                    "youtube_id": "",
+                    "preview_url": str(item.get("previewUrl") or ""),
+                })
+            return out
+        except Exception:
+            return []
+
+    def _fetch_spotify_oembed_cover(self, spotify_track_id: str) -> str:
+        if not spotify_track_id:
+            return ""
+        try:
+            r = self.session.get(
+                "https://open.spotify.com/oembed",
+                params={"url": f"https://open.spotify.com/track/{spotify_track_id}"},
+                timeout=6,
+            )
+            if r.status_code == 200:
+                return str((r.json() or {}).get("thumbnail_url") or "")
+        except Exception:
+            pass
+        return ""
+
+    def _match_imported_track(
+        self,
+        title: str,
+        artist: str,
+        album: str,
+        duration: int,
+        fallback_cover: str,
+        spotify_track_id: str,
+        id_prefix: str = "sp",
+    ) -> dict[str, Any]:
+        primary_art = re.split(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b)\s*", artist or "", flags=re.I)[0].strip()
+        clean_title = _PAREN_RE.sub("", title or "").strip() or title
+
+        def _dz_try(q_str: str) -> list[dict[str, Any]]:
+            for attempt in range(2):
+                try:
+                    dz = self._dz_get("/search/track", {"q": q_str, "limit": 6})
+                    if isinstance(dz, dict) and (dz.get("error") or {}).get("code") == 4:
+                        if attempt == 0:
+                            time.sleep(0.55)
+                            continue
+                        return []
+                    if dz and dz.get("data"):
+                        return [self._norm_dz(x) for x in dz["data"]]
+                    return []
+                except Exception:
+                    return []
+            return []
+
+        best: dict[str, Any] | None = None
+        best_score = -100.0
+
+        def _consider(cands: list[dict[str, Any]]) -> None:
+            nonlocal best, best_score
+            for c in cands:
+                sc = self._score_catalog_match(c, title, artist, duration)
+                if sc > best_score:
+                    best_score = sc
+                    best = c
+
+        if primary_art:
+            _consider(_dz_try(f'artist:"{primary_art}" track:"{clean_title}"'))
+        if best_score < 65.0:
+            _consider(_dz_try(f"{primary_art} {clean_title}".strip()))
+        if best_score < 65.0:
+            _consider(self._itunes_search_sync(f"{primary_art} {clean_title}".strip(), limit=6))
+
+        if best is not None and best_score >= 45.0:
+            if not best.get("cover_url"):
+                cov = fallback_cover or self._fetch_spotify_oembed_cover(spotify_track_id)
+                if cov:
+                    best["cover_url"] = cov
+            return best
+
+        cov = fallback_cover or self._fetch_spotify_oembed_cover(spotify_track_id)
+        digest = hashlib.sha1(f"{artist}-{title}".encode("utf-8", errors="ignore")).hexdigest()[:12]
+        return {
+            "id": f"{id_prefix}_{digest}",
+            "title": title,
+            "artist": artist or "Artista",
+            "album": album,
+            "duration": int(duration or 0),
+            "cover_url": cov,
+            "source": "online",
+            "youtube_id": "",
+            "preview_url": "",
+        }
 
     def get_lyrics(self, track: dict[str, Any]) -> dict[str, Any]:
         tid = str(track["id"])
@@ -3157,6 +3380,90 @@ class MobileAppState:
             "is_downloaded": True, "is_local_import": True,
         })
 
+    def list_device_music_folders(self) -> list[dict[str, Any]]:
+        if self.bridge is not None and hasattr(self.bridge, "listDeviceMusicFolders"):
+            try:
+                raw = json.loads(str(self.bridge.listDeviceMusicFolders() or "[]"))
+                if isinstance(raw, list):
+                    return raw
+            except Exception:
+                pass
+        return []
+
+    def scan_device_music_filtered(self) -> dict[str, Any]:
+        st = self.db.get_settings()
+        configured = bool(st.get("local_music_folders_configured", False))
+        allowed_folders = (
+            [str(f).strip().rstrip("/\\") for f in (st.get("local_music_folders") or []) if str(f).strip()]
+            if configured
+            else None
+        )
+        pruned = self.db.prune_unselected_local_tracks(allowed_folders, skip_noise=not configured)
+        scanned = 0
+        if self.bridge is not None and hasattr(self.bridge, "scanDeviceMusic"):
+            try:
+                raw_items = json.loads(str(self.bridge.scanDeviceMusic() or "[]"))
+            except Exception:
+                raw_items = []
+            for it in raw_items:
+                fpath = str(it.get("path") or "")
+                if not fpath:
+                    continue
+                if not _is_local_path_allowed(fpath, allowed_folders, skip_noise=not configured):
+                    continue
+                tid = "local:" + hashlib.md5(fpath.encode("utf-8")).hexdigest()[:16]
+                if self.db.get_track(tid):
+                    continue
+                self.db.upsert_track({
+                    "id": tid,
+                    "title": str(it.get("title") or Path(fpath).stem),
+                    "artist": str(it.get("artist") or "Artista desconocido"),
+                    "album": str(it.get("album") or "Música local"),
+                    "duration": int(it.get("duration") or 0),
+                    "source": "local",
+                    "local_path": fpath,
+                    "file_format": str(it.get("format") or "mp3"),
+                    "file_size": int(it.get("size") or 0),
+                    "is_downloaded": True,
+                    "is_local_import": True,
+                })
+                scanned += 1
+        return {
+            "scanned_count": scanned,
+            "pruned_count": pruned,
+            "total_local": len(self.db.get_downloads()),
+        }
+
+
+def _is_noise_audio_folder(folder_path: str) -> bool:
+    low = folder_path.replace("\\", "/").lower()
+    noise_tokens = (
+        "whatsapp", "telegram", "voice", "record", "/calls", "/call/",
+        "ringtone", "alarm", "notification", "messenger", "signal", "android/media/",
+    )
+    return any(tok in low for tok in noise_tokens)
+
+
+def _is_local_path_allowed(file_path: str, allowed_folders: list[str] | None, skip_noise: bool = True) -> bool:
+    if not file_path:
+        return False
+    norm = file_path.replace("\\", "/")
+    parent = norm.rsplit("/", 1)[0] if "/" in norm else ""
+    if allowed_folders is not None:
+        if not allowed_folders:
+            return False
+        parent_low = parent.rstrip("/").lower()
+        for folder in allowed_folders:
+            f_low = folder.replace("\\", "/").rstrip("/").lower()
+            if not f_low:
+                continue
+            if parent_low == f_low or parent_low.startswith(f_low + "/"):
+                return True
+        return False
+    if skip_noise and _is_noise_audio_folder(parent):
+        return False
+    return True
+
 
 APP: MobileAppState | None = None
 
@@ -3336,6 +3643,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_json(APP.db.list_profiles())
         if path == "/api/profiles/export":
             snap = APP.db.export_profile_snapshot()
+            snap["device_id"] = APP.device_id
             pname = sanitize_filename(snap.get("profile", {}).get("name") or "perfil", max_len=40)
             raw = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
             return self._send_bytes(raw, "application/json; charset=utf-8", 200, {"Content-Disposition": f'attachment; filename="dsoundpro_perfil_{pname}.json"'})
@@ -3351,6 +3659,23 @@ class DSoundHandler(BaseHTTPRequestHandler):
             aid = unquote(path[len("/api/album/"):])
             res = APP.get_album_detail(aid)
             return self._send_json(res) if res else self._send_json({"detail": "Álbum no encontrado"}, 404)
+        if path == "/api/local/folders":
+            folders = APP.list_device_music_folders()
+            st = APP.db.get_settings()
+            configured = bool(st.get("local_music_folders_configured", False))
+            saved_folders = [str(f) for f in (st.get("local_music_folders") or []) if str(f).strip()]
+            if not configured:
+                # Default: prefer Music folders and exclude WhatsApp / voice notes / system audio
+                non_noise = [f["path"] for f in folders if not f.get("is_noise")]
+                music_only = [p for p in non_noise if "/music" in p.lower() or "dsoundpro" in p.lower()]
+                selected = music_only if music_only else non_noise
+            else:
+                selected = saved_folders
+            return self._send_json({
+                "folders": folders,
+                "selected_folders": selected,
+                "configured": configured,
+            })
         if path == "/api/likes":
             return self._send_json({"tracks": APP.db.get_likes()})
         if path == "/api/history":
@@ -3364,7 +3689,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
             pl = APP.db.get_playlist(pid)
             return self._send_json({"playlist": pl}) if pl else self._send_json({"detail": "No encontrada"}, 404)
         if path == "/api/downloads":
-            return self._send_json({"tracks": APP.db.get_downloads(), "jobs": sorted(APP.jobs.values(), key=lambda j: j.get("started_at", 0), reverse=True), "downloads_dir": "Música/DSoundPro (en tu teléfono)"})
+            return self._send_json({"tracks": APP.db.get_downloads(), "jobs": sorted(APP.jobs.values(), key=lambda j: j.get("started_at", 0), reverse=True), "downloads_dir": "Música/DSoundPro (en tu teléfono)", "device_id": APP.device_id})
         if path.startswith("/api/downloads/status/"):
             tid = unquote(path[len("/api/downloads/status/"):])
             return self._send_json({"job": APP.jobs.get(tid), "track": APP.db.get_track(tid)})
@@ -3433,7 +3758,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
             return self._send_json({"settings": APP.db.get_settings()})
         if path == "/api/network/info":
             ip = get_local_ip()
-            return self._send_json({"local_url": "http://127.0.0.1:8765", "mobile_url": f"http://{ip}:8765", "ip": ip, "port": 8765, "downloads_dir": "Música/DSoundPro"})
+            return self._send_json({"local_url": "http://127.0.0.1:8765", "mobile_url": f"http://{ip}:8765", "ip": ip, "port": 8765, "device_id": APP.device_id, "downloads_dir": "Música/DSoundPro"})
         if path == "/api/network/qr":
             svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><rect width="200" height="200" fill="#121212"/><text x="100" y="95" fill="#1ed760" font-size="16" font-weight="bold" text-anchor="middle" font-family="sans-serif">DSoundPro Móvil</text><text x="100" y="120" fill="#ffffff" font-size="12" text-anchor="middle" font-family="sans-serif">Ya estás en la App Android</text></svg>'
             return self._send_bytes(svg.encode("utf-8"), "image/svg+xml")
@@ -3695,34 +4020,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
             APP.evict_audio_cache_for_track(saved["id"])
             return self._send_json({"ok": True, "track_id": saved["id"], "youtube_id": yt_id, "resolved_title": resolved_title})
         if path == "/api/local/scan-device":
-            scanned = 0
-            if APP.bridge is not None and hasattr(APP.bridge, "scanDeviceMusic"):
-                try:
-                    raw_items = json.loads(str(APP.bridge.scanDeviceMusic() or "[]"))
-                except Exception:
-                    raw_items = []
-                for it in raw_items:
-                    fpath = str(it.get("path") or "")
-                    if not fpath:
-                        continue
-                    tid = "local:" + hashlib.md5(fpath.encode("utf-8")).hexdigest()[:16]
-                    if APP.db.get_track(tid):
-                        continue
-                    APP.db.upsert_track({
-                        "id": tid,
-                        "title": str(it.get("title") or Path(fpath).stem),
-                        "artist": str(it.get("artist") or "Artista desconocido"),
-                        "album": str(it.get("album") or "Música local"),
-                        "duration": int(it.get("duration") or 0),
-                        "source": "local",
-                        "local_path": fpath,
-                        "file_format": str(it.get("format") or "mp3"),
-                        "file_size": int(it.get("size") or 0),
-                        "is_downloaded": True,
-                        "is_local_import": True,
-                    })
-                    scanned += 1
-            return self._send_json({"scanned_count": scanned, "total_local": len(APP.db.get_downloads())})
+            return self._send_json(APP.scan_device_music_filtered())
         if path == "/api/sync/pull-downloads":
             raw_srv = (body.get("server_url") or "").strip()
             parsed = urlparse(raw_srv)
@@ -3730,6 +4028,8 @@ class DSoundHandler(BaseHTTPRequestHandler):
             tok = (body.get("token") or "").strip() or (parse_qs(parsed.query).get("token") or [""])[0].strip()
             if not _is_private_lan_url(base_srv):
                 return self._send_json({"detail": "Solo se permiten direcciones de red local (Wi-Fi)."}, 400)
+            if APP.is_self_sync_url(base_srv):
+                return self._send_json({"detail": "No puedes sincronizar este dispositivo consigo mismo."}, 400)
             hdrs = {"X-DSound-Token": tok} if tok else {}
             existing_ids = {t["id"] for t in APP.db.get_downloads()}
             synced, skipped, failed = 0, 0, 0
@@ -3739,7 +4039,10 @@ class DSoundHandler(BaseHTTPRequestHandler):
                     return self._send_json({"detail": "Token de sincronización inválido."}, 401)
                 if r_list.status_code >= 400:
                     return self._send_json({"detail": f"Error {r_list.status_code} del otro dispositivo"}, 502)
-                for tr in (r_list.json().get("tracks") or [])[:40]:
+                list_json = r_list.json() or {}
+                if str(list_json.get("device_id") or "").strip() == APP.device_id:
+                    return self._send_json({"detail": "No puedes sincronizar este dispositivo consigo mismo."}, 400)
+                for tr in (list_json.get("tracks") or [])[:40]:
                     tid = str(tr.get("id") or "")
                     if not tid:
                         continue
@@ -3785,6 +4088,8 @@ class DSoundHandler(BaseHTTPRequestHandler):
             tok = (body.get("token") or "").strip() or (parse_qs(parsed.query).get("token") or [""])[0].strip()
             if not _is_private_lan_url(base_srv):
                 return self._send_json({"detail": "Solo se permiten direcciones de red local (Wi-Fi)."}, 400)
+            if APP.is_self_sync_url(base_srv):
+                return self._send_json({"detail": "No puedes sincronizar este dispositivo consigo mismo."}, 400)
             try:
                 r = APP.session.get(f"{base_srv}/api/profiles/export", headers={"X-DSound-Token": tok} if tok else {}, timeout=12)
                 if r.status_code == 401:
@@ -3793,7 +4098,10 @@ class DSoundHandler(BaseHTTPRequestHandler):
                     return self._send_json({"detail": f"Error {r.status_code} del otro dispositivo"}, 502)
                 if len(r.content) > MAX_PROFILE_IMPORT_BYTES:
                     return self._send_json({"detail": "Respaldo demasiado grande (>5 MB)."}, 413)
-                summary = APP.db.import_profile_snapshot(r.json())
+                snap_json = r.json() or {}
+                if str(snap_json.get("device_id") or "").strip() == APP.device_id:
+                    return self._send_json({"detail": "No puedes sincronizar este dispositivo consigo mismo."}, 400)
+                summary = APP.db.import_profile_snapshot(snap_json)
                 APP.invalidate_radio_caches()
                 return self._send_json({**summary, "settings": APP.db.get_settings()})
             except Exception as exc:
@@ -3913,6 +4221,20 @@ class DSoundHandler(BaseHTTPRequestHandler):
         assert APP is not None
         path = urlparse(self.path).path
         body = self._read_json()
+        if path == "/api/local/folders":
+            raw_folders = body.get("folders")
+            if not isinstance(raw_folders, list):
+                return self._send_json({"detail": "Lista de carpetas inválida"}, 400)
+            cleaned = [str(f).strip().rstrip("/\\") for f in raw_folders if str(f).strip()]
+            APP.db.save_settings({
+                "local_music_folders": cleaned,
+                "local_music_folders_configured": True,
+            })
+            scan_res = APP.scan_device_music_filtered()
+            return self._send_json({
+                "selected_folders": cleaned,
+                **scan_res,
+            })
         if path.startswith("/api/playlists/") and path.endswith("/reorder"):
             pid = unquote(path[len("/api/playlists/"):-len("/reorder")])
             pl = APP.db.reorder_playlist_tracks(pid, body.get("track_ids") or [])

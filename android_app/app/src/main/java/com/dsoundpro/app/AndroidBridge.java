@@ -21,6 +21,11 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Bridge invoked from embedded Python (Chaquopy) to export downloaded music files
@@ -135,7 +140,7 @@ public class AndroidBridge {
             int idxSize = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
 
             int count = 0;
-            while (cursor.moveToNext() && count < 400) {
+            while (cursor.moveToNext() && count < 1500) {
                 String path = idxData >= 0 ? cursor.getString(idxData) : null;
                 if (path == null || path.isEmpty()) continue;
                 File f = new File(path);
@@ -169,6 +174,8 @@ public class AndroidBridge {
                 obj.put("duration", (int) (durMs / 1000L));
                 obj.put("size", size);
                 obj.put("format", ext);
+                File parentDir = f.getParentFile();
+                obj.put("folder", parentDir != null ? parentDir.getAbsolutePath() : "");
                 results.put(obj);
                 count++;
             }
@@ -176,6 +183,101 @@ public class AndroidBridge {
             return "[]";
         }
         return results.toString();
+    }
+
+    private static boolean isNoiseFolderPath(String pathLower) {
+        if (pathLower == null) return false;
+        return pathLower.contains("whatsapp")
+                || pathLower.contains("telegram")
+                || pathLower.contains("voice")
+                || pathLower.contains("record")
+                || pathLower.contains("/calls")
+                || pathLower.contains("/call/")
+                || pathLower.contains("ringtone")
+                || pathLower.contains("alarm")
+                || pathLower.contains("notification")
+                || pathLower.contains("messenger")
+                || pathLower.contains("signal")
+                || pathLower.contains("android/media/");
+    }
+
+    public String listDeviceMusicFolders() {
+        Map<String, Integer> folderCounts = new LinkedHashMap<>();
+        String[] projection = new String[]{
+                MediaStore.Audio.Media.DATA,
+                MediaStore.Audio.Media.DURATION
+        };
+        String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND "
+                + MediaStore.Audio.Media.DURATION + " >= 15000";
+        try (Cursor cursor = context.getContentResolver().query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                null,
+                MediaStore.Audio.Media.DATA + " ASC"
+        )) {
+            if (cursor != null) {
+                int idxData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
+                while (cursor.moveToNext()) {
+                    String path = idxData >= 0 ? cursor.getString(idxData) : null;
+                    if (path == null || path.isEmpty()) continue;
+                    String lower = path.toLowerCase();
+                    if (!(lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".flac")
+                            || lower.endsWith(".wav") || lower.endsWith(".ogg") || lower.endsWith(".opus")
+                            || lower.endsWith(".aac"))) {
+                        continue;
+                    }
+                    File f = new File(path);
+                    if (!f.isFile() || !f.canRead()) continue;
+                    File parent = f.getParentFile();
+                    if (parent == null) continue;
+                    String dirPath = parent.getAbsolutePath();
+                    Integer prev = folderCounts.get(dirPath);
+                    folderCounts.put(dirPath, prev != null ? prev + 1 : 1);
+                }
+            }
+        } catch (Exception ignored) {}
+
+        // Ensure default public Music & Music/DSoundPro folders appear if they exist
+        try {
+            File musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
+            if (musicDir != null && musicDir.isDirectory() && !folderCounts.containsKey(musicDir.getAbsolutePath())) {
+                folderCounts.put(musicDir.getAbsolutePath(), 0);
+            }
+            if (musicDir != null) {
+                File dsDir = new File(musicDir, "DSoundPro");
+                if (dsDir.isDirectory() && !folderCounts.containsKey(dsDir.getAbsolutePath())) {
+                    folderCounts.put(dsDir.getAbsolutePath(), 0);
+                }
+            }
+        } catch (Exception ignored) {}
+
+        List<Map.Entry<String, Integer>> entries = new ArrayList<>(folderCounts.entrySet());
+        Collections.sort(entries, (a, b) -> {
+            boolean na = isNoiseFolderPath(a.getKey().toLowerCase());
+            boolean nb = isNoiseFolderPath(b.getKey().toLowerCase());
+            if (na != nb) return na ? 1 : -1;
+            int cmp = Integer.compare(b.getValue(), a.getValue());
+            return cmp != 0 ? cmp : a.getKey().compareToIgnoreCase(b.getKey());
+        });
+
+        JSONArray out = new JSONArray();
+        try {
+            for (Map.Entry<String, Integer> e : entries) {
+                String fullPath = e.getKey();
+                String label = fullPath
+                        .replace("/storage/emulated/0/", "")
+                        .replace("/storage/emulated/0", "Almacenamiento interno");
+                if (label.isEmpty()) label = fullPath;
+                JSONObject obj = new JSONObject();
+                obj.put("path", fullPath);
+                obj.put("label", label);
+                obj.put("count", e.getValue());
+                obj.put("is_noise", isNoiseFolderPath(fullPath.toLowerCase()));
+                out.put(obj);
+            }
+        } catch (Exception ignored) {}
+        return out.toString();
     }
 
     public void showToast(final String message) {

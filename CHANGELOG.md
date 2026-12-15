@@ -2,7 +2,22 @@
 
 Registro cronológico de versiones, nuevas funciones, mejoras de rendimiento/UI y correcciones de errores de **DSoundPro**.
 
-A partir de **`V11.12.26`**, el proyecto adopta versionado basado en fecha **`Vdd.mm.yy`** (y `versionCode` numérico `YYMMDD` en Android).
+A partir de **`V2026.12.12`**, el proyecto utiliza versionado basado en fecha **`Vyyyy.mm.dd`** (y `versionCode` numérico `YYMMDD` en Android).
+
+---
+
+## [V2026.12.15] — 2026-12-15
+
+### Añadido
+- **Auto-actualización de `yt-dlp` integrada (Windows `.exe` y Android `.apk`)**: Descarga del wheel oficial desde PyPI con verificación SHA-256, protección anti zip-slip, recarga en caliente sin reiniciar la app, comprobación automática cada 24 h y rollback automático (`dsoundpro/ytdlp_updater.py` y paridad en `mobile_backend.py`).
+- **Selector de carpetas de música local en Android**: Nuevo modal *"Elegir carpetas"* en **Descargas** (`GET`/`PUT /api/local/folders` + `AndroidBridge.listDeviceMusicFolders()`) que excluye por defecto audios de WhatsApp, Telegram, grabaciones y tonos, y limpia pistas fuera de las carpetas elegidas.
+
+### Mejorado y Corregido
+- **Refresco automático de *A continuación***: `openFs()`, `visibilitychange` y `window.focus` ahora actualizan siempre la vista de cola/letra/ecualizador y metadatos al abrir o volver de segundo plano.
+- **Sincronización y exportación de Me Gusta + bloqueo de auto-sincronización**: Los backups JSON y Sync Wi-Fi preservan `likes`, orden `liked_at` y `liked_track_ids`; además se bloquea sincronizar un dispositivo consigo mismo mediante verificación de loopback/IP local y `device_id` persistente.
+- **Portadas en playlists importadas de Spotify y CSV**: Nuevo emparejamiento con puntuación (`_score_catalog_match`), concurrencia controlada con reintento ante límite de Deezer, fallback a iTunes Search API en PC y Android, rescate de portada por pista con Spotify oEmbed (`spotify:track:<id>`) y eliminación de portadas genéricas de playlist en canciones individuales.
+- **Portadas offline/locales y en pantalla de bloqueo Android**: Extracción de carátulas incrustadas (`APIC`/`ID3`, `covr`, `pictures`, `metadata_block_picture`) incluso desde `/storage/emulated/0/...` y soporte completo en `AudioKeepAliveService.java`.
+- **Cola aleatoria y selección en *A continuación***: `promoteAndPlayQueueIndex` mueve la canción seleccionada/aleatoria a `queueIndex + 1` sin descartar las canciones previas de la cola.
 
 ---
 

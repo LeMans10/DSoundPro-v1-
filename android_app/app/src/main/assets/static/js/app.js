@@ -1807,6 +1807,7 @@ async function renderDownloadsView(container) {
           <div class="hero-actions">
             ${shown.length ? `<button class="pill-btn accent-pill" id="btn-dl-play-all">▶ Reproducir Offline</button>` : ""}
             <button class="pill-btn ghost-pill" id="btn-dl-scan-device"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Escanear Música Local</button>
+            ${window.DSoundAndroid ? `<button class="pill-btn ghost-pill" id="btn-dl-local-folders"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i> Elegir carpetas</button>` : ""}
             <button class="pill-btn ghost-pill" id="btn-dl-upload"><i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i> Importar MP3 / WAV</button>
             <button class="pill-btn ghost-pill" id="btn-dl-open-folder"><i class="fa-solid fa-folder-open" aria-hidden="true"></i> Carpeta</button>
           </div>
@@ -1852,6 +1853,10 @@ async function renderDownloadsView(container) {
     if (playAll) {
       playAll.onclick = () => playTrack(shown[0], shown, { sourceLabel: "Descargas Offline" });
     }
+    const foldersBtn = $("#btn-dl-local-folders", container);
+    if (foldersBtn) {
+      foldersBtn.onclick = () => openLocalFoldersModal(container);
+    }
     const scanBtn = $("#btn-dl-scan-device", container);
     if (scanBtn) {
       scanBtn.onclick = async () => {
@@ -1859,7 +1864,8 @@ async function renderDownloadsView(container) {
         scanBtn.textContent = "Escaneando...";
         try {
           const r = await API.scanDeviceMusic();
-          showToast(`✓ Escaneo listo: ${r.scanned_count || 0} nueva(s) (${r.total_local || 0} en total)`);
+          const prunedMsg = r.pruned_count ? `, ${r.pruned_count} filtrada(s)` : "";
+          showToast(`✓ Escaneo listo: ${r.scanned_count || 0} nueva(s)${prunedMsg} (${r.total_local || 0} en total)`);
           await refreshSidebarAndMeta();
           await renderDownloadsView(container);
         } catch (err) {
@@ -4677,6 +4683,88 @@ function openEditTrackMetadataModal(track) {
   };
 }
 
+async function openLocalFoldersModal(downloadsContainer = null) {
+  openModal(`
+    <div class="modal-header">
+      <h3>Carpetas de Música Local</h3>
+      <button class="icon-btn-sm" onclick="closeModal()">&times;</button>
+    </div>
+    <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px">
+      Elige exactamente qué carpetas del teléfono leerá DSoundPro. Las carpetas de WhatsApp, grabaciones o tonos están desmarcadas por defecto.
+    </p>
+    <div id="local-folders-list" style="max-height:52vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+      <div style="text-align:center;padding:18px;color:var(--text-muted)">Buscando carpetas con audio...</div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <button type="button" class="pill-btn ghost-pill" id="btn-folders-music-only">Solo Música</button>
+      <div style="display:flex;gap:8px">
+        <button type="button" class="pill-btn ghost-pill" onclick="closeModal()">Cancelar</button>
+        <button type="button" class="pill-btn accent-pill" id="btn-folders-save">Guardar y escanear</button>
+      </div>
+    </div>
+  `);
+
+  const listEl = $("#local-folders-list");
+  try {
+    const res = await API.getLocalFolders();
+    const folders = res.folders || [];
+    const selectedSet = new Set((res.selected_folders || []).map((p) => String(p).toLowerCase()));
+    if (!folders.length) {
+      listEl.innerHTML = `<div style="text-align:center;padding:16px;color:var(--text-muted)">No se encontraron carpetas con audio en el teléfono. Verifica los permisos de almacenamiento.</div>`;
+      return;
+    }
+    listEl.innerHTML = folders
+      .map((f) => {
+        const checked = selectedSet.has(String(f.path).toLowerCase());
+        const badge = f.is_noise
+          ? `<span style="font-size:0.7rem;padding:2px 6px;border-radius:999px;background:rgba(255,107,107,0.16);color:#ff8a8a;margin-left:6px">Audios / Mensajería</span>`
+          : "";
+        return `
+          <label class="sync-checkbox-row" style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07);align-items:center;cursor:pointer">
+            <input type="checkbox" class="local-folder-cb" value="${esc(f.path)}" data-is-noise="${f.is_noise ? "1" : "0"}" ${checked ? "checked" : ""} />
+            <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
+              <span style="font-weight:600;font-size:0.86rem;word-break:break-word">${esc(f.label || f.path)}${badge}</span>
+              <span style="font-size:0.74rem;color:var(--text-muted)">${Number(f.count || 0)} archivo(s) de audio</span>
+            </span>
+          </label>`;
+      })
+      .join("");
+
+    $("#btn-folders-music-only").onclick = () => {
+      $$(".local-folder-cb", listEl).forEach((cb) => {
+        const isNoise = cb.dataset.isNoise === "1";
+        const val = cb.value.toLowerCase();
+        cb.checked = !isNoise && (val.includes("/music") || val.includes("dsoundpro"));
+      });
+    };
+
+    $("#btn-folders-save").onclick = async () => {
+      const btn = $("#btn-folders-save");
+      const chosen = $$(".local-folder-cb", listEl)
+        .filter((cb) => cb.checked)
+        .map((cb) => cb.value);
+      btn.disabled = true;
+      btn.textContent = "Aplicando...";
+      try {
+        const saved = await API.saveLocalFolders(chosen);
+        closeModal();
+        showToast(
+          `✓ Carpetas guardadas (${chosen.length}): ${saved.scanned_count || 0} agregada(s), ${saved.pruned_count || 0} ocultada(s)`
+        );
+        await refreshSidebarAndMeta();
+        if (downloadsContainer) await renderDownloadsView(downloadsContainer);
+        else if (state.view === "downloads") renderCurrentView();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "Guardar y escanear";
+        showToast(`Error guardando carpetas: ${err.message}`);
+      }
+    };
+  } catch (err) {
+    listEl.innerHTML = `<div style="text-align:center;padding:16px;color:#ff8a8a">No se pudieron leer las carpetas: ${esc(err.message)}</div>`;
+  }
+}
+
 function openWifiSyncModal() {
   openModal(`
     <div class="modal-header">
@@ -4714,6 +4802,20 @@ function openWifiSyncModal() {
     const includeDl = Boolean($("#sync-include-downloads")?.checked);
     const btn = $("#btn-submit-wifi-sync");
     if (!rawUrl) return;
+    try {
+      const u = new URL(rawUrl);
+      const h = (u.hostname || "").toLowerCase();
+      if (
+        h === "localhost" ||
+        h === "127.0.0.1" ||
+        h === "::1" ||
+        h === "0.0.0.0" ||
+        u.host.toLowerCase() === window.location.host.toLowerCase()
+      ) {
+        showToast("No puedes sincronizar este dispositivo consigo mismo.");
+        return;
+      }
+    } catch (_) {}
     btn.disabled = true;
     btn.textContent = includeDl ? "Sincronizando perfil y MP3..." : "Sincronizando...";
     try {
@@ -4726,6 +4828,7 @@ function openWifiSyncModal() {
       closeModal();
       state.forYouData = null;
       await syncAllAppData();
+      updatePlayerMetaUI();
       showToast(`✓ Sincronizado (${res.likes_imported || 0} Me Gusta, ${res.playlists_imported || 0} playlists${dlMsg})`);
     } catch (err) {
       btn.disabled = false;
@@ -4988,6 +5091,7 @@ function bindGlobalEvents() {
         );
         state.forYouData = null;
         await syncAllAppData();
+        updatePlayerMetaUI();
       } catch (err) {
         showToast(`Error importando perfil: ${err.message}`);
       } finally {
@@ -5130,6 +5234,8 @@ function bindGlobalEvents() {
     fsEl.style.borderRadius = "";
     fsEl.classList.add("open");
     fsEl.setAttribute("aria-hidden", "false");
+    updatePlayerMetaUI();
+    updatePlayPauseUI();
     const cur = audio.currentTime || 0;
     const dur = Number.isFinite(audio.duration) ? audio.duration : state.currentTrack?.duration || 0;
     const pct = dur > 0 ? (cur / dur) * 100 : 0;
@@ -5140,6 +5246,8 @@ function bindGlobalEvents() {
       fsSl.value = pct;
       updateSliderFill(fsSl);
     }
+    // Always refresh active extra tab (A continuación / Letra / Ecualizador) when opening
+    renderFsExtraIfOpen();
   };
   const closeFs = () => {
     state.fsOpen = false;
@@ -6040,10 +6148,21 @@ function bindGlobalEvents() {
     }, 350);
   });
 
-  // Save playback session when app goes to background or closes
+  // Save playback session when app goes to background or closes; refresh queue/UI on resume
   window.addEventListener("pagehide", () => savePlaybackSession(true));
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) savePlaybackSession(true);
+    if (document.hidden) {
+      savePlaybackSession(true);
+    } else {
+      updatePlayerMetaUI();
+      updatePlayPauseUI();
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+    }
+  });
+  window.addEventListener("focus", () => {
+    renderRightPanelIfOpen();
+    renderFsExtraIfOpen();
   });
 
   // Keyboard shortcuts
