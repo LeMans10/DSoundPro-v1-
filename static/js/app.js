@@ -4893,13 +4893,23 @@ function renderStudioInto(container) {
         }
       </div>
 
-      <div class="fx-tabs" role="tablist" aria-label="Efectos de audio">
-        ${fxTabs
-          .map(
-            (t) =>
-              `<button class="fx-tab ${activeTab === t.id ? "active" : ""}" role="tab" aria-selected="${activeTab === t.id ? "true" : "false"}" data-fx-tab="${t.id}"><span>${t.label}</span>${t.active ? `<i class="fx-dot" aria-hidden="true"></i>` : ""}</button>`
-          )
-          .join("")}
+      <div class="fx-module-nav">
+        <button class="fx-nav-arrow" data-fx-step="-1" title="Efecto anterior" aria-label="Efecto anterior">
+          <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+        </button>
+        <div class="fx-module-select-wrap">
+          <select id="fx-module-select" class="fx-module-select" data-fx-select="1" aria-label="Seleccionar efecto de audio">
+            ${fxTabs
+              .map(
+                (t, idx) =>
+                  `<option value="${t.id}" ${activeTab === t.id ? "selected" : ""}>${idx + 1}/5 • ${t.label}${t.active ? " ●" : ""}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+        <button class="fx-nav-arrow" data-fx-step="1" title="Siguiente efecto" aria-label="Siguiente efecto">
+          <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+        </button>
       </div>
 
       <div class="fx-panel" role="tabpanel">
@@ -6970,6 +6980,17 @@ function bindGlobalEvents() {
       return;
     }
 
+    const fxStepBtn = e.target.closest("[data-fx-step]");
+    if (fxStepBtn) {
+      const order = ["eq", "compressor", "spatializer", "widener", "pitch"];
+      const curIdx = Math.max(0, order.indexOf(state.studioFxTab || "eq"));
+      const delta = Number(fxStepBtn.dataset.fxStep) || 1;
+      state.studioFxTab = order[(curIdx + delta + order.length) % order.length];
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      return;
+    }
+
     const fxResetBtn = e.target.closest("[data-fx-reset]");
     if (fxResetBtn) {
       const sec = fxResetBtn.dataset.fxReset;
@@ -7196,6 +7217,14 @@ function bindGlobalEvents() {
   let fxSaveTimer = null;
 
   document.addEventListener("change", (e) => {
+    const fxModuleSel = e.target.closest("[data-fx-select]");
+    if (fxModuleSel) {
+      state.studioFxTab = fxModuleSel.value || "eq";
+      renderRightPanelIfOpen();
+      renderFsExtraIfOpen();
+      return;
+    }
+
     const presetSel = e.target.closest("[data-eq-preset-select]");
     if (presetSel) {
       const pname = presetSel.value;

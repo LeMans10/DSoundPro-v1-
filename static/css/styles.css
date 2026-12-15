@@ -1631,57 +1631,62 @@ img {
   white-space: nowrap;
 }
 
-.fx-tabs {
+.fx-module-nav {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  padding: 5px;
+  gap: 6px;
   margin: 10px 0 12px;
-  background: rgba(0, 0, 0, 0.32);
-  border: 1px solid var(--border-subtle);
-  border-radius: 11px;
 }
 
-.fx-tab {
-  position: relative;
-  flex: 1 1 auto;
+.fx-module-select-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.fx-module-select {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(var(--accent-rgb), 0.38);
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.fx-module-select:focus,
+.fx-module-select:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.16);
+}
+
+.fx-module-select option {
+  background: #141419;
+  color: #f4f4f8;
+}
+
+.fx-nav-arrow {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  font-size: 0.72rem;
-  font-weight: 700;
+  border-radius: 10px;
+  font-size: 0.78rem;
   color: var(--text-secondary);
-  white-space: nowrap;
-  transition: background 0.16s ease, color 0.16s ease;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-subtle);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 
-.fx-tab:hover {
+.fx-nav-arrow:hover {
+  background: rgba(var(--accent-rgb), 0.16);
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.05);
-}
-
-.fx-tab.active {
-  background: var(--accent);
-  color: var(--accent-contrast);
-  box-shadow: 0 2px 10px rgba(var(--accent-rgb), 0.28);
-}
-
-.fx-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent-bright);
-  box-shadow: 0 0 6px rgba(var(--accent-rgb), 0.85);
-}
-
-.fx-tab.active .fx-dot {
-  background: var(--accent-contrast);
-  box-shadow: none;
+  border-color: rgba(var(--accent-rgb), 0.4);
 }
 
 .fx-toolbar {
