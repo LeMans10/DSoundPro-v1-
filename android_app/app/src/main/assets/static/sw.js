@@ -1,4 +1,4 @@
-const CACHE_NAME = "dsoundpro-shell-v26";
+const CACHE_NAME = "dsoundpro-shell-v27";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -38,8 +38,9 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.pathname.startsWith("/api/")) return;
 
-  // Cache-First for immutable/versioned static assets (fonts, icons, CSS, JS)
-  if (url.pathname.startsWith("/static/")) {
+  // Cache-First ONLY for immutable vendor fonts/libs & icons;
+  // Network-First for app JS/CSS so updates to DSoundPro.exe / APK show up immediately
+  if (url.pathname.startsWith("/static/vendor/") || url.pathname.startsWith("/static/icons/")) {
     event.respondWith(
       caches.match(event.request).then((cached) => {
         if (cached) return cached;
@@ -55,11 +56,11 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Network-First with cache fallback for SPA shell root/manifest
+  // Network-First with cache fallback for SPA shell, JS, CSS & manifest
   event.respondWith(
     fetch(event.request)
       .then((resp) => {
-        if (resp && resp.ok && url.pathname === "/") {
+        if (resp && resp.ok) {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
         }
