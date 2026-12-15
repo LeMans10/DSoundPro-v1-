@@ -8,7 +8,7 @@ Android's public Music/DSoundPro/ folder with embedded cover art & metadata.
 
 from __future__ import annotations
 
-APP_VERSION = "V2026.12.12"
+APP_VERSION = "V2026.12.15"
 
 import csv
 import hashlib
