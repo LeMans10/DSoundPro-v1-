@@ -315,6 +315,13 @@ class Database:
                     last_event_at REAL NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS pinned_sources (
+                    track_id TEXT PRIMARY KEY,
+                    youtube_id TEXT NOT NULL,
+                    resolved_title TEXT DEFAULT '',
+                    updated_at REAL NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_history_played_at ON play_history(played_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_tracks_downloaded ON tracks(is_downloaded);
                 CREATE INDEX IF NOT EXISTS idx_playlist_pos ON playlist_tracks(playlist_id, position);
@@ -456,6 +463,54 @@ class Database:
                 (youtube_id, duration, duration, now, track_id),
             )
 
+    def get_pinned_source(self, track_id: str) -> dict[str, Any] | None:
+        with _DB_LOCK, self._connect() as conn:
+            row = conn.execute(
+                "SELECT track_id, youtube_id, resolved_title, updated_at FROM pinned_sources WHERE track_id = ?",
+                (track_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def set_pinned_source(self, track_id: str, youtube_id: str, resolved_title: str = "") -> None:
+        now = time.time()
+        with _DB_LOCK, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO pinned_sources (track_id, youtube_id, resolved_title, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (track_id, youtube_id, resolved_title, now),
+            )
+            conn.execute(
+                "UPDATE tracks SET youtube_id = ?, updated_at = ? WHERE id = ?",
+                (youtube_id, now, track_id),
+            )
+
+    def update_track_metadata(
+        self, track_id: str, title: str, artist: str, album: str = ""
+    ) -> dict[str, Any] | None:
+        now = time.time()
+        clean_title = (title or "").strip()[:160]
+        clean_artist = (artist or "").strip()[:160]
+        clean_album = (album or "").strip()[:160]
+        with _DB_LOCK, self._connect() as conn:
+            row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                """
+                UPDATE tracks SET
+                    title = CASE WHEN ? != '' THEN ? ELSE title END,
+                    artist = CASE WHEN ? != '' THEN ? ELSE artist END,
+                    album = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (clean_title, clean_title, clean_artist, clean_artist, clean_album, now, track_id),
+            )
+            updated = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+            return self._row_to_track(updated, self.get_liked_ids()) if updated else None
+
     def mark_track_downloaded(
         self, track_id: str, local_path: str, file_format: str, file_size: int
     ) -> dict[str, Any] | None:
@@ -492,6 +547,25 @@ class Database:
     def delete_local_track(self, track_id: str) -> None:
         with _DB_LOCK, self._connect() as conn:
             conn.execute("DELETE FROM tracks WHERE id = ? AND is_local_import = 1", (track_id,))
+
+    def prune_unselected_local_tracks(self, allowed_folders: list[str] | None) -> int:
+        """Remove scanned external Music tracks (id LIKE 'local:%') outside selected folders."""
+        if allowed_folders is None:
+            return 0
+        norm_folders = [f.replace("\\", "/").rstrip("/").lower() for f in allowed_folders if f.strip()]
+        removed = 0
+        with _DB_LOCK, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, local_path FROM tracks WHERE id LIKE 'local:%' AND is_local_import = 1"
+            ).fetchall()
+            for r in rows:
+                lp = str(r["local_path"] or "").replace("\\", "/")
+                parent_low = (lp.rsplit("/", 1)[0] if "/" in lp else "").rstrip("/").lower()
+                keep = any(parent_low == f or parent_low.startswith(f + "/") for f in norm_folders)
+                if not keep:
+                    conn.execute("DELETE FROM tracks WHERE id = ?", (r["id"],))
+                    removed += 1
+        return removed
 
     def get_downloaded_tracks(self) -> list[dict[str, Any]]:
         with _DB_LOCK, self._connect() as conn:
@@ -759,6 +833,102 @@ class Database:
             "top_tracks": top_tracks,
         }
 
+    def get_smart_playlists(self) -> list[dict[str, Any]]:
+        """Generate dynamic local smart playlists (Top of the Month, Forgotten Favorites, Offline, Discoveries)."""
+        now = time.time()
+        month_ago = now - 30 * 86400
+        two_weeks_ago = now - 14 * 86400
+        with _DB_LOCK, self._connect() as conn:
+            liked_ids = {r["track_id"] for r in conn.execute("SELECT track_id FROM likes").fetchall()}
+
+            top_month_rows = conn.execute(
+                """
+                SELECT t.*, COUNT(*) AS recent_plays
+                FROM play_history ph
+                INNER JOIN tracks t ON t.id = ph.track_id
+                WHERE ph.played_at >= ?
+                GROUP BY ph.track_id
+                ORDER BY recent_plays DESC, MAX(ph.played_at) DESC
+                LIMIT 30
+                """,
+                (month_ago,),
+            ).fetchall()
+
+            forgotten_rows = conn.execute(
+                """
+                SELECT t.*, MAX(ph.played_at) AS last_played
+                FROM likes l
+                INNER JOIN tracks t ON t.id = l.track_id
+                LEFT JOIN play_history ph ON ph.track_id = t.id
+                GROUP BY t.id
+                HAVING last_played IS NULL OR last_played < ?
+                ORDER BY l.liked_at DESC
+                LIMIT 30
+                """,
+                (two_weeks_ago,),
+            ).fetchall()
+
+            offline_rows = conn.execute(
+                """
+                SELECT * FROM tracks
+                WHERE is_downloaded = 1 OR is_local_import = 1
+                ORDER BY updated_at DESC
+                LIMIT 100
+                """
+            ).fetchall()
+
+            disc_rows = conn.execute(
+                """
+                SELECT * FROM tracks
+                WHERE play_count BETWEEN 1 AND 2
+                ORDER BY created_at DESC
+                LIMIT 25
+                """
+            ).fetchall()
+
+        top_month = [self._row_to_track(r, liked_ids) for r in top_month_rows]
+        forgotten = [self._row_to_track(r, liked_ids) for r in forgotten_rows]
+        offline = [
+            t for t in (self._row_to_track(r, liked_ids) for r in offline_rows)
+            if t.get("has_local_file") or t.get("is_downloaded")
+        ]
+        discoveries = [self._row_to_track(r, liked_ids) for r in disc_rows]
+
+        return [
+            {
+                "id": "smart-top-month",
+                "name": "Favoritas del Mes",
+                "subtitle": "Tus más escuchadas de los últimos 30 días",
+                "icon": "fa-fire",
+                "gradient": "linear-gradient(135deg, #f97316 0%, #9a3412 100%)",
+                "tracks": top_month,
+            },
+            {
+                "id": "smart-forgotten",
+                "name": "Olvidadas que te encantaban",
+                "subtitle": "Me Gusta que no suenan hace semanas",
+                "icon": "fa-clock-rotate-left",
+                "gradient": "linear-gradient(135deg, #8b5cf6 0%, #3b0764 100%)",
+                "tracks": forgotten,
+            },
+            {
+                "id": "smart-offline",
+                "name": "Listo para Viaje (Offline)",
+                "subtitle": "Descargas e importaciones sin internet",
+                "icon": "fa-plane-departure",
+                "gradient": "linear-gradient(135deg, #10b981 0%, #064e3b 100%)",
+                "tracks": offline,
+            },
+            {
+                "id": "smart-discoveries",
+                "name": "Descubrimientos Recientes",
+                "subtitle": "Joyas nuevas en tu historial",
+                "icon": "fa-compass",
+                "gradient": "linear-gradient(135deg, #2b59ff 0%, #172554 100%)",
+                "tracks": discoveries,
+            },
+        ]
+
     def update_playlist(self, playlist_id: str, name: str, description: str) -> dict[str, Any] | None:
         now = time.time()
         with _DB_LOCK, self._connect() as conn:
@@ -791,6 +961,95 @@ class Database:
             )
             conn.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", (now, playlist_id))
         self.record_feedback(saved, "add_playlist")
+        return self.get_playlist(playlist_id)
+
+    def add_tracks_to_playlist_batch(
+        self, playlist_id: str, tracks: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Upsert tracks and append them to a playlist in one atomic SQLite transaction."""
+        if not tracks:
+            return self.get_playlist(playlist_id)
+        now = time.time()
+        with _DB_LOCK, self._connect() as conn:
+            exists = conn.execute("SELECT 1 FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
+            if not exists:
+                return None
+            pos_row = conn.execute(
+                "SELECT COALESCE(MAX(position), 0) FROM playlist_tracks WHERE playlist_id = ?",
+                (playlist_id,),
+            ).fetchone()
+            pos = int(pos_row[0]) if pos_row else 0
+            for track in tracks:
+                if not isinstance(track, dict) or not track.get("id"):
+                    continue
+                tid = str(track["id"])
+                ex = conn.execute("SELECT 1 FROM tracks WHERE id = ?", (tid,)).fetchone()
+                if ex:
+                    conn.execute(
+                        """
+                        UPDATE tracks SET
+                            title = COALESCE(NULLIF(?, ''), title),
+                            artist = COALESCE(NULLIF(?, ''), artist),
+                            album = COALESCE(NULLIF(?, ''), album),
+                            duration = CASE WHEN ? > 0 THEN ? ELSE duration END,
+                            cover_url = COALESCE(NULLIF(?, ''), cover_url),
+                            source = COALESCE(NULLIF(?, ''), source),
+                            youtube_id = COALESCE(NULLIF(?, ''), youtube_id),
+                            preview_url = COALESCE(NULLIF(?, ''), preview_url),
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            track.get("title") or "",
+                            track.get("artist") or "",
+                            track.get("album") or "",
+                            int(track.get("duration") or 0),
+                            int(track.get("duration") or 0),
+                            track.get("cover_url") or "",
+                            track.get("source") or "",
+                            track.get("youtube_id") or "",
+                            track.get("preview_url") or "",
+                            now,
+                            tid,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO tracks (
+                            id, title, artist, album, duration, cover_url, source,
+                            youtube_id, preview_url, local_path, file_format, file_size,
+                            is_downloaded, is_local_import, play_count, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                        """,
+                        (
+                            tid,
+                            track.get("title") or "Sin título",
+                            track.get("artist") or "Artista desconocido",
+                            track.get("album") or "",
+                            int(track.get("duration") or 0),
+                            track.get("cover_url") or "",
+                            track.get("source") or "online",
+                            track.get("youtube_id") or "",
+                            track.get("preview_url") or "",
+                            track.get("local_path") or "",
+                            track.get("file_format") or "",
+                            int(track.get("file_size") or 0),
+                            1 if track.get("is_downloaded") else 0,
+                            1 if track.get("is_local_import") else 0,
+                            now,
+                            now,
+                        ),
+                    )
+                pos += 1
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (playlist_id, tid, pos, now),
+                )
+            conn.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", (now, playlist_id))
         return self.get_playlist(playlist_id)
 
     def remove_track_from_playlist(self, playlist_id: str, track_id: str) -> dict[str, Any] | None:
@@ -1043,9 +1302,17 @@ class Database:
         with _DB_LOCK, self._connect() as conn:
             aff = [dict(r) for r in conn.execute("SELECT * FROM artist_affinity").fetchall()]
             fb = [dict(r) for r in conn.execute("SELECT * FROM track_feedback").fetchall()]
+            pinned = [dict(r) for r in conn.execute("SELECT track_id, youtube_id, resolved_title FROM pinned_sources").fetchall()]
+            liked_rows = conn.execute(
+                """
+                SELECT t.*, l.liked_at AS _liked_at FROM tracks t
+                INNER JOIN likes l ON l.track_id = t.id
+                ORDER BY l.liked_at DESC
+                """
+            ).fetchall()
 
         def _strip_local(tr: dict[str, Any]) -> dict[str, Any]:
-            return {
+            item = {
                 "id": tr.get("id", ""),
                 "title": tr.get("title", ""),
                 "artist": tr.get("artist", ""),
@@ -1056,22 +1323,28 @@ class Database:
                 "youtube_id": tr.get("youtube_id", ""),
                 "preview_url": tr.get("preview_url", ""),
             }
+            if tr.get("_liked_at") is not None:
+                item["liked_at"] = float(tr["_liked_at"])
+            return item
 
+        liked_export = [_strip_local(dict(r)) for r in liked_rows]
         return {
             "app": "DSoundPro",
-            "schema_version": 1,
+            "schema_version": 2,
             "exported_at": time.time(),
             "profile": {
                 "name": profile.get("name", "Principal"),
                 "avatar_color": sanitize_hex_color(profile.get("avatar_color", "#1e4fa3")),
             },
             "settings": self.get_settings(),
-            "likes": [_strip_local(t) for t in self.get_liked_tracks()],
+            "likes": liked_export,
+            "liked_track_ids": [t["id"] for t in liked_export if t.get("id")],
             "playlists": [
                 {
                     "name": pl.get("name", "Playlist"),
                     "description": pl.get("description", ""),
                     "cover_gradient": pl.get("cover_gradient", ""),
+                    "auto_offline": bool(pl.get("auto_offline")),
                     "tracks": [_strip_local(t) for t in (pl.get("tracks") or [])],
                 }
                 for pl in playlists_full
@@ -1079,6 +1352,7 @@ class Database:
             "history": [_strip_local(t) for t in self.get_recently_played(50)],
             "artist_affinity": aff,
             "track_feedback": fb,
+            "pinned_sources": pinned,
         }
 
     def import_profile_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1094,10 +1368,13 @@ class Database:
                 "eq_preset",
                 "eq_gains",
                 "custom_eq_presets",
+                "audio_effects",
                 "crossfade",
                 "normalize_volume",
                 "censorship_filter",
                 "audio_cache_mb",
+                "audio_output_id",
+                "audio_output_label",
                 "autoplay_radio",
                 "theme_color",
                 "dynamic_ambient",
@@ -1107,14 +1384,19 @@ class Database:
                 self.save_settings(filtered)
 
         likes_imported = 0
-        for tr in payload.get("likes") or []:
+        raw_likes = payload.get("likes") or []
+        base_ts = time.time()
+        imported_like_ids: set[str] = set()
+        for idx, tr in enumerate(raw_likes):
             if isinstance(tr, dict) and tr.get("id"):
                 saved = self.upsert_track(tr)
+                liked_ts = float(tr.get("liked_at") or (base_ts - idx * 0.001))
                 with _DB_LOCK, self._connect() as conn:
                     conn.execute(
-                        "INSERT OR IGNORE INTO likes (track_id, liked_at) VALUES (?, ?)",
-                        (saved["id"], time.time()),
+                        "INSERT OR REPLACE INTO likes (track_id, liked_at) VALUES (?, ?)",
+                        (saved["id"], liked_ts),
                     )
+                imported_like_ids.add(saved["id"])
                 likes_imported += 1
 
         existing_pl_by_name = {p["name"].strip().lower(): p["id"] for p in self.list_playlists()}
@@ -1132,10 +1414,26 @@ class Database:
                 )
                 pid = created["id"]
                 existing_pl_by_name[pname.lower()] = pid
-            for tr in pl.get("tracks") or []:
-                if isinstance(tr, dict) and tr.get("id"):
-                    self.add_track_to_playlist(pid, tr)
+                if pl.get("auto_offline"):
+                    self.set_playlist_auto_offline(pid, True)
+            pl_tracks = [tr for tr in (pl.get("tracks") or []) if isinstance(tr, dict) and tr.get("id")]
+            if pl_tracks:
+                self.add_tracks_to_playlist_batch(pid, pl_tracks)
             playlists_imported += 1
+
+        # Also honor liked_track_ids if any track came via playlists/history or already existed
+        for idx, tid in enumerate(payload.get("liked_track_ids") or []):
+            tid_s = str(tid or "").strip()
+            if not tid_s or tid_s in imported_like_ids:
+                continue
+            with _DB_LOCK, self._connect() as conn:
+                if conn.execute("SELECT 1 FROM tracks WHERE id = ?", (tid_s,)).fetchone():
+                    conn.execute(
+                        "INSERT OR IGNORE INTO likes (track_id, liked_at) VALUES (?, ?)",
+                        (tid_s, base_ts - (len(raw_likes) + idx) * 0.001),
+                    )
+                    imported_like_ids.add(tid_s)
+                    likes_imported += 1
 
         artists_imported = 0
         now = time.time()
@@ -1187,6 +1485,26 @@ class Database:
                     ),
                 )
 
+            for ps in payload.get("pinned_sources") or []:
+                if not isinstance(ps, dict):
+                    continue
+                tid = str(ps.get("track_id") or "").strip()
+                yt_id = str(ps.get("youtube_id") or "").strip()
+                if not tid or not yt_id:
+                    continue
+                r_title = str(ps.get("resolved_title") or "")[:160]
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO pinned_sources (track_id, youtube_id, resolved_title, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (tid, yt_id, r_title, now),
+                )
+                conn.execute(
+                    "UPDATE tracks SET youtube_id = ?, updated_at = ? WHERE id = ?",
+                    (yt_id, now, tid),
+                )
+
         return {
             "imported": True,
             "likes_imported": likes_imported,
@@ -1212,8 +1530,9 @@ class Database:
             "download_format": "mp3",
             "download_bitrate": "320",
             "eq_preset": "Flat",
-            "eq_gains": [0, 0, 0, 0, 0],
+            "eq_gains": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             "custom_eq_presets": {},
+            "audio_effects": {},
             "crossfade": False,
             "normalize_volume": False,
             "censorship_filter": False,
@@ -1221,6 +1540,7 @@ class Database:
             "audio_output_id": "default",
             "audio_output_label": "",
             "autoplay_radio": True,
+            "auto_update_ytdlp": True,
             "theme_color": "indigo",
             "dynamic_ambient": False,
             "telemetry_enabled": TELEMETRY_DEFAULT_ENABLED,

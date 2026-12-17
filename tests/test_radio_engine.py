@@ -835,6 +835,437 @@ class TestRadioEngine(unittest.TestCase):
             self.assertTrue(bool(updated_mpl["auto_offline"]))
             mdb.close()
 
+    def test_csv_import_variant_matching_and_pinned_sources(self) -> None:
+        import asyncio
+        from dsoundpro.music_engine import classify_youtube_version, is_resolved_audio_mismatched, score_youtube_candidate
+
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        # 1. Original Studio/Rock track must strongly outscore Demo / Synthesis / Acoustic / Bliss Mix
+        studio_cand = {"id": "Yhwal9i1uyw", "title": "Bring Me To Life (Remastered 2023)", "channel": "Evanescence - Topic", "duration": 236}
+        demo_cand = {"id": "ax39QZPvz-Q", "title": "Evanescence - Bring Me To Life (2002 Demo - Lyric Video)", "channel": "Evanescence", "duration": 233}
+        synth_cand = {"id": "HWFnlfDpnLE", "title": "Evanescence - Bring Me To Life (Synthesis) (Official Audio)", "channel": "Evanescence", "duration": 257}
+        bliss_cand = {"id": "DTPbDeH5o5Q", "title": "Bring Me To Life (Bliss Mix)", "channel": "Evanescence Channel", "duration": 237}
+        tr_bmtl = {"id": "dz_80274512", "source": "deezer", "title": "Bring Me To Life", "artist": "Evanescence", "duration": 235}
+
+        for score_fn, mismatch_fn in (
+            (score_youtube_candidate, is_resolved_audio_mismatched),
+            (mobile_backend._score_yt_candidate, mobile_backend._is_yt_mismatched),
+        ):
+            s_studio = score_fn(studio_cand, "Bring Me To Life", "Evanescence", 235)
+            self.assertGreater(s_studio, score_fn(demo_cand, "Bring Me To Life", "Evanescence", 235) + 8.0)
+            self.assertGreater(s_studio, score_fn(synth_cand, "Bring Me To Life", "Evanescence", 235) + 8.0)
+            self.assertGreater(s_studio, score_fn(bliss_cand, "Bring Me To Life", "Evanescence", 235) + 8.0)
+
+            self.assertTrue(mismatch_fn("Bring Me To Life (2002 Demo)", 233, tr_bmtl))
+            self.assertTrue(mismatch_fn("Bring Me To Life (Synthesis)", 257, tr_bmtl))
+            self.assertTrue(mismatch_fn("Bring Me To Life (Acoustic Version)", 220, tr_bmtl))
+            self.assertFalse(mismatch_fn("Bring Me To Life (Remastered 2023)", 236, tr_bmtl))
+
+            # Whole-word check must NOT penalize "Alive" for "live" or "Demons" for "demo"
+            alive_cand = {"id": "al1", "title": "Alive", "channel": "Pearl Jam - Topic", "duration": 340}
+            demons_cand = {"id": "dm1", "title": "Demons", "channel": "Imagine Dragons - Topic", "duration": 177}
+            self.assertFalse(mismatch_fn("Alive", 340, {"id": "dz_al", "source": "deezer", "title": "Alive", "artist": "Pearl Jam", "duration": 340}))
+            self.assertFalse(mismatch_fn("Demons", 177, {"id": "dz_dm", "source": "deezer", "title": "Demons", "artist": "Imagine Dragons", "duration": 177}))
+            self.assertGreater(score_fn(alive_cand, "Alive", "Pearl Jam", 340), 10.0)
+            self.assertGreater(score_fn(demons_cand, "Demons", "Imagine Dragons", 177), 10.0)
+
+        self.assertEqual(classify_youtube_version("Bring Me To Life (Synthesis)", "Evanescence"), "Orquestal / Synthesis")
+        self.assertEqual(classify_youtube_version("Bring Me To Life (2002 Demo)", "Evanescence"), "Demo")
+        self.assertEqual(classify_youtube_version("Bring Me To Life (Remastered 2023)", "Evanescence - Topic"), "Audio Oficial")
+
+        # 2. Exportify / TXT CSV parsing (Desktop + Android parity)
+        sample_csv = (
+            "\ufeffTrack Name,Artist Name(s),Album Name,Duration (ms)\n"
+            "Bring Me To Life,Evanescence,Fallen,235000\n"
+            "Instant Crush,Daft Punk;Julian Casablancas,Random Access Memories,337000\n"
+        )
+        with patch.object(self.engine, "_deezer_get", new=AsyncMock(return_value=None)), patch.object(
+            self.engine, "_itunes_search", new=AsyncMock(return_value=[])
+        ):
+            parsed = asyncio.run(self.engine.extract_playlist_from_csv(sample_csv, "Exportify Test", limit=300))
+            self.assertEqual(len(parsed["tracks"]), 2)
+            self.assertEqual(parsed["tracks"][0]["title"], "Bring Me To Life")
+            self.assertEqual(parsed["tracks"][0]["duration"], 235)
+            self.assertEqual(parsed["tracks"][1]["artist"], "Daft Punk, Julian Casablancas")
+
+        # 3. Pinned source persistence + FastAPI endpoints (/api/tracks/source, /api/playlists/import-csv, /api/settings)
+        self.db.upsert_track(tr_bmtl)
+        self.db.set_pinned_source(tr_bmtl["id"], "Yhwal9i1uyw", "Bring Me To Life (Remastered 2023)")
+        pin = self.db.get_pinned_source(tr_bmtl["id"])
+        self.assertIsNotNone(pin)
+        self.assertEqual(pin["youtube_id"], "Yhwal9i1uyw")
+
+        with patch.object(server, "db", self.db), patch.object(server, "engine", self.engine):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cache_tmp:
+                with patch.object(server, "AUDIO_CACHE_DIR", Path(cache_tmp)):
+                    client = TestClient(server.app)
+                    r_src = client.post(
+                        "/api/tracks/source",
+                        json={"track": tr_bmtl, "youtube_id": "3YxaaGgTQYM", "resolved_title": "Official HD Music Video"},
+                    )
+                    self.assertEqual(r_src.status_code, 200)
+                    self.assertEqual(self.db.get_pinned_source(tr_bmtl["id"])["youtube_id"], "3YxaaGgTQYM")
+
+                    r_set = client.post(
+                        "/api/settings",
+                        json={"censorship_filter": True, "audio_cache_mb": 500, "audio_output_id": "speaker"},
+                    )
+                    self.assertEqual(r_set.status_code, 200)
+                    self.assertTrue(r_set.json()["settings"]["censorship_filter"])
+                    self.assertEqual(r_set.json()["settings"]["audio_cache_mb"], 500)
+                    self.assertEqual(r_set.json()["settings"]["audio_output_id"], "speaker")
+
+                    with patch.object(self.engine, "_deezer_get", new=AsyncMock(return_value=None)), patch.object(
+                        self.engine, "_itunes_search", new=AsyncMock(return_value=[])
+                    ):
+                        r_csv = client.post(
+                            "/api/playlists/import-csv",
+                            json={"content": "1. Evanescence - Bring Me To Life\n2. Muse - Uprising", "name": "Rock Mix"},
+                        )
+                        self.assertEqual(r_csv.status_code, 200)
+                        self.assertEqual(r_csv.json()["imported_count"], 2)
+                        self.assertEqual(r_csv.json()["playlist"]["name"], "Rock Mix")
+
+        # 4. Android MobileDB parity for pinned_sources & CSV parsing
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            st = Path(tmpdir) / "static"
+            st.mkdir()
+            mapp = mobile_backend.MobileAppState(Path(tmpdir), st, None)
+            mapp.db.upsert_track(tr_bmtl)
+            mapp.db.set_pinned_source(tr_bmtl["id"], "Yhwal9i1uyw", "Studio")
+            self.assertEqual(mapp.db.get_pinned_source(tr_bmtl["id"])["youtube_id"], "Yhwal9i1uyw")
+            with patch.object(mapp, "_dz_get", return_value=None):
+                m_csv = mapp.extract_playlist_from_csv("Evanescence - Bring Me To Life\nLinkin Park - Numb", "Mob CSV", limit=300)
+                self.assertEqual(len(m_csv["tracks"]), 2)
+            mapp.db.close()
+
+    def test_block1_optimizations(self) -> None:
+        import asyncio
+        import hashlib
+        from dsoundpro import downloader as dl_mod
+
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        # 1. Batch playlist insertion (Desktop + MobileDB)
+        batch_tracks = [_mk_track(f"dz_b_{i}", f"Artist {i}", f"Track {i}") for i in range(15)]
+        pl = self.db.create_playlist("Batch Test", "15 tracks")
+        full = self.db.add_tracks_to_playlist_batch(pl["id"], batch_tracks)
+        self.assertEqual(len(full["tracks"]), 15)
+        self.assertEqual(full["tracks"][0]["id"], "dz_b_0")
+        self.assertEqual(full["tracks"][14]["id"], "dz_b_14")
+
+        # 2. pinned_sources + auto_offline preserved in export/import snapshot
+        self.db.set_playlist_auto_offline(pl["id"], True)
+        self.db.set_pinned_source("dz_b_0", "Yhwal9i1uyw", "Pinned Studio")
+        snap = self.db.export_profile_snapshot()
+        self.assertTrue(any(p.get("auto_offline") for p in snap["playlists"] if p["name"] == "Batch Test"))
+        self.assertTrue(any(ps["track_id"] == "dz_b_0" and ps["youtube_id"] == "Yhwal9i1uyw" for ps in snap["pinned_sources"]))
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp2:
+            db2 = Database(Path(tmp2) / "restore.db")
+            db2.import_profile_snapshot(snap)
+            self.assertEqual(db2.get_pinned_source("dz_b_0")["youtube_id"], "Yhwal9i1uyw")
+            pl2 = next(p for p in db2.list_playlists() if p["name"] == "Batch Test")
+            self.assertTrue(bool(db2.get_playlist(pl2["id"])["auto_offline"]))
+            self.assertEqual(len(db2.get_playlist(pl2["id"])["tracks"]), 15)
+            db2.close()
+
+        # 3. Downloader reuses audio_cache & pinned_sources without invoking yt-dlp
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as dl_tmp:
+            data_dir = Path(dl_tmp) / "data"
+            dl_dir = Path(dl_tmp) / "downloads"
+            cache_dir = data_dir / "audio_cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            tr_c = _mk_track("dz_cache_dl", "Cache Artist", "Cached Song")
+            self.db.upsert_track(tr_c)
+            ckey = hashlib.sha256(b"dz_cache_dl:0").hexdigest()[:32]
+            (cache_dir / f"{ckey}.m4a").write_bytes(b"FAKE_M4A" * 3000)
+
+            dm = dl_mod.DownloadManager(self.db)
+            called = {"ffmpeg": False}
+
+            def _fake_sub(*args, **kwargs):
+                called["ffmpeg"] = True
+                Path(args[0][-1]).write_bytes(b"MP3OUT")
+                return type("R", (), {"returncode": 0})()
+
+            with patch.object(dl_mod, "DATA_DIR", data_dir), patch.object(
+                dl_mod, "DOWNLOADS_DIR", dl_dir
+            ), patch.object(dl_mod, "get_ffmpeg_path", return_value="ffmpeg"), patch.object(
+                dl_mod.subprocess, "run", side_effect=_fake_sub
+            ), patch.object(
+                dl_mod.yt_dlp, "YoutubeDL", side_effect=AssertionError("Should NOT call yt_dlp when cached")
+            ), patch.object(dm, "_download_cover_jpeg", return_value=None), patch.object(
+                dm, "_embed_metadata", return_value=None
+            ):
+                job = {"format": "mp3", "bitrate": "320", "status": "queued", "progress": 0, "message": ""}
+                dm._download_sync(tr_c, job)
+                self.assertTrue(called["ffmpeg"])
+                self.assertEqual(job["status"], "completed")
+
+        # 4. In-flight resolve lock deduplicates concurrent resolve_stream calls
+        calls = {"n": 0}
+
+        def _slow_yt(qid, is_vid):
+            calls["n"] += 1
+            return {"url": "https://cdn.example.com/a.m4a", "mime": "audio/mp4", "youtube_id": "v1", "resolved_title": "Test", "duration": 200, "headers": {}, "expires_at": 9999999999.0}
+
+        async def _run_concurrent():
+            tr_lk = _mk_track("dz_lock_test", "Artist", "Title", youtube_id="v1")
+            with patch.object(self.engine, "_resolve_yt_audio_sync", side_effect=_slow_yt), patch(
+                "dsoundpro.music_engine.is_resolved_audio_mismatched", return_value=False
+            ):
+                await asyncio.gather(self.engine.resolve_stream(tr_lk), self.engine.resolve_stream(tr_lk))
+
+        asyncio.run(_run_concurrent())
+        self.assertEqual(calls["n"], 1)
+
+        # 5. Android lazy _get_yt_dlp + MobileDB batch insert & backup parity
+        self.assertTrue(callable(mobile_backend._get_yt_dlp))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_m:
+            mdb = mobile_backend.MobileDB(Path(tmp_m) / "m_b1.db")
+            mpl = mdb.create_playlist("Mob Batch", "")
+            mfull = mdb.add_playlist_tracks_batch(mpl["id"], batch_tracks)
+            self.assertEqual(len(mfull["tracks"]), 15)
+            mdb.set_pinned_source("dz_b_0", "Yhwal9i1uyw", "Studio")
+            msnap = mdb.export_profile_snapshot()
+            self.assertEqual(msnap["pinned_sources"][0]["youtube_id"], "Yhwal9i1uyw")
+            mdb.close()
+
+    def test_block3_definitive_features(self) -> None:
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+
+        # 1. Desktop Smart Playlists + Metadata Editor
+        t_a = _mk_track("dz_sm_1", "Arctic Monkeys", "Do I Wanna Know?")
+        self.db.record_play(t_a)
+        self.db.record_play(t_a)
+        self.db.toggle_like(t_a)
+        smarts = self.db.get_smart_playlists()
+        self.assertEqual(len(smarts), 4)
+        self.assertTrue(any(sp["id"] == "smart-top-month" and len(sp["tracks"]) >= 1 for sp in smarts))
+
+        updated_meta = self.db.update_track_metadata("dz_sm_1", "Do I Wanna Know (Edited)", "Arctic Monkeys AM", "AM Deluxe")
+        self.assertEqual(updated_meta["title"], "Do I Wanna Know (Edited)")
+        self.assertEqual(updated_meta["album"], "AM Deluxe")
+
+        # 2. FastAPI endpoints: /api/smart-playlists, /api/playlists/{id}/tracks/batch, /api/tracks/{id}/metadata, /api/downloads/job/{id}
+        pl = self.db.create_playlist("Queue Save", "")
+        t_b = _mk_track("dz_sm_2", "Muse", "Hysteria")
+        with patch.object(server, "db", self.db), patch.object(server, "engine", self.engine):
+            client = TestClient(server.app)
+            r_sm = client.get("/api/smart-playlists")
+            self.assertEqual(r_sm.status_code, 200)
+            self.assertEqual(len(r_sm.json()["smart_playlists"]), 4)
+
+            r_batch = client.post(f"/api/playlists/{pl['id']}/tracks/batch", json={"tracks": [t_a, t_b]})
+            self.assertEqual(r_batch.status_code, 200)
+            self.assertEqual(r_batch.json()["added_count"], 2)
+            self.assertEqual(len(r_batch.json()["playlist"]["tracks"]), 2)
+
+            r_meta = client.put(f"/api/tracks/{t_a['id']}/metadata", json={"title": "Edited 2", "artist": "AM", "album": "AM"})
+            self.assertEqual(r_meta.status_code, 200)
+            self.assertEqual(r_meta.json()["track"]["title"], "Edited 2")
+
+            server.downloader.jobs["dz_err_job"] = {"track_id": "dz_err_job", "status": "error", "progress": 10}
+            r_del_job = client.delete("/api/downloads/job/dz_err_job")
+            self.assertEqual(r_del_job.status_code, 200)
+            self.assertTrue(r_del_job.json()["dismissed"])
+            self.assertIsNone(server.downloader.get_job("dz_err_job"))
+
+        # 3. Android MobileDB parity for get_smart_playlists & update_track_metadata
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            mdb = mobile_backend.MobileDB(Path(tmpdir) / "mob_b3.db")
+            mdb.record_play(t_a)
+            mdb.toggle_like(t_a)
+            ms = mdb.get_smart_playlists()
+            self.assertEqual(len(ms), 4)
+            m_up = mdb.update_track_metadata(t_a["id"], "Mob Title", "Mob Artist", "Mob Album")
+            self.assertEqual(m_up["title"], "Mob Title")
+            mdb.close()
+
+    def test_offline_embedded_cover_extraction(self) -> None:
+        from mutagen.id3 import APIC, ID3
+
+        fake_jpeg = b"\xff\xd8\xff\xe0" + (b"\x00" * 256) + b"\xff\xd9"
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            tmp = Path(tmpdir)
+            dl_dir = tmp / "downloads"
+            cov_dir = tmp / "covers"
+            dl_dir.mkdir()
+            cov_dir.mkdir()
+            mp3_path = dl_dir / "offline_song.mp3"
+            mp3_path.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 512)
+            tags = ID3()
+            tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=fake_jpeg))
+            tags.save(str(mp3_path), v2_version=3)
+
+            tr = _mk_track("dz_off_cov_1", "Offline Artist", "Offline Song")
+            self.db.upsert_track(tr)
+            self.db.mark_track_downloaded("dz_off_cov_1", str(mp3_path), "mp3", mp3_path.stat().st_size)
+
+            with patch.object(server, "db", self.db), patch.object(server, "DOWNLOADS_DIR", dl_dir), patch.object(
+                server, "UPLOADS_DIR", dl_dir
+            ), patch.object(server, "COVERS_DIR", cov_dir):
+                client = TestClient(server.app)
+                r = client.get("/api/tracks/dz_off_cov_1/cover")
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.content, fake_jpeg)
+                self.assertTrue((cov_dir / "dz_off_cov_1.jpg").is_file())
+
+            # Android external scanned music (/storage/emulated/0/...) cover extraction parity
+            mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+            if str(mobile_dir) not in sys.path:
+                sys.path.insert(0, str(mobile_dir))
+            import mobile_backend
+
+            ext_dir = tmp / "ext_music"
+            ext_dir.mkdir()
+            ext_mp3 = ext_dir / "external_song.mp3"
+            ext_mp3.write_bytes(mp3_path.read_bytes())
+
+            fake_app = type("FakeApp", (), {"covers_dir": cov_dir, "downloads_dir": dl_dir, "uploads_dir": dl_dir})()
+            with patch.object(mobile_backend, "APP", fake_app), patch.object(
+                mobile_backend, "_is_path_within", return_value=True
+            ):
+                cov_out = mobile_backend.DSoundHandler._ensure_local_track_cover(
+                    {"id": "local:abc123def456", "local_path": str(ext_mp3), "cover_url": ""}
+                )
+                self.assertIsNotNone(cov_out)
+                self.assertEqual(cov_out.read_bytes(), fake_jpeg)
+
+    def test_ytdlp_self_updater_and_date_version(self) -> None:
+        import io
+        import re
+        import zipfile
+        import build_apk
+        import build_exe
+        from dsoundpro import ytdlp_updater
+
+        # 1. Version format must be Vyyyy.mm.dd
+        exe_ver = build_exe.compute_date_version()
+        apk_ver, apk_code = build_apk.compute_date_version()
+        self.assertRegex(exe_ver, r"^V\d{4}\.\d{2}\.\d{2}$")
+        self.assertEqual(exe_ver, apk_ver)
+        self.assertGreater(apk_code, 200000)
+
+        # 2. Version comparator
+        self.assertTrue(ytdlp_updater.is_newer_version("2026.12.20", "2026.12.12"))
+        self.assertFalse(ytdlp_updater.is_newer_version("2026.12.12", "2026.12.12"))
+
+        # 3. Safe wheel extraction + zip-slip blocking
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("yt_dlp/__init__.py", "YoutubeDL = object\n")
+            zf.writestr("yt_dlp/version.py", "__version__ = '2099.01.01'\n")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            dest = Path(tmpdir) / "override"
+            ytdlp_updater._safe_extract_ytdlp_wheel(buf.getvalue(), dest)
+            self.assertTrue((dest / "yt_dlp" / "__init__.py").is_file())
+
+            # Zip-slip attempt must raise ValueError
+            bad_buf = io.BytesIO()
+            with zipfile.ZipFile(bad_buf, "w") as zf:
+                zf.writestr("yt_dlp/../../evil.py", "print('x')")
+            with self.assertRaises(ValueError):
+                ytdlp_updater._safe_extract_ytdlp_wheel(bad_buf.getvalue(), Path(tmpdir) / "bad")
+
+    def test_polish_folder_filter_sync_likes_self_sync_and_spotify_matching(self) -> None:
+        mobile_dir = ROOT / "android_app" / "app" / "src" / "main" / "python"
+        if str(mobile_dir) not in sys.path:
+            sys.path.insert(0, str(mobile_dir))
+        import mobile_backend
+        from dsoundpro.music_engine import MusicEngine
+
+        # 1. Android local folder filter blocks WhatsApp/Recordings by default and respects chosen folders
+        self.assertFalse(mobile_backend._is_local_path_allowed("/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Audio/AUD-1.opus", None, skip_noise=True))
+        self.assertTrue(mobile_backend._is_local_path_allowed("/storage/emulated/0/Music/Rock/song.mp3", None, skip_noise=True))
+        self.assertTrue(mobile_backend._is_local_path_allowed("/storage/emulated/0/Music/song.mp3", ["/storage/emulated/0/Music"]))
+        self.assertFalse(mobile_backend._is_local_path_allowed("/storage/emulated/0/Download/voice.mp3", ["/storage/emulated/0/Music"]))
+
+        # 2. MobileDB prunes unselected local tracks while keeping Music tracks
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            mdb = mobile_backend.MobileDB(Path(tmpdir) / "mob_fold.db")
+            mdb.upsert_track({"id": "local:wa1", "title": "Nota de voz", "artist": "WA", "source": "local", "local_path": "/storage/emulated/0/WhatsApp/Media/WhatsApp Audio/a.mp3", "is_downloaded": True, "is_local_import": True})
+            mdb.upsert_track({"id": "local:mu1", "title": "Mi Cancion", "artist": "Artista", "source": "local", "local_path": "/storage/emulated/0/Music/b.mp3", "is_downloaded": True, "is_local_import": True})
+            pruned = mdb.prune_unselected_local_tracks(["/storage/emulated/0/Music"])
+            self.assertEqual(pruned, 1)
+            self.assertIsNone(mdb.get_track("local:wa1"))
+            self.assertIsNotNone(mdb.get_track("local:mu1"))
+
+            # 3. Likes export & import preserve likes + liked_track_ids
+            t1 = _mk_track("dz_lk_1", "Tame Impala", "Let It Happen")
+            t2 = _mk_track("dz_lk_2", "Daft Punk", "Instant Crush")
+            mdb.toggle_like(t1)
+            mdb.toggle_like(t2)
+            snap = mdb.export_profile_snapshot()
+            self.assertEqual(len(snap["likes"]), 2)
+            self.assertEqual(set(snap["liked_track_ids"]), {"dz_lk_1", "dz_lk_2"})
+
+            mdb2 = mobile_backend.MobileDB(Path(tmpdir) / "mob_dest.db")
+            res = mdb2.import_profile_snapshot(snap)
+            self.assertEqual(res["likes_imported"], 2)
+            self.assertEqual(mdb2.get_liked_ids(), {"dz_lk_1", "dz_lk_2"})
+            mdb.close()
+            mdb2.close()
+
+        # 4. Self-sync blocking on Desktop (/api/sync/pull rejects loopback and matching device_id)
+        self.assertTrue(server._is_self_sync_url("http://127.0.0.1:8765", 8765))
+        self.assertTrue(server._is_self_sync_url("http://localhost:8765", 8765))
+        with patch.object(server, "db", self.db):
+            client = TestClient(server.app)
+            r_self = client.post("/api/sync/pull", json={"server_url": "http://127.0.0.1:8765", "token": "abc"})
+            self.assertEqual(r_self.status_code, 400)
+            self.assertIn("consigo mismo", r_self.json()["detail"].lower())
+
+        # 5. Spotify catalog matcher rejects karaoke/wrong artist and selects real cover match
+        good = {"id": "dz_1", "title": "Bring Me To Life", "artist": "Evanescence", "album": "Fallen", "duration": 236, "cover_url": "https://cdn.example/fallen.jpg"}
+        karaoke = {"id": "dz_2", "title": "Bring Me To Life (Karaoke Tribute)", "artist": "Karaoke Stars", "album": "Hits", "duration": 236, "cover_url": "https://cdn.example/k.jpg"}
+        wrong = {"id": "dz_3", "title": "Completely Other Song", "artist": "Other Artist", "album": "Other", "duration": 200, "cover_url": "https://cdn.example/o.jpg"}
+        self.assertGreater(MusicEngine._score_catalog_match(good, "Bring Me To Life", "Evanescence", 236), 70.0)
+        self.assertLess(MusicEngine._score_catalog_match(karaoke, "Bring Me To Life", "Evanescence", 236), 0.0)
+        self.assertLess(MusicEngine._score_catalog_match(wrong, "Bring Me To Life", "Evanescence", 236), 0.0)
+
+        # 6. /api/for-you supports refresh=1 & exclude=... to return fresh recommendations
+        pool = [_mk_track(f"dz_fy_{i}", f"Artist {i % 5}", f"Track {i}") for i in range(1, 16)]
+        self.db.toggle_like(pool[0])
+
+        async def _fake_pool(_seed):
+            return [{"track": t, "signal": "artist_radio", "rank": i} for i, t in enumerate(pool)]
+
+        with patch.object(server, "db", self.db), patch.object(server, "radio", self.radio), patch.object(
+            self.radio, "_gather_candidate_pool", side_effect=_fake_pool
+        ):
+            client = TestClient(server.app)
+            r1 = client.get("/api/for-you?limit=6")
+            self.assertEqual(r1.status_code, 200)
+            ids1 = [t["id"] for t in r1.json()["tracks"]]
+            self.assertEqual(len(ids1), 6)
+
+            r2 = client.get(f"/api/for-you?limit=6&refresh=1&exclude={','.join(ids1)}")
+            self.assertEqual(r2.status_code, 200)
+            ids2 = [t["id"] for t in r2.json()["tracks"]]
+            self.assertEqual(len(ids2), 6)
+            self.assertEqual(len(set(ids1) & set(ids2)), 0)
+
+            # 7. Bloque A: SettingsUpdate persists auto_update_ytdlp & Desktop /api/local/folders works
+            r_set = client.post("/api/settings", json={"auto_update_ytdlp": False})
+            self.assertEqual(r_set.status_code, 200)
+            self.assertFalse(r_set.json()["settings"]["auto_update_ytdlp"])
+            r_fld = client.get("/api/local/folders")
+            self.assertEqual(r_fld.status_code, 200)
+            self.assertIn("folders", r_fld.json())
+
 
 if __name__ == "__main__":
     unittest.main()

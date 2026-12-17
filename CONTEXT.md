@@ -41,13 +41,13 @@ Documento vivo de referencia técnica y funcional de **DSoundPro**. Resume la ar
 ## 3. Inventario Completo de Features
 
 ### 3.1 Motor de Audio, Streaming y Matching Inteligente
-- **Prioridad "Audio Oficial" sobre Videos Musicales**: El algoritmo de resolución penaliza videos musicales oficiales (que suelen tener intros, diálogos o efectos extra) y prioriza canales `Artist - Topic` y versiones `Official Audio`.
+- **Prioridad "Audio Oficial" sobre Videos Musicales y Versiones Alternativas**: El algoritmo de resolución penaliza videos musicales oficiales y variantes no solicitadas (Demo, Acústica, Orquestal/Synthesis, En vivo, Remix, Cover, etc. con detección por palabra completa) y prioriza canales `Artist - Topic` / estudio. Incluye selector **"Versiones alternativas / Audio"** por canción (menú de 3 puntos de cada fila o del reproductor) que guarda la fuente elegida en SQLite (`pinned_sources`).
 - **Sin censura por defecto + Switch de filtro**: Reproduce versiones originales/explícitas por defecto; incluye un interruptor en **Configuración → Audio** para activar el modo censurado (*Clean Version*) cuando el usuario lo desee, con invalidación separada de caché (`:0` / `:1`).
 - **Preservación de colaboradores y remixes**: Extrae calificadores obligatorios (`feat.`, `with`, `Remix`, `Acoustic`, `Slowed`, `Live`, etc.) para no confundir remixes/colaboraciones (ej. *Dracula (with JENNIE)*) con la versión original ni sustituir canciones de nombre parecido.
 - **Caché inteligente de audio LRU (offline automático)**: Guarda automáticamente en disco los streams completos reproducidos (`audio_cache/`, clave SHA-256 aislada por estado de censura) con soporte `Range 206`, límite configurable (300 MB por defecto), limpieza automática por menos usados recientemente (LRU) y botón manual de limpieza en Configuración.
 - **Ecualizador gráfico de 5 bandas + Presets personalizados**: Bandas `60Hz`, `230Hz`, `910Hz`, `3.6kHz`, `14kHz` mediante Web Audio API, presets integrados (*Flat, Bass Boost, Pop, Rock, Electrónica, Vocal, Acústico*) y capacidad de **guardar y eliminar presets propios**. Accesible desde el menú de 3 puntos del reproductor.
-- **Crossfade Dual-Deck**: Transición suave entre canciones mediante doble deck de audio configurable.
-- **Normalización de volumen (Loudness)**: Nivelación dinámica de audio para evitar saltos bruscos de volumen entre pistas.
+- **Reproducción Gapless y Crossfade Dual-Deck**: Pre-carga del buffer de la siguiente pista ~12 s antes de terminar para transición sin micro-silencios, además de crossfade solapado opcional mediante doble deck de audio.
+- **Normalización de volumen (Loudness) y Bypass inteligente de batería**: Nivelación dinámica de audio por compresor Web Audio; cuando EQ está en `Flat`, sin crossfade/normalización y en salida predeterminada, omite la creación innecesaria de nodos DSP (`needsWebAudioGraph()`) para ahorrar CPU y batería.
 - **Visualizador de espectro en vivo con ahorro de batería**: Se pausa automáticamente cuando la vista está oculta o en segundo plano para ahorrar CPU/batería.
 - **Velocidad de reproducción**: Selector `0.75x`, `1x`, `1.15x`, `1.25x`, `1.5x`.
 - **Selector de salida de audio (PC y Android)**: Disponible en **Configuración → Audio**. En PC permite elegir entre altavoces, auriculares, monitores HDMI o Bluetooth usando `setSinkId()` (Web Audio + decks `<audio>`) y detección dinámica `devicechange`; en Android APK detecta dispositivos conectados mediante `AudioManager` (`AudioDeviceCallback`), permite cambiar entre altavoz del teléfono, auricular, auriculares con cable, USB o Bluetooth y abrir el selector nativo de salida de Android.
@@ -58,13 +58,16 @@ Documento vivo de referencia técnica y funcional de **DSoundPro**. Resume la ar
 - **Aprendizaje local de gustos**: Registra señales implícitas (reproducciones completadas, saltos tempranos, Me Gusta, descartes) y las guarda exclusivamente en el SQLite local del usuario.
 - **Perfiles locales aislados**: Soporte para múltiples perfiles en el mismo dispositivo (cada perfil tiene su propio historial, algoritmo de gustos, playlists, Me Gusta y configuración). Al compartir el ejecutable o APK nadie hereda tus gustos.
 - **Backup y migración JSON**: Exportación e importación de perfiles/playlists en archivo JSON portátil.
-- **Tu Resumen Musical (estadísticas privadas)**: Nueva pestaña **Resumen** en **Tu Biblioteca** con reproducciones totales, tiempo escuchado, racha de días consecutivos, Me Gusta, descargas, Top 5 artistas y Top 5 canciones calculados 100% en local.
+- **Tu Resumen Musical y Playlists Inteligentes automáticas**: En **Tu Biblioteca**, la pestaña **Resumen** muestra reproducciones, tiempo, racha diaria y Top 5; y **Playlists Inteligentes** genera dinámicamente *Favoritas del Mes*, *Olvidadas que te encantaban*, *Listo para Viaje (Offline)* y *Descubrimientos Recientes*.
+- **Búsqueda por letra y Modo Karaoke**: Pestaña **Por Letra** en Búsqueda (LRCLIB + catálogo HD) para encontrar canciones recordando solo un verso, más **Modo Karaoke** en el reproductor a pantalla completa.
+- **Cola y Playlists interactivas**: Reordenación por **Drag & Drop** (además de botones `↑ / ↓`), guardado de toda la cola en 1 petición (*batch*) y limpieza rápida de cola.
+- **Gestión de descargas y editor de metadatos**: Reintento o descarte directo de descargas fallidas, reutilización instantánea de `audio_cache/` al convertir a MP3 y editor de Título/Artista/Álbum para canciones locales.
 
 ### 3.3 Descargas, Playlists y Gestión Offline
 - **Descarga universal sin DRM (MP3 / M4A)**: Exportación con carátula en alta resolución y metadatos ID3/MP4 incrustados, compatible con VLC, auto/USB, Samsung Music, Poweramp y cualquier reproductor.
 - **Detección de duplicados**: Evita descargar o duplicar canciones ya presentes en la biblioteca o playlist.
 - **Playlists "Disponible sin conexión" (Auto-Offline)**: Interruptor por playlist que descarga automáticamente todas las canciones faltantes y mantiene descargadas las nuevas que se agreguen.
-- **Importación de playlists y álbumes por URL**: Soporte nativo para enlaces HTTPS de **Spotify**, **Deezer** y **YouTube** (emparejando pistas en catálogo HD).
+- **Importación de playlists y álbumes por URL y CSV/Texto (hasta 300 canciones)**: Soporte nativo para enlaces HTTPS de **Spotify**, **Deezer** y **YouTube**, además de pestaña **Archivo CSV / Texto** (Exportify/Spotify CSV o líneas `Artista - Canción`) sin límites por cuenta Free.
 - **Escaneo de música local e importación**: Sube archivos `.mp3`, `.m4a`, `.wav`, `.flac`, `.ogg` o escanea música del dispositivo (MediaStore en Android / carpeta local en PC).
 - **Reordenación, filtrado y búsqueda en colecciones**: Ordenar y filtrar dentro de Me Gusta, Descargas y Playlists, además de historial de búsquedas recientes.
 - **Sincronización Wi-Fi PC ↔ Android**: Transferencia directa de MP3 y metadatos entre el ordenador y el teléfono en la misma red local.
@@ -100,9 +103,8 @@ Documento vivo de referencia técnica y funcional de **DSoundPro**. Resume la ar
 - Protección contra **SSRF** mediante allowlists de dominios HTTPS en proxies y extractores de URL.
 - Prevención de **Path Traversal** en descargas, archivos locales y recursos estáticos.
 - Autenticación LAN por **token de sesión** (`SESSION_TOKEN`) y cabeceras HTTP de seguridad.
-- Conexiones SQLite persistentes + pool HTTP reutilizable (`httpx.AsyncClient` / `requests.Session`).
-- Sello de versión en arranque de Android para evitar recopiar assets en cada inicio.
-- Timeouts de API + `AbortController`, mapa de pistas acotado y actualizaciones quirúrgicas del DOM sin re-renderizados innecesarios.
+- Conexiones SQLite persistentes + pool HTTP reutilizable (`httpx.AsyncClient` / `requests.Session`), inserciones por lotes en 1 transacción (`add_tracks_to_playlist_batch`) y locks por canción en `resolve_stream` para deduplicar `yt-dlp`.
+- Calentamiento automático en segundo plano del caché LRU (`_schedule_audio_cache_warm`) compatible con peticiones `Range` parciales, importación diferida de `yt-dlp` en Android (`_get_yt_dlp`), Service Worker **Cache-First** para `/static/` y renderizado progresivo (`IntersectionObserver`) en listas largas (+60 pistas).
 
 ---
 

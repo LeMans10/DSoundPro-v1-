@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
+import io
 import json
 import re
 import time
@@ -12,6 +14,10 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+from .ytdlp_updater import activate_ytdlp_override
+
+activate_ytdlp_override()
 import yt_dlp
 
 from .database import Database
@@ -80,7 +86,22 @@ _YT_UNWANTED_VARIANTS = (
     "cover", "piano", "guitar", "karaoke", "instrumental", "8d", "slowed", "sped up",
     "nightcore", "remix", "live", "concert", "reaction", "tutorial", "sheets", "sheet music",
     "voiceover", "amv", "best part", "1 hour", "10 hours", "loop", "extended", "pitched",
+    "acoustic", "acustico", "unplugged", "demo", "stripped", "orchestral", "symphonic",
+    "synthesis", "ballad", "lofi", "lo fi", "reimagined", "alternate", "alternative",
+    "sessions", "bliss mix", "choir", "strings", "mashup",
 )
+_YT_STRONG_ALT_VARIANTS = (
+    "demo", "synthesis", "acoustic", "acustico", "unplugged", "orchestral", "symphonic",
+    "stripped", "piano", "ballad", "lofi", "lo fi", "reimagined", "bliss mix",
+    "karaoke", "instrumental", "cover", "live", "concert", "slowed", "sped up", "nightcore",
+)
+
+
+def _has_variant_term(norm_text: str, term: str) -> bool:
+    """Whole-word/phrase check on normalized lowercase text so e.g. 'live' never matches 'alive'."""
+    if not norm_text or not term:
+        return False
+    return f" {term} " in f" {norm_text} "
 _YT_VERSION_KEYWORDS = {
     "remix", "mix", "acoustic", "acustico", "live", "vivo", "unplugged", "demo",
     "instrumental", "karaoke", "slowed", "sped", "nightcore", "reverb", "vip",
@@ -128,6 +149,16 @@ def _norm_match_text(text: str) -> str:
     s = unicodedata.normalize("NFKD", (text or "").lower())
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
     return _YT_NON_ALNUM_RE.sub(" ", s).strip()
+
+
+def _clean_title_for_match(title: str) -> str:
+    s = _YT_PAREN_RE.sub(" ", title or "")
+    s = re.sub(r"\s*[-–—]\s*(?:remaster(?:ed)?|radio edit|single version|album version|explicit|clean|deluxe).*$", "", s, flags=re.I)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _match_tokens(text: str) -> set[str]:
+    return {t for t in _norm_match_text(text).split() if len(t) >= 2}
 
 
 def _extract_version_qualifiers(title: str, artist: str = "") -> tuple[list[str], list[str]]:
@@ -284,15 +315,15 @@ def score_youtube_candidate(
         if missing_q:
             score -= 7.5 * (len(missing_q) / len(required_qualifiers))
 
-    # 5. Penalize unwanted covers / piano / loops / AMVs unless explicitly requested
+    # 5. Penalize unwanted covers / demos / acoustic / orchestral / loops unless explicitly requested
     requested_context = f"{_norm_match_text(target_title)} {_norm_match_text(target_artist)}"
     candidate_context = f"{c_full_norm} {c_chan_norm}"
     collab_matched = bool(collab_tokens and any(w in cand_ctx_tokens for w in collab_tokens))
     for kw in _YT_UNWANTED_VARIANTS:
         if kw == "remix" and collab_matched:
             continue
-        if kw in candidate_context and kw not in requested_context:
-            score -= 3.5
+        if _has_variant_term(candidate_context, kw) and not _has_variant_term(requested_context, kw):
+            score -= 5.8 if kw in _YT_STRONG_ALT_VARIANTS else 3.8
 
     # 6. Prioritize pure Official Audio / Topic masters over Official Music Videos (which often contain SFX/skits)
     is_music_video = bool(_YT_MUSIC_VIDEO_RE.search(raw_cand_title))
@@ -368,7 +399,45 @@ def is_resolved_audio_mismatched(
             return True
         if censorship_filter and _YT_EXPLICIT_RE.search(resolved_title):
             return True
+        # Auto-heal cached unwanted alternate versions (Demo, Synthesis, Acoustic, Live, Cover, etc.)
+        req_norm = f"{_norm_match_text(target_title)} {_norm_match_text(track.get('artist') or '')}"
+        res_norm = _norm_match_text(resolved_title)
+        for kw in _YT_STRONG_ALT_VARIANTS:
+            if _has_variant_term(res_norm, kw) and not _has_variant_term(req_norm, kw):
+                return True
     return False
+
+
+def classify_youtube_version(title: str, channel: str = "") -> str:
+    """Return a clean human-readable Spanish version badge for a YouTube audio candidate."""
+    raw = title or ""
+    norm = _norm_match_text(raw)
+    chan_lower = (channel or "").lower()
+    if _has_variant_term(norm, "synthesis") or _has_variant_term(norm, "orchestral") or _has_variant_term(norm, "symphonic"):
+        return "Orquestal / Synthesis"
+    if _has_variant_term(norm, "acoustic") or _has_variant_term(norm, "acustico") or _has_variant_term(norm, "unplugged") or _has_variant_term(norm, "stripped"):
+        return "Acústica"
+    if _has_variant_term(norm, "demo"):
+        return "Demo"
+    if _has_variant_term(norm, "live") or _has_variant_term(norm, "concert"):
+        return "En vivo"
+    if _has_variant_term(norm, "remix") or _has_variant_term(norm, "bliss mix"):
+        return "Remix / Mix"
+    if _has_variant_term(norm, "piano") or _has_variant_term(norm, "cover"):
+        return "Piano / Cover"
+    if _has_variant_term(norm, "slowed") or _has_variant_term(norm, "sped up") or _has_variant_term(norm, "nightcore"):
+        return "Slowed / Sped Up"
+    if _has_variant_term(norm, "instrumental") or _has_variant_term(norm, "karaoke"):
+        return "Instrumental"
+    if _YT_CLEAN_RE.search(raw):
+        return "Versión Clean"
+    if _YT_MUSIC_VIDEO_RE.search(raw):
+        return "Video Oficial"
+    if chan_lower.endswith("- topic") or "official audio" in raw.lower() or "audio oficial" in raw.lower():
+        return "Audio Oficial"
+    if "remaster" in norm:
+        return "Estudio (Remastered)"
+    return "Audio / Estudio"
 
 
 def find_best_youtube_id_sync(track: dict[str, Any], censorship_filter: bool = False) -> str:
@@ -453,6 +522,7 @@ class MusicEngine:
         self.db = db
         # Cache of resolved direct stream URLs: track_id -> {url, mime, expires_at, youtube_id, headers}
         self._stream_cache: dict[str, dict[str, Any]] = {}
+        self._resolve_locks: dict[str, asyncio.Lock] = {}
         # Cache of home charts: {data, expires_at}
         self._home_cache: dict[str, Any] = {}
         self._http = httpx.AsyncClient(
@@ -603,6 +673,9 @@ class MusicEngine:
                 "mode": "youtube",
             }
 
+        if mode == "lyrics":
+            return await self._search_by_lyrics(q, limit=min(limit, 12))
+
         # Fast catalog search via Deezer (tracks + artists in parallel)
         dz_tracks_task = self._deezer_get("/search/track", {"q": q, "limit": limit})
         dz_artists_task = self._deezer_get("/search/artist", {"q": q, "limit": 8})
@@ -636,6 +709,75 @@ class MusicEngine:
             "artists": artists,
             "query": q,
             "mode": "catalog",
+        }
+
+    async def _search_by_lyrics(self, query: str, limit: int = 10) -> dict[str, Any]:
+        """Search songs matching a lyric snippet via LRCLIB and resolve metadata on Deezer/iTunes."""
+        try:
+            resp = await self._http.get(
+                "https://lrclib.net/api/search",
+                params={"q": query},
+                timeout=9.0,
+            )
+            items = resp.json() if resp.status_code == 200 else []
+        except Exception:
+            items = []
+
+        candidates: list[dict[str, str]] = []
+        seen_keys: set[str] = set()
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict):
+                continue
+            tn = str(it.get("trackName") or "").strip()
+            ta = str(it.get("artistName") or "").strip()
+            if not tn:
+                continue
+            key = f"{_norm_match_text(ta)}::{_norm_match_text(tn)}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            candidates.append({
+                "title": tn,
+                "artist": ta,
+                "album": str(it.get("albumName") or ""),
+                "duration": str(int(it.get("duration") or 0)),
+            })
+            if len(candidates) >= limit:
+                break
+
+        sem = asyncio.Semaphore(6)
+
+        async def _resolve_cand(c: dict[str, str]) -> dict[str, Any]:
+            q = f"{c['artist']} {c['title']}".strip()
+            async with sem:
+                try:
+                    dz = await self._deezer_get("/search/track", {"q": q, "limit": 2})
+                    if dz and dz.get("data"):
+                        return self._normalize_deezer_track(dz["data"][0])
+                except Exception:
+                    pass
+                return {
+                    "id": _make_track_id("lrc", q),
+                    "title": c["title"],
+                    "artist": c["artist"] or "Artista",
+                    "album": c["album"],
+                    "duration": int(c["duration"] or 0),
+                    "cover_url": "",
+                    "source": "online",
+                    "youtube_id": "",
+                    "preview_url": "",
+                }
+
+        resolved = await asyncio.gather(*[_resolve_cand(c) for c in candidates]) if candidates else []
+        tracks = list(resolved)
+        if not tracks:
+            fallback = await self._deezer_get("/search/track", {"q": query, "limit": 8})
+            tracks = [self._normalize_deezer_track(x) for x in ((fallback or {}).get("data") or [])]
+        return {
+            "tracks": self.db.enrich_tracks_with_flags(tracks),
+            "artists": [],
+            "query": query,
+            "mode": "lyrics",
         }
 
     async def get_home_feed(self) -> dict[str, Any]:
@@ -735,7 +877,19 @@ class MusicEngine:
         if cached and time.time() < cached["expires_at"]:
             return cached
 
-        youtube_id = (track.get("youtube_id") or "").strip()
+        lock = self._resolve_locks.setdefault(cache_key, asyncio.Lock())
+        async with lock:
+            cached = self._stream_cache.get(cache_key)
+            if cached and time.time() < cached["expires_at"]:
+                return cached
+            return await self._resolve_stream_locked(track, track_id, censorship_filter, cache_key)
+
+    async def _resolve_stream_locked(
+        self, track: dict[str, Any], track_id: str, censorship_filter: bool, cache_key: str
+    ) -> dict[str, Any]:
+        pinned = self.db.get_pinned_source(track_id)
+        is_pinned = bool(pinned and pinned.get("youtube_id"))
+        youtube_id = (pinned["youtube_id"] if is_pinned else (track.get("youtube_id") or "")).strip()
         if not youtube_id and track_id.startswith("yt_"):
             youtube_id = track_id[3:]
 
@@ -743,7 +897,7 @@ class MusicEngine:
             resolved: dict[str, Any] | None = None
             if youtube_id:
                 resolved = await asyncio.to_thread(self._resolve_yt_audio_sync, youtube_id, True)
-                if is_resolved_audio_mismatched(
+                if not is_pinned and is_resolved_audio_mismatched(
                     resolved.get("resolved_title", ""),
                     int(resolved.get("duration") or 0),
                     track,
@@ -896,7 +1050,7 @@ class MusicEngine:
             "tracks": self.db.enrich_tracks_with_flags(tracks),
         }
 
-    async def extract_youtube_playlist(self, url: str, limit: int = 60) -> dict[str, Any]:
+    async def extract_youtube_playlist(self, url: str, limit: int = 300) -> dict[str, Any]:
         """Extract tracks from a public YouTube/YouTube Music playlist URL."""
         clean_url = (url or "").strip()
         if not is_safe_youtube_url(clean_url):
@@ -951,31 +1105,48 @@ class MusicEngine:
 
         return await asyncio.to_thread(_run)
 
-    async def extract_playlist_from_url(self, url: str, limit: int = 60) -> dict[str, Any]:
-        """Extract tracks from a public YouTube, Deezer, or Spotify playlist/album URL."""
+    async def extract_playlist_from_url(self, url: str, limit: int = 300) -> dict[str, Any]:
+        """Extract up to `limit` tracks from a public YouTube, Deezer, or Spotify playlist/album URL."""
         raw = (url or "").strip()
         lower = raw.lower()
+        limit = max(1, min(int(limit or 300), 300))
 
-        # 1. Deezer playlist / album (direct public JSON API)
+        # 1. Deezer playlist / album (direct public JSON API with pagination up to 300)
         if "deezer.com" in lower or "deezer.page.link" in lower:
             resolved_url = raw
             if "deezer.page.link" in lower:
                 try:
-                    r = await self.client.get(raw, follow_redirects=True)
+                    r = await self._http.get(raw, follow_redirects=True, timeout=10.0)
                     resolved_url = str(r.url)
                 except Exception:
                     pass
             m_pl = re.search(r"/playlist/(\d+)", resolved_url)
             m_al = re.search(r"/album/(\d+)", resolved_url)
             if m_pl:
-                data = await self._deezer_get(f"/playlist/{m_pl.group(1)}", {"limit": limit})
+                pl_id = m_pl.group(1)
+                data = await self._deezer_get(f"/playlist/{pl_id}")
                 if not data or data.get("error"):
                     raise RuntimeError("No se pudo leer esa playlist pública de Deezer.")
-                items = ((data.get("tracks") or {}).get("data") or [])[:limit]
+                items: list[dict[str, Any]] = []
+                offset = 0
+                while len(items) < limit:
+                    page = await self._deezer_get(
+                        f"/playlist/{pl_id}/tracks",
+                        {"index": offset, "limit": min(100, limit - len(items))},
+                    )
+                    batch = (page or {}).get("data") or []
+                    if not batch:
+                        break
+                    items.extend(x for x in batch if isinstance(x, dict))
+                    offset += len(batch)
+                    if len(batch) < 100 or not (page or {}).get("next"):
+                        break
+                if not items:
+                    items = [x for x in ((data.get("tracks") or {}).get("data") or []) if isinstance(x, dict)]
                 return {
                     "title": str(data.get("title") or "Playlist de Deezer"),
                     "source": "Deezer",
-                    "tracks": [self._normalize_deezer_track(x) for x in items if isinstance(x, dict)],
+                    "tracks": [self._normalize_deezer_track(x) for x in items[:limit]],
                 }
             if m_al:
                 data = await self._deezer_get(f"/album/{m_al.group(1)}")
@@ -997,14 +1168,14 @@ class MusicEngine:
                 return {"title": alb_title, "source": "Deezer", "tracks": out}
             raise RuntimeError("Enlace de Deezer no reconocido (usa una playlist o álbum público).")
 
-        # 2. Spotify public playlist / album via embed JSON + catalog match
+        # 2. Spotify public playlist / album via embed JSON (+ optional pagination up to 300) + parallel catalog match
         if "spotify.com" in lower:
             m_sp = re.search(r"/(playlist|album)/([A-Za-z0-9]+)", raw)
             if not m_sp:
                 raise RuntimeError("Usa un enlace público de playlist o álbum de Spotify.")
             kind, sp_id = m_sp.group(1), m_sp.group(2)
             embed_url = f"https://open.spotify.com/embed/{kind}/{sp_id}"
-            resp = await self.client.get(embed_url, headers={"User-Agent": USER_AGENT})
+            resp = await self._http.get(embed_url, headers={"User-Agent": USER_AGENT}, timeout=15.0)
             if resp.status_code != 200:
                 raise RuntimeError("Spotify no devolvió la playlist (verifica que sea pública).")
             html = resp.text
@@ -1012,44 +1183,95 @@ class MusicEngine:
             if not m_nd:
                 raise RuntimeError("No se pudieron leer las pistas desde Spotify.")
             payload = json.loads(m_nd.group(1))
-            entity = (
-                (((payload.get("props") or {}).get("pageProps") or {}).get("state") or {})
-                .get("data", {})
-                .get("entity", {})
-            )
+            state_obj = ((payload.get("props") or {}).get("pageProps") or {}).get("state") or {}
+            entity = ((state_obj.get("data") or {}).get("entity")) or {}
             pl_title = str(entity.get("name") or entity.get("title") or f"Spotify {kind.title()}")
-            raw_list = (entity.get("trackList") or [])[:limit]
-            if not raw_list:
+            cover_sources = ((entity.get("coverArt") or {}).get("sources")) or []
+            pl_cover = str(cover_sources[0].get("url") or "") if cover_sources and isinstance(cover_sources[0], dict) else ""
+
+            raw_items: list[dict[str, Any]] = []
+            for it in (entity.get("trackList") or [])[:limit]:
+                if not isinstance(it, dict):
+                    continue
+                t_name = re.sub(r"\s+", " ", str(it.get("title") or "")).strip()
+                t_art = re.sub(r"\s+", " ", str(it.get("subtitle") or "")).strip()
+                uri = str(it.get("uri") or "")
+                m_tid = re.search(r"track[:/]([A-Za-z0-9]+)", uri)
+                sp_tid = m_tid.group(1) if m_tid else ""
+                if t_name:
+                    raw_items.append({
+                        "title": t_name,
+                        "artist": t_art,
+                        "duration": int((it.get("duration") or 0) // 1000),
+                        "cover_url": pl_cover if kind == "album" else "",
+                        "spotify_track_id": sp_tid,
+                    })
+
+            # Attempt to fetch additional pages (>100 up to limit) via Spotify Web API if anonymous token is accepted
+            if kind == "playlist" and len(raw_items) >= 100 and len(raw_items) < limit:
+                tok = (((state_obj.get("settings") or {}).get("session")) or {}).get("accessToken")
+                if tok:
+                    offset = len(raw_items)
+                    while len(raw_items) < limit:
+                        try:
+                            r_more = await self._http.get(
+                                f"https://api.spotify.com/v1/playlists/{sp_id}/tracks",
+                                params={
+                                    "offset": offset,
+                                    "limit": min(100, limit - len(raw_items)),
+                                    "fields": "items(track(id,name,duration_ms,artists(name),album(images)))",
+                                },
+                                headers={"Authorization": f"Bearer {tok}", "User-Agent": USER_AGENT},
+                                timeout=8.0,
+                            )
+                            if r_more.status_code != 200:
+                                break
+                            batch = (r_more.json() or {}).get("items") or []
+                            if not batch:
+                                break
+                            for row in batch:
+                                tr = (row or {}).get("track") or {}
+                                tn = re.sub(r"\s+", " ", str(tr.get("name") or "")).strip()
+                                if not tn:
+                                    continue
+                                arts = ", ".join(
+                                    str(a.get("name") or "").strip()
+                                    for a in (tr.get("artists") or [])
+                                    if isinstance(a, dict) and a.get("name")
+                                )
+                                imgs = ((tr.get("album") or {}).get("images")) or []
+                                cov = str(imgs[0].get("url") or "") if imgs and isinstance(imgs[0], dict) else ""
+                                raw_items.append({
+                                    "title": tn,
+                                    "artist": arts,
+                                    "duration": int((tr.get("duration_ms") or 0) // 1000),
+                                    "cover_url": cov,
+                                    "spotify_track_id": str(tr.get("id") or ""),
+                                })
+                            offset += len(batch)
+                            if len(batch) < 100:
+                                break
+                        except Exception:
+                            break
+
+            if not raw_items:
                 raise RuntimeError("La playlist de Spotify está vacía o es privada.")
 
-            sem = asyncio.Semaphore(6)
+            sem = asyncio.Semaphore(4)
 
-            async def _match_sp_item(item: dict[str, Any]) -> dict[str, Any] | None:
-                t_name = str(item.get("title") or "").strip()
-                t_art = str(item.get("subtitle") or "").strip()
-                if not t_name:
-                    return None
-                q = f"{t_art} {t_name}".strip()
+            async def _match_sp_item(item: dict[str, Any]) -> dict[str, Any]:
                 async with sem:
-                    dz = await self._deezer_get("/search/track", {"q": q, "limit": 3})
-                    if dz and dz.get("data"):
-                        return self._normalize_deezer_track(dz["data"][0])
-                    it = await self._itunes_search(q, limit=2)
-                    if it:
-                        return it[0]
-                    return {
-                        "id": _make_track_id("sp", f"{t_art}-{t_name}"),
-                        "title": t_name,
-                        "artist": t_art or "Artista",
-                        "album": pl_title,
-                        "duration": int((item.get("duration") or 0) // 1000),
-                        "cover_url": "",
-                        "source": "online",
-                        "youtube_id": "",
-                        "preview_url": "",
-                    }
+                    return await self._match_imported_track(
+                        title=item["title"],
+                        artist=item["artist"],
+                        album=pl_title,
+                        duration=int(item.get("duration") or 0),
+                        fallback_cover=item.get("cover_url") or (pl_cover if kind == "album" else ""),
+                        spotify_track_id=item.get("spotify_track_id") or "",
+                        id_prefix="sp",
+                    )
 
-            matched = await asyncio.gather(*[_match_sp_item(it) for it in raw_list if isinstance(it, dict)])
+            matched = await asyncio.gather(*[_match_sp_item(it) for it in raw_items[:limit]])
             tracks = [t for t in matched if t]
             return {"title": pl_title, "source": "Spotify", "tracks": tracks}
 
@@ -1057,6 +1279,346 @@ class MusicEngine:
         extracted = await self.extract_youtube_playlist(raw, limit=limit)
         extracted["source"] = "YouTube"
         return extracted
+
+    async def find_track_versions(self, track: dict[str, Any], limit: int = 14) -> dict[str, Any]:
+        """Find studio, official audio, video, acoustic, live, demo, and remix versions for a track."""
+        artist = (track.get("artist") or "").strip()
+        title = (track.get("title") or "").strip()
+        expected_dur = int(track.get("duration") or 0)
+        clean_title = _YT_PAREN_RE.sub("", title).strip() or title
+        censorship_filter = bool(self.db.get_settings().get("censorship_filter", False))
+        track_id = str(track.get("id") or "")
+        pinned = self.db.get_pinned_source(track_id) if track_id else None
+        saved_db = self.db.get_track(track_id) if track_id else None
+        active_yt = (
+            (pinned or {}).get("youtube_id")
+            or (saved_db or {}).get("youtube_id")
+            or track.get("youtube_id")
+            or (track_id[3:] if track_id.startswith("yt_") else "")
+        )
+
+        def _search_sync() -> list[dict[str, Any]]:
+            flat_opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
+            seen: set[str] = set()
+            items: list[dict[str, Any]] = []
+            queries = [
+                (f'{artist} "{clean_title}" official audio', 6),
+                (f"{artist} - {clean_title}", 6),
+                (f"{artist} {clean_title} acoustic OR live OR remix", 5),
+            ]
+            with yt_dlp.YoutubeDL(flat_opts) as ydl:
+                for q, cnt in queries:
+                    try:
+                        info = ydl.extract_info(f"ytsearch{cnt}:{q.strip()}", download=False)
+                        for e in (info or {}).get("entries") or []:
+                            if not e or not e.get("id"):
+                                continue
+                            vid = str(e["id"])
+                            if vid in seen:
+                                continue
+                            dur = int(e.get("duration") or 0)
+                            if dur > 0 and (dur < 30 or dur > 1200):
+                                continue
+                            seen.add(vid)
+                            ctitle = str(e.get("title") or "Sin título").strip()
+                            cchan = str(e.get("channel") or e.get("uploader") or "YouTube").strip()
+                            sc = score_youtube_candidate(
+                                e, title, artist, expected_dur, censorship_filter=censorship_filter
+                            )
+                            badge = classify_youtube_version(ctitle, cchan)
+                            items.append({
+                                "youtube_id": vid,
+                                "title": ctitle,
+                                "channel": cchan,
+                                "duration": dur,
+                                "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                                "badge": badge,
+                                "score": sc,
+                                "is_active": vid == active_yt,
+                            })
+                    except Exception:
+                        pass
+            items.sort(key=lambda x: (1 if x["is_active"] else 0, x["score"]), reverse=True)
+            return items[:limit]
+
+        versions = await asyncio.to_thread(_search_sync)
+        return {
+            "track_id": track_id,
+            "active_youtube_id": active_yt,
+            "is_pinned": bool(pinned),
+            "versions": versions,
+        }
+
+    async def extract_playlist_from_csv(
+        self,
+        content: str,
+        fallback_title: str = "Playlist CSV",
+        limit: int = 300,
+    ) -> dict[str, Any]:
+        """Parse Exportify/Spotify CSV, generic CSV, or plain text (Artist - Song) up to 300 tracks."""
+        text = (content or "").lstrip("\ufeff").strip()
+        if not text:
+            raise ValueError("El archivo o texto está vacío.")
+        limit = max(1, min(int(limit or 300), 300))
+
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if not lines:
+            raise ValueError("No se encontraron canciones en el contenido.")
+
+        raw_items: list[dict[str, Any]] = []
+
+        # Detect delimiter & header row for CSV (Exportify / TuneMyMusic / Soundiiz / custom)
+        first_line = lines[0]
+        delim = ","
+        for candidate_d in (",", ";", "\t"):
+            if first_line.count(candidate_d) > first_line.count(delim):
+                delim = candidate_d
+
+        def _norm_col(name: str) -> str:
+            return re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
+
+        title_keys = {"track name", "title", "titulo", "cancion", "song", "song name", "name", "track"}
+        artist_keys = {"artist name s", "artist name", "artists", "artist", "artista", "artistas", "channel"}
+        album_keys = {"album name", "album"}
+        dur_ms_keys = {"duration ms", "track duration ms"}
+        dur_s_keys = {"duration", "duracion", "length"}
+
+        parsed_as_csv = False
+        if delim in first_line:
+            try:
+                reader = csv.DictReader(io.StringIO(text), delimiter=delim)
+                fieldnames = reader.fieldnames or []
+                col_map = {_norm_col(f): f for f in fieldnames if f}
+                t_col = next((col_map[k] for k in title_keys if k in col_map), None)
+                a_col = next((col_map[k] for k in artist_keys if k in col_map), None)
+                al_col = next((col_map[k] for k in album_keys if k in col_map), None)
+                dms_col = next((col_map[k] for k in dur_ms_keys if k in col_map), None)
+                ds_col = next((col_map[k] for k in dur_s_keys if k in col_map), None)
+                if t_col:
+                    parsed_as_csv = True
+                    for row in reader:
+                        if len(raw_items) >= limit:
+                            break
+                        tn = re.sub(r"\s+", " ", str(row.get(t_col) or "")).strip()
+                        if not tn:
+                            continue
+                        ta = re.sub(r"\s+", " ", str(row.get(a_col) or "")).strip() if a_col else ""
+                        ta = ta.replace(";", ", ")
+                        al = re.sub(r"\s+", " ", str(row.get(al_col) or "")).strip() if al_col else ""
+                        dur = 0
+                        if dms_col and row.get(dms_col):
+                            try:
+                                dur = int(float(str(row[dms_col]).strip()) // 1000)
+                            except Exception:
+                                dur = 0
+                        elif ds_col and row.get(ds_col):
+                            raw_d = str(row[ds_col]).strip()
+                            if ":" in raw_d:
+                                parts = raw_d.split(":")
+                                try:
+                                    dur = int(parts[0]) * 60 + int(parts[1])
+                                except Exception:
+                                    dur = 0
+                            else:
+                                try:
+                                    dv = int(float(raw_d))
+                                    dur = dv // 1000 if dv > 3600 else dv
+                                except Exception:
+                                    dur = 0
+                        raw_items.append({"title": tn, "artist": ta, "album": al, "duration": dur})
+            except Exception:
+                parsed_as_csv = False
+
+        if not parsed_as_csv:
+            for ln in lines[:limit]:
+                clean = re.sub(r"^\s*\d+[\.\)\-]\s*", "", ln).strip()
+                if not clean:
+                    continue
+                if " - " in clean:
+                    art, tit = [p.strip() for p in clean.split(" - ", 1)]
+                    raw_items.append({"title": tit, "artist": art, "album": "", "duration": 0})
+                elif " — " in clean:
+                    art, tit = [p.strip() for p in clean.split(" — ", 1)]
+                    raw_items.append({"title": tit, "artist": art, "album": "", "duration": 0})
+                else:
+                    raw_items.append({"title": clean, "artist": "", "album": "", "duration": 0})
+
+        if not raw_items:
+            raise ValueError("No se reconocieron canciones válidas en el CSV/texto.")
+
+        sem = asyncio.Semaphore(4)
+
+        async def _match_item(item: dict[str, Any]) -> dict[str, Any]:
+            async with sem:
+                return await self._match_imported_track(
+                    title=item["title"],
+                    artist=item["artist"],
+                    album=item.get("album") or fallback_title,
+                    duration=int(item.get("duration") or 0),
+                    fallback_cover="",
+                    spotify_track_id="",
+                    id_prefix="csv",
+                )
+
+        tracks = await asyncio.gather(*[_match_item(it) for it in raw_items[:limit]])
+        return {"title": fallback_title, "source": "CSV", "tracks": list(tracks)}
+
+    @staticmethod
+    def _score_catalog_match(
+        cand: dict[str, Any],
+        target_title: str,
+        target_artist: str,
+        target_duration: int = 0,
+    ) -> float:
+        """Score how accurately a Deezer/iTunes candidate matches an imported Spotify/CSV track."""
+        c_title_raw = str(cand.get("title") or "")
+        c_art_raw = str(cand.get("artist") or "")
+        t_clean = _clean_title_for_match(target_title)
+        c_clean = _clean_title_for_match(c_title_raw)
+        t_norm = _norm_match_text(t_clean or target_title)
+        c_norm = _norm_match_text(c_clean or c_title_raw)
+        if not t_norm or not c_norm:
+            return -100.0
+
+        t_tokens = _match_tokens(t_clean or target_title)
+        c_tokens = _match_tokens(c_clean or c_title_raw)
+        title_overlap = len(t_tokens & c_tokens) / max(1, len(t_tokens)) if t_tokens else (1.0 if t_norm == c_norm else 0.0)
+        if t_norm != c_norm and t_norm not in c_norm and title_overlap < 0.5:
+            return -100.0
+
+        primary_art = re.split(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b)\s*", target_artist or "", flags=re.I)[0].strip()
+        a_norm = _norm_match_text(primary_art)
+        ca_norm = _norm_match_text(c_art_raw)
+        a_tokens = _match_tokens(primary_art)
+        ca_tokens = _match_tokens(c_art_raw)
+        art_overlap = len(a_tokens & ca_tokens) / max(1, len(a_tokens)) if a_tokens else 1.0
+        if a_norm and ca_norm:
+            if a_norm not in ca_norm and ca_norm not in a_norm and art_overlap < 0.5:
+                return -100.0
+
+        score = 0.0
+        if t_norm == c_norm:
+            score += 45.0
+        elif t_norm in c_norm:
+            score += 32.0
+        else:
+            score += title_overlap * 32.0
+
+        if a_norm:
+            if a_norm == ca_norm or a_norm in ca_norm:
+                score += 35.0
+            else:
+                score += art_overlap * 30.0
+        else:
+            score += 15.0
+
+        # Penalize unwanted cover/karaoke/tribute/remix versions unless requested in target_title
+        t_low = (target_title or "").lower()
+        c_low = f"{c_title_raw} {c_art_raw} {cand.get('album') or ''}".lower()
+        for bad in ("karaoke", "tribute", "8-bit", "lullaby", "ringtone", "instrumental", "cover version", "made famous", "slowed", "reverb", "sped up"):
+            if bad in c_low and bad not in t_low:
+                score -= 55.0
+        for var in ("remix", "live", "acoustic", "acústico"):
+            if var in c_low and var not in t_low:
+                score -= 18.0
+
+        if cand.get("cover_url"):
+            score += 15.0
+        c_dur = int(cand.get("duration") or 0)
+        if target_duration > 0 and c_dur > 0:
+            diff = abs(c_dur - target_duration)
+            if diff <= 8:
+                score += 12.0
+            elif diff > 45:
+                score -= 22.0
+        return score
+
+    async def _fetch_spotify_oembed_cover(self, spotify_track_id: str) -> str:
+        if not spotify_track_id:
+            return ""
+        try:
+            r = await self._http.get(
+                "https://open.spotify.com/oembed",
+                params={"url": f"https://open.spotify.com/track/{spotify_track_id}"},
+                headers={"User-Agent": USER_AGENT},
+                timeout=6.0,
+            )
+            if r.status_code == 200:
+                return str((r.json() or {}).get("thumbnail_url") or "")
+        except Exception:
+            pass
+        return ""
+
+    async def _match_imported_track(
+        self,
+        title: str,
+        artist: str,
+        album: str,
+        duration: int,
+        fallback_cover: str,
+        spotify_track_id: str,
+        id_prefix: str = "sp",
+    ) -> dict[str, Any]:
+        primary_art = re.split(r"\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b)\s*", artist or "", flags=re.I)[0].strip()
+        clean_title = _clean_title_for_match(title) or title
+
+        async def _dz_search_with_retry(q_str: str) -> list[dict[str, Any]]:
+            for attempt in range(2):
+                try:
+                    dz = await self._deezer_get("/search/track", {"q": q_str, "limit": 6})
+                    if isinstance(dz, dict) and (dz.get("error") or {}).get("code") == 4:
+                        if attempt == 0:
+                            await asyncio.sleep(0.55)
+                            continue
+                        return []
+                    if dz and dz.get("data"):
+                        return [self._normalize_deezer_track(x) for x in dz["data"]]
+                    return []
+                except Exception:
+                    return []
+            return []
+
+        best: dict[str, Any] | None = None
+        best_score = -100.0
+
+        def _consider(cands: list[dict[str, Any]]) -> None:
+            nonlocal best, best_score
+            for c in cands:
+                sc = self._score_catalog_match(c, title, artist, duration)
+                if sc > best_score:
+                    best_score = sc
+                    best = c
+
+        if primary_art:
+            _consider(await _dz_search_with_retry(f'artist:"{primary_art}" track:"{clean_title}"'))
+        if best_score < 65.0:
+            _consider(await _dz_search_with_retry(f"{primary_art} {clean_title}".strip()))
+        if best_score < 65.0:
+            try:
+                it_cands = await self._itunes_search(f"{primary_art} {clean_title}".strip(), limit=6)
+                _consider(it_cands)
+            except Exception:
+                pass
+
+        if best is not None and best_score >= 45.0:
+            if not best.get("cover_url"):
+                cov = fallback_cover or await self._fetch_spotify_oembed_cover(spotify_track_id)
+                if cov:
+                    best["cover_url"] = cov
+            return best
+
+        cov = fallback_cover or await self._fetch_spotify_oembed_cover(spotify_track_id)
+        return {
+            "id": _make_track_id(id_prefix, f"{artist}-{title}"),
+            "title": title,
+            "artist": artist or "Artista",
+            "album": album,
+            "duration": int(duration or 0),
+            "cover_url": cov,
+            "source": "online",
+            "youtube_id": "",
+            "preview_url": "",
+        }
 
     def invalidate_stream_cache(self, track_id: str) -> None:
         tid = str(track_id or "")

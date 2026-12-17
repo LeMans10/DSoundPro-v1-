@@ -174,9 +174,9 @@ def ensure_keystore(java_home: Path) -> None:
 
 
 def compute_date_version() -> tuple[str, int]:
-    """Return (Vdd.mm.yy, yymmdd_int) for Android versionName and monotonic versionCode."""
+    """Return (Vyyyy.mm.dd, yymmdd_int) for Android versionName and monotonic versionCode."""
     now = datetime.now()
-    return f"V{now.strftime('%d.%m.%y')}", int(now.strftime("%y%m%d"))
+    return f"V{now.strftime('%Y.%m.%d')}", int(now.strftime("%y%m%d"))
 
 
 def sync_android_version(version_tag: str, version_code: int) -> None:

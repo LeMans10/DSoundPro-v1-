@@ -1,5 +1,5 @@
 ============================================================
-          DSoundPro V11.12.26 — Tu Música Sin Límites
+          DSoundPro V2026.12.15 — Tu Música Sin Límites
 ============================================================
 
 ¡Hola! Gracias por probar DSoundPro.
@@ -43,4 +43,4 @@ puedes verificar su huella SHA-256 en PowerShell con:
     Get-FileHash DSoundPro.exe -Algorithm SHA256
 
 SHA-256 esperado de DSoundPro.exe:
-0573f58b2d1a319c637eeb82685a42d0acc0a378d7211b348e9027a6c117354a
+1e5aaf420fced8003492da721860747a1101acc94303005391b7fd95e88b86d8

@@ -131,6 +131,68 @@ def _clear_audio_cache() -> dict[str, Any]:
                 pass
     return {"removed": removed, **_audio_cache_stats()}
 
+
+def _evict_audio_cache_for_track(track_id: str) -> None:
+    """Delete cached audio files (censored & uncensored) for a track when its source changes."""
+    for cf in (False, True):
+        p = _audio_cache_path(track_id, cf)
+        try:
+            p.unlink(missing_ok=True)
+            p.with_suffix(".part").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+_AUDIO_CACHE_WARMING: set[str] = set()
+
+
+def _schedule_audio_cache_warm(
+    track_id: str,
+    resolved: dict[str, Any],
+    censorship_filter: bool,
+    cache_limit_mb: int,
+) -> None:
+    """Warm LRU audio cache in background when Range requests prevent streaming-tee caching."""
+    url = (resolved or {}).get("url") or ""
+    if cache_limit_mb <= 0 or not url or not is_safe_external_url(url):
+        return
+    cache_file = _audio_cache_path(track_id, censorship_filter)
+    warm_key = f"{track_id}:{int(censorship_filter)}"
+    if cache_file.is_file() or warm_key in _AUDIO_CACHE_WARMING:
+        return
+    _AUDIO_CACHE_WARMING.add(warm_key)
+
+    async def _warm() -> None:
+        part_path = cache_file.with_suffix(f".warm_{secrets.token_hex(4)}.part")
+        try:
+            AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            client = _get_stream_http_client()
+            hdrs = dict(resolved.get("headers") or {})
+            async with client.stream("GET", url, headers=hdrs) as resp:
+                if resp.status_code >= 400:
+                    return
+                expected = int(resp.headers.get("content-length") or 0)
+                written = 0
+                with open(part_path, "wb") as fh:
+                    async for chunk in resp.aiter_bytes(chunk_size=65536):
+                        if chunk:
+                            fh.write(chunk)
+                            written += len(chunk)
+                if written > 16384 and (expected == 0 or written >= expected):
+                    if not cache_file.is_file():
+                        part_path.replace(cache_file)
+                        _enforce_audio_cache_lru(cache_limit_mb)
+        except Exception:
+            pass
+        finally:
+            part_path.unlink(missing_ok=True)
+            _AUDIO_CACHE_WARMING.discard(warm_key)
+
+    try:
+        asyncio.create_task(_warm())
+    except RuntimeError:
+        _AUDIO_CACHE_WARMING.discard(warm_key)
+
 db = Database()
 engine = MusicEngine(db)
 radio = RadioEngine(engine, db)
@@ -152,6 +214,17 @@ def _get_stream_http_client() -> httpx.AsyncClient:
     return _stream_http_client
 
 
+from .ytdlp_updater import (
+    activate_ytdlp_override,
+    check_ytdlp_update,
+    rollback_ytdlp_override,
+    schedule_background_auto_update,
+    update_ytdlp_now,
+)
+
+activate_ytdlp_override()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _stream_http_client
@@ -164,6 +237,7 @@ async def lifespan(_app: FastAPI):
         install_id=str(st.get("telemetry_install_id") or ""),
     )
     _get_stream_http_client()
+    schedule_background_auto_update(db, on_updated=lambda _res: engine._stream_cache.clear())
     yield
     if _stream_http_client is not None and not _stream_http_client.is_closed:
         await _stream_http_client.aclose()
@@ -265,6 +339,7 @@ class SettingsUpdate(BaseModel):
     eq_preset: str | None = None
     eq_gains: list[float] | None = None
     custom_eq_presets: dict[str, list[float]] | None = None
+    audio_effects: dict[str, Any] | None = None
     crossfade: bool | None = None
     normalize_volume: bool | None = None
     censorship_filter: bool | None = None
@@ -272,11 +347,40 @@ class SettingsUpdate(BaseModel):
     audio_output_id: str | None = None
     audio_output_label: str | None = None
     autoplay_radio: bool | None = None
+    auto_update_ytdlp: bool | None = None
+    local_music_folders: list[str] | None = None
+    local_music_folders_configured: bool | None = None
     theme_color: str | None = None
     dynamic_ambient: bool | None = None
     telemetry_enabled: bool | None = None
     telemetry_notice_seen: bool | None = None
     telemetry_dsn: str | None = None
+
+
+class PlaylistImportCsvRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=2_000_000)
+    filename: str = ""
+    name: str = ""
+
+
+class TrackVersionsRequest(BaseModel):
+    track: TrackPayload
+
+
+class TrackSelectSourceRequest(BaseModel):
+    track: TrackPayload
+    youtube_id: str = Field(..., min_length=6, max_length=24)
+    resolved_title: str = ""
+
+
+class PlaylistBatchTracksRequest(BaseModel):
+    tracks: list[TrackPayload] = Field(..., min_length=1, max_length=300)
+
+
+class TrackMetadataUpdateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    artist: str = Field(..., min_length=1, max_length=160)
+    album: str = Field("", max_length=160)
 
 
 class RadioRequest(BaseModel):
@@ -475,9 +579,14 @@ async def api_radio(payload: RadioRequest) -> dict[str, Any]:
 
 
 @app.get("/api/for-you")
-async def api_for_you(limit: int = Query(12, ge=4, le=24)) -> dict[str, Any]:
+async def api_for_you(
+    limit: int = Query(12, ge=4, le=24),
+    refresh: bool = Query(False),
+    exclude: str = Query(""),
+) -> dict[str, Any]:
     """Generate personalized 'Recomendado para ti' tracks from the active profile's tastes."""
-    return await radio.generate_for_you(limit=limit)
+    excl_ids = {x.strip() for x in (exclude or "").split(",") if x.strip()}
+    return await radio.generate_for_you(limit=limit, refresh=refresh, exclude_ids=excl_ids)
 
 
 @app.post("/api/tracks/feedback")
@@ -530,13 +639,20 @@ async def api_album(album_id: str) -> dict[str, Any]:
 
 @app.post("/api/tracks/prefetch")
 async def api_prefetch_track(track: TrackPayload) -> dict[str, Any]:
-    """Ensure track exists in DB and pre-resolve its YouTube audio stream in the background."""
+    """Ensure track exists in DB, pre-resolve stream URL, and warm LRU audio cache."""
     saved = db.upsert_track(track.model_dump())
     lp = saved.get("local_path") or ""
     if not (lp and Path(lp).is_file()):
         async def _bg() -> None:
             try:
-                await engine.resolve_stream(saved)
+                resolved = await engine.resolve_stream(saved)
+                st_now = db.get_settings()
+                _schedule_audio_cache_warm(
+                    saved["id"],
+                    resolved,
+                    bool(st_now.get("censorship_filter", False)),
+                    int(st_now.get("audio_cache_mb", 300) or 0),
+                )
             except Exception:
                 pass
         asyncio.create_task(_bg())
@@ -691,6 +807,9 @@ async def api_stream_track(track_id: str, request: Request, retry: int = Query(0
                 should_cache = True
                 expected_total_bytes = int(m_cr.group(2))
 
+    if not should_cache and cache_limit_mb > 0 and not cache_file.is_file():
+        _schedule_audio_cache_warm(track_id, resolved, censorship_filter, cache_limit_mb)
+
     async def _body_iter():
         part_path = cache_file.with_suffix(".part") if should_cache else None
         fh = None
@@ -773,6 +892,7 @@ async def api_list_downloads() -> dict[str, Any]:
         "tracks": db.get_downloaded_tracks(),
         "jobs": downloader.get_all_jobs(),
         "downloads_dir": str(DOWNLOADS_DIR),
+        "device_id": _get_device_id(),
     }
 
 
@@ -781,6 +901,26 @@ async def api_download_status(track_id: str) -> dict[str, Any]:
     job = downloader.get_job(track_id)
     track = db.get_track(track_id)
     return {"job": job, "track": track}
+
+
+@app.delete("/api/downloads/job/{track_id}")
+async def api_dismiss_download_job(track_id: str) -> dict[str, Any]:
+    removed = downloader.dismiss_job(track_id)
+    return {"dismissed": removed, "jobs": downloader.get_all_jobs()}
+
+
+@app.post("/api/downloads/retry/{track_id}")
+async def api_retry_download_job(track_id: str) -> dict[str, Any]:
+    track = db.get_track(track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Canción no encontrada.")
+    old_job = downloader.get_job(track_id) or {}
+    st = db.get_settings()
+    fmt = old_job.get("format") or st.get("download_format", "mp3")
+    br = old_job.get("bitrate") or st.get("download_bitrate", "320")
+    downloader.dismiss_job(track_id)
+    job = await downloader.enqueue_download(track, fmt=fmt, bitrate=br)
+    return {"job": job}
 
 
 @app.get("/api/downloads/{track_id}/file")
@@ -889,13 +1029,95 @@ async def api_upload_local_audio(files: list[UploadFile] = File(...)) -> dict[st
     return {"imported": imported, "count": len(imported)}
 
 
+def _extract_embedded_cover(file_path: Path) -> bytes | None:
+    """Extract embedded cover art bytes from MP3 (APIC), M4A (covr), or FLAC/OGG audio files."""
+    try:
+        audio = MutagenFile(str(file_path))
+        if audio is not None:
+            tags = getattr(audio, "tags", None)
+            if tags:
+                for key in list(tags.keys()):
+                    if str(key).startswith("APIC"):
+                        data = getattr(tags[key], "data", None)
+                        if data:
+                            return bytes(data)
+                if "covr" in tags and tags["covr"]:
+                    return bytes(tags["covr"][0])
+                if "metadata_block_picture" in tags and tags["metadata_block_picture"]:
+                    import base64
+                    from mutagen.flac import Picture
+
+                    raw_pic = base64.b64decode(tags["metadata_block_picture"][0])
+                    return bytes(Picture(raw_pic).data)
+            if hasattr(audio, "pictures") and audio.pictures:
+                data = getattr(audio.pictures[0], "data", None)
+                if data:
+                    return bytes(data)
+    except Exception:
+        pass
+    # Fallback: read ID3 header directly (handles MP3s where MPEG frame sync fails)
+    try:
+        from mutagen.id3 import ID3
+
+        id3 = ID3(str(file_path))
+        for key in list(id3.keys()):
+            if str(key).startswith("APIC"):
+                data = getattr(id3[key], "data", None)
+                if data:
+                    return bytes(data)
+    except Exception:
+        return None
+    return None
+
+
+def _ensure_local_track_cover(track: dict[str, Any] | None) -> Path | None:
+    """Return cached local cover path for a track, extracting embedded MP3/M4A art on demand."""
+    if not track or not track.get("id"):
+        return None
+    safe_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(track["id"]))
+    cover_file = COVERS_DIR / f"{safe_id}.jpg"
+    if is_path_within(cover_file, (COVERS_DIR,)) and cover_file.is_file() and cover_file.stat().st_size > 100:
+        return cover_file
+
+    # Also check legacy cover_url pointing to /api/covers/<file>
+    raw_cov = str(track.get("cover_url") or "")
+    if raw_cov.startswith("/api/covers/"):
+        legacy = COVERS_DIR / Path(raw_cov[len("/api/covers/"):]).name
+        if is_path_within(legacy, (COVERS_DIR,)) and legacy.is_file() and legacy.stat().st_size > 100:
+            return legacy
+
+    local_path_str = track.get("local_path") or ""
+    if local_path_str:
+        local_path = Path(local_path_str)
+        allowed_cover_dirs = (DOWNLOADS_DIR, UPLOADS_DIR, Path.home() / "Music")
+        if is_path_within(local_path, allowed_cover_dirs) and local_path.suffix.lower() in AUDIO_EXTS and local_path.is_file():
+            art_bytes = _extract_embedded_cover(local_path)
+            if art_bytes and len(art_bytes) > 100:
+                try:
+                    cover_file.write_bytes(art_bytes)
+                    return cover_file
+                except Exception:
+                    return None
+    return None
+
+
 @app.get("/api/covers/{filename}")
 async def api_local_cover(filename: str):
     safe = Path(filename).name
     path = COVERS_DIR / safe
     if not is_path_within(path, (COVERS_DIR,)) or not path.is_file():
         raise HTTPException(status_code=404, detail="Portada no encontrada.")
-    return FileResponse(str(path), media_type="image/jpeg")
+    return FileResponse(str(path), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/tracks/{track_id}/cover")
+async def api_track_local_cover(track_id: str):
+    """Serve embedded or cached local cover art for downloaded/local tracks (works 100% offline)."""
+    track = db.get_track(track_id)
+    cover_path = await asyncio.to_thread(_ensure_local_track_cover, track)
+    if cover_path is None:
+        raise HTTPException(status_code=404, detail="Portada local no encontrada.")
+    return FileResponse(str(cover_path), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
 
 # ------------------------------------------------------------------
@@ -949,7 +1171,7 @@ async def api_add_playlist_track(playlist_id: str, track: TrackPayload) -> dict[
         stored = db.get_track(td.get("id", "")) or td
         if not stored.get("is_downloaded") and not stored.get("local_path"):
             st = db.get_settings()
-            downloader.start_download(
+            await downloader.enqueue_download(
                 stored,
                 fmt=st.get("download_format", "mp3"),
                 bitrate=st.get("download_bitrate", "320"),
@@ -970,9 +1192,23 @@ async def api_playlist_auto_offline(playlist_id: str, payload: PlaylistOfflineRe
         br = st.get("download_bitrate", "320")
         for tr in pl.get("tracks") or []:
             if not tr.get("is_downloaded") and not tr.get("local_path"):
-                downloader.start_download(tr, fmt=fmt, bitrate=br)
+                await downloader.enqueue_download(tr, fmt=fmt, bitrate=br)
                 queued += 1
     return {"playlist": pl, "queued_downloads": queued}
+
+
+@app.post("/api/playlists/{playlist_id}/tracks/batch")
+async def api_add_playlist_tracks_batch(playlist_id: str, payload: PlaylistBatchTracksRequest) -> dict[str, Any]:
+    raw_tracks = [t.model_dump() for t in payload.tracks]
+    pl = db.add_tracks_to_playlist_batch(playlist_id, raw_tracks)
+    if not pl:
+        raise HTTPException(status_code=404, detail="Playlist no encontrada.")
+    return {"playlist": pl, "added_count": len(raw_tracks)}
+
+
+@app.get("/api/smart-playlists")
+async def api_smart_playlists() -> dict[str, Any]:
+    return {"smart_playlists": db.get_smart_playlists()}
 
 
 @app.delete("/api/playlists/{playlist_id}/tracks/{track_id}")
@@ -999,7 +1235,7 @@ async def api_import_youtube_playlist(payload: PlaylistImportUrlRequest) -> dict
             detail="Usa una URL pública válida de YouTube, Spotify o Deezer.",
         )
     try:
-        extracted = await engine.extract_playlist_from_url(payload.url, limit=60)
+        extracted = await engine.extract_playlist_from_url(payload.url, limit=300)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"No se pudo importar la playlist: {exc}") from exc
     tracks = extracted.get("tracks") or []
@@ -1008,10 +1244,65 @@ async def api_import_youtube_playlist(payload: PlaylistImportUrlRequest) -> dict
     src_label = extracted.get("source") or "Enlace"
     pl_name = (payload.name or "").strip() or extracted.get("title") or "Playlist Importada"
     pl = db.create_playlist(pl_name, f"Importada desde {src_label} ({len(tracks)} canciones)")
-    for t in tracks:
-        db.add_track_to_playlist(pl["id"], t)
-    full = db.get_playlist(pl["id"]) or pl
+    full = db.add_tracks_to_playlist_batch(pl["id"], tracks) or pl
     return {"playlist": full, "imported_count": len(tracks), "source": src_label}
+
+
+@app.post("/api/playlists/import-csv")
+async def api_import_csv_playlist(payload: PlaylistImportCsvRequest) -> dict[str, Any]:
+    raw_name = (payload.name or "").strip()
+    if not raw_name and payload.filename:
+        raw_name = Path(payload.filename).stem.replace("_", " ").strip()[:80]
+    fallback_title = raw_name or "Playlist Importada (CSV)"
+    try:
+        extracted = await engine.extract_playlist_from_csv(
+            payload.content, fallback_title=fallback_title, limit=300
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"No se pudo importar el CSV: {exc}") from exc
+    tracks = extracted.get("tracks") or []
+    if not tracks:
+        raise HTTPException(status_code=404, detail="No se encontraron canciones en el archivo.")
+    pl_name = raw_name or extracted.get("title") or "Playlist CSV"
+    pl = db.create_playlist(pl_name, f"Importada desde CSV/Texto ({len(tracks)} canciones)")
+    full = db.add_tracks_to_playlist_batch(pl["id"], tracks) or pl
+    return {"playlist": full, "imported_count": len(tracks), "source": "CSV"}
+
+
+@app.post("/api/tracks/versions")
+async def api_track_versions(payload: TrackVersionsRequest) -> dict[str, Any]:
+    track = payload.track.model_dump()
+    try:
+        return await engine.find_track_versions(track, limit=14)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"No se pudieron buscar versiones: {exc}") from exc
+
+
+@app.post("/api/tracks/source")
+async def api_select_track_source(payload: TrackSelectSourceRequest) -> dict[str, Any]:
+    yt_id = payload.youtube_id.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", yt_id):
+        raise HTTPException(status_code=400, detail="ID de fuente de audio inválido.")
+    track = payload.track.model_dump()
+    track["youtube_id"] = yt_id
+    saved = db.upsert_track(track)
+    db.set_pinned_source(saved["id"], yt_id, payload.resolved_title.strip()[:160])
+    engine.invalidate_stream_cache(saved["id"])
+    _evict_audio_cache_for_track(saved["id"])
+    return {
+        "ok": True,
+        "track_id": saved["id"],
+        "youtube_id": yt_id,
+        "resolved_title": payload.resolved_title.strip(),
+    }
+
+
+@app.put("/api/tracks/{track_id}/metadata")
+async def api_update_track_metadata(track_id: str, payload: TrackMetadataUpdateRequest) -> dict[str, Any]:
+    updated = db.update_track_metadata(track_id, payload.title, payload.artist, payload.album)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Canción no encontrada.")
+    return {"track": updated}
 
 
 # ------------------------------------------------------------------
@@ -1060,9 +1351,53 @@ async def api_create_profile(payload: ProfileCreate) -> dict[str, Any]:
     }
 
 
+def _get_device_id() -> str:
+    """Return a persistent unique identifier for this DSoundPro installation."""
+    ensure_directories()
+    id_file = DATA_DIR / "device_id.txt"
+    try:
+        if id_file.is_file():
+            existing = id_file.read_text(encoding="utf-8").strip()
+            if len(existing) >= 16:
+                return existing
+    except Exception:
+        pass
+    new_id = f"pc_{uuid.uuid4().hex}"
+    try:
+        id_file.write_text(new_id, encoding="utf-8")
+    except Exception:
+        pass
+    return new_id
+
+
+def _is_self_sync_url(base_url: str, local_port: int = DEFAULT_PORT) -> bool:
+    """Return True if base_url targets this same device/port (loopback or own LAN IP)."""
+    try:
+        parsed = urlparse(base_url)
+        host = (parsed.hostname or "").strip().lower()
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if not host:
+            return True
+        if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+            return True
+        own_ips = {get_local_ip().lower()}
+        try:
+            import socket
+            for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+                own_ips.add(ip.lower())
+        except Exception:
+            pass
+        if host in own_ips and port == int(local_port):
+            return True
+    except Exception:
+        return False
+    return False
+
+
 @app.get("/api/profiles/export")
 async def api_export_profile():
     snap = db.export_profile_snapshot()
+    snap["device_id"] = _get_device_id()
     pname = sanitize_filename(snap.get("profile", {}).get("name") or "perfil", max_length=40)
     raw = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
     return Response(
@@ -1089,7 +1424,7 @@ async def api_import_profile(request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/sync/pull")
-async def api_sync_pull(payload: SyncPullRequest) -> dict[str, Any]:
+async def api_sync_pull(payload: SyncPullRequest, request: Request) -> dict[str, Any]:
     """Pull & merge a profile snapshot directly over local Wi-Fi from another DSoundPro instance."""
     raw_url = payload.server_url.strip()
     parsed = urlparse(raw_url)
@@ -1099,6 +1434,12 @@ async def api_sync_pull(payload: SyncPullRequest) -> dict[str, Any]:
         raise HTTPException(
             status_code=400,
             detail="Por seguridad, la sincronización directa solo permite direcciones de red local (Wi-Fi).",
+        )
+    local_port = request.url.port or DEFAULT_PORT
+    if _is_self_sync_url(base_url, local_port):
+        raise HTTPException(
+            status_code=400,
+            detail="No puedes sincronizar este dispositivo consigo mismo.",
         )
     headers = {"X-DSound-Token": token} if token else {}
     try:
@@ -1116,13 +1457,20 @@ async def api_sync_pull(payload: SyncPullRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"No se pudo conectar al otro dispositivo: {exc}") from exc
 
+    remote_device_id = str((data or {}).get("device_id") or "").strip()
+    if remote_device_id and remote_device_id == _get_device_id():
+        raise HTTPException(
+            status_code=400,
+            detail="No puedes sincronizar este dispositivo consigo mismo.",
+        )
+
     summary = db.import_profile_snapshot(data)
     radio.invalidate_caches()
     return {**summary, "settings": db.get_settings()}
 
 
 @app.post("/api/sync/pull-downloads")
-async def api_sync_pull_downloads(payload: SyncPullRequest) -> dict[str, Any]:
+async def api_sync_pull_downloads(payload: SyncPullRequest, request: Request) -> dict[str, Any]:
     """Pull missing downloaded MP3/M4A files directly over local Wi-Fi from another DSoundPro instance."""
     raw_url = payload.server_url.strip()
     parsed = urlparse(raw_url)
@@ -1130,6 +1478,9 @@ async def api_sync_pull_downloads(payload: SyncPullRequest) -> dict[str, Any]:
     token = payload.token.strip() or (parse_qs(parsed.query).get("token") or [""])[0].strip()
     if not is_private_lan_url(base_url):
         raise HTTPException(status_code=400, detail="Solo se permiten direcciones de red local (Wi-Fi).")
+    local_port = request.url.port or DEFAULT_PORT
+    if _is_self_sync_url(base_url, local_port):
+        raise HTTPException(status_code=400, detail="No puedes sincronizar este dispositivo consigo mismo.")
 
     headers = {"X-DSound-Token": token} if token else {}
     existing_ids = {t["id"] for t in db.get_downloaded_tracks()}
@@ -1141,7 +1492,11 @@ async def api_sync_pull_downloads(payload: SyncPullRequest) -> dict[str, Any]:
                 raise HTTPException(status_code=401, detail="Token de sincronización inválido.")
             if r_list.status_code >= 400:
                 raise HTTPException(status_code=502, detail=f"El otro dispositivo respondió {r_list.status_code}")
-            remote_tracks = r_list.json().get("tracks") or []
+            list_json = r_list.json() or {}
+            remote_device_id = str(list_json.get("device_id") or "").strip()
+            if remote_device_id and remote_device_id == _get_device_id():
+                raise HTTPException(status_code=400, detail="No puedes sincronizar este dispositivo consigo mismo.")
+            remote_tracks = list_json.get("tracks") or []
             for tr in remote_tracks[:40]:
                 tid = str(tr.get("id") or "")
                 if not tid:
@@ -1180,10 +1535,74 @@ async def api_sync_pull_downloads(payload: SyncPullRequest) -> dict[str, Any]:
     return {"synced_count": synced, "skipped_count": skipped, "failed_count": failed}
 
 
+def _desktop_music_folders() -> list[dict[str, Any]]:
+    """List subfolders under ~/Music containing audio files for Desktop local folder selection."""
+    music_dir = Path.home() / "Music"
+    counts: dict[str, int] = {}
+    if music_dir.is_dir():
+        try:
+            for f in music_dir.rglob("*"):
+                if f.is_file() and f.suffix.lower() in AUDIO_EXTS:
+                    p = str(f.parent.resolve())
+                    counts[p] = counts.get(p, 0) + 1
+        except Exception:
+            pass
+        if str(music_dir.resolve()) not in counts:
+            counts[str(music_dir.resolve())] = 0
+    out: list[dict[str, Any]] = []
+    home_str = str(Path.home().resolve())
+    for p, cnt in sorted(counts.items(), key=lambda x: (-x[1], x[0].lower())):
+        lbl = p.replace(home_str, "~").lstrip("\\/")
+        out.append({"path": p, "label": lbl or p, "count": cnt, "is_noise": False})
+    return out
+
+
+def _desktop_path_in_folders(file_path: Path, allowed_folders: list[str] | None) -> bool:
+    if allowed_folders is None:
+        return True
+    if not allowed_folders:
+        return False
+    parent_low = str(file_path.parent.resolve()).replace("\\", "/").rstrip("/").lower()
+    for fld in allowed_folders:
+        f_low = fld.replace("\\", "/").rstrip("/").lower()
+        if f_low and (parent_low == f_low or parent_low.startswith(f_low + "/")):
+            return True
+    return False
+
+
+@app.get("/api/local/folders")
+async def api_list_local_folders() -> dict[str, Any]:
+    folders = await asyncio.to_thread(_desktop_music_folders)
+    st = db.get_settings()
+    configured = bool(st.get("local_music_folders_configured", False))
+    saved = [str(f) for f in (st.get("local_music_folders") or []) if str(f).strip()]
+    selected = saved if configured else [f["path"] for f in folders]
+    return {"folders": folders, "selected_folders": selected, "configured": configured}
+
+
+@app.put("/api/local/folders")
+async def api_save_local_folders(payload: dict[str, Any]) -> dict[str, Any]:
+    raw_folders = payload.get("folders")
+    if not isinstance(raw_folders, list):
+        raise HTTPException(status_code=400, detail="Lista de carpetas inválida.")
+    cleaned = [str(f).strip().rstrip("/\\") for f in raw_folders if str(f).strip()]
+    db.save_settings({"local_music_folders": cleaned, "local_music_folders_configured": True})
+    scan_res = await api_scan_device_music()
+    return {"selected_folders": cleaned, **scan_res}
+
+
 @app.post("/api/local/scan-device")
 async def api_scan_device_music() -> dict[str, Any]:
-    """Scan local Downloads, Uploads, and user's ~/Music folder for audio files."""
+    """Scan local Downloads, Uploads, and user's ~/Music folder (respecting selected folders)."""
     _scan_downloads_folder_sync()
+    st = db.get_settings()
+    configured = bool(st.get("local_music_folders_configured", False))
+    allowed = (
+        [str(f).strip().rstrip("/\\") for f in (st.get("local_music_folders") or []) if str(f).strip()]
+        if configured
+        else None
+    )
+    pruned = db.prune_unselected_local_tracks(allowed) if configured else 0
     music_dir = Path.home() / "Music"
     scanned = 0
     if music_dir.is_dir():
@@ -1191,6 +1610,8 @@ async def api_scan_device_music() -> dict[str, Any]:
             if scanned >= 400:
                 break
             if not file_path.is_file() or file_path.suffix.lower() not in AUDIO_EXTS:
+                continue
+            if not _desktop_path_in_folders(file_path, allowed):
                 continue
             tid = "local:" + hashlib.md5(str(file_path.resolve()).encode("utf-8")).hexdigest()[:16]
             if db.get_track(tid):
@@ -1228,7 +1649,7 @@ async def api_scan_device_music() -> dict[str, Any]:
                 }
             )
             scanned += 1
-    return {"scanned_count": scanned, "total_local": len(db.get_downloaded_tracks())}
+    return {"scanned_count": scanned, "pruned_count": pruned, "total_local": len(db.get_downloaded_tracks())}
 
 
 @app.get("/api/diagnostics")
@@ -1322,6 +1743,34 @@ async def api_clear_audio_cache() -> dict[str, Any]:
     return _clear_audio_cache()
 
 
+@app.get("/api/system/check-ytdlp")
+async def api_check_ytdlp_update() -> dict[str, Any]:
+    res = await asyncio.to_thread(check_ytdlp_update)
+    res["auto_update_ytdlp"] = bool(db.get_settings().get("auto_update_ytdlp", True))
+    return res
+
+
+@app.post("/api/system/update-ytdlp")
+async def api_update_ytdlp() -> dict[str, Any]:
+    try:
+        res = await asyncio.to_thread(update_ytdlp_now)
+        if res.get("updated"):
+            engine._stream_cache.clear()
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/system/rollback-ytdlp")
+async def api_rollback_ytdlp() -> dict[str, Any]:
+    try:
+        res = await asyncio.to_thread(rollback_ytdlp_override)
+        engine._stream_cache.clear()
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @app.post("/api/profiles/{profile_id}/switch")
 async def api_switch_profile(profile_id: str) -> dict[str, Any]:
     active = db.switch_profile(profile_id)
@@ -1366,6 +1815,7 @@ async def api_network_info(request: Request) -> dict[str, Any]:
         "sync_token": SESSION_TOKEN,
         "ip": local_ip,
         "port": port,
+        "device_id": _get_device_id(),
         "downloads_dir": str(DOWNLOADS_DIR),
     }
 

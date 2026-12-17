@@ -72,8 +72,13 @@ const API = {
     return this.request("/api/home");
   },
 
-  getForYou(limit = 12) {
-    return this.request(`/api/for-you?limit=${encodeURIComponent(limit)}`);
+  getForYou(limit = 12, opts = {}) {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (opts.refresh) params.set("refresh", "1");
+    if (Array.isArray(opts.excludeIds) && opts.excludeIds.length) {
+      params.set("exclude", opts.excludeIds.slice(0, 40).join(","));
+    }
+    return this.request(`/api/for-you?${params.toString()}`, { timeoutMs: 20000 });
   },
 
   search(q, mode = "all", opts = {}) {
@@ -245,10 +250,88 @@ const API = {
     });
   },
 
+  addTracksBatch(playlistId, tracks) {
+    return this.request(`/api/playlists/${encodeURIComponent(playlistId)}/tracks/batch`, {
+      method: "POST",
+      timeoutMs: 60000,
+      body: JSON.stringify({ tracks: (tracks || []).map((t) => this.cleanTrack(t)) }),
+    });
+  },
+
+  getSmartPlaylists() {
+    return this.request("/api/smart-playlists");
+  },
+
+  updateTrackMetadata(trackId, title, artist, album = "") {
+    return this.request(`/api/tracks/${encodeURIComponent(trackId)}/metadata`, {
+      method: "PUT",
+      body: JSON.stringify({ title, artist, album }),
+    });
+  },
+
+  deleteDownloadJob(trackId) {
+    return this.request(`/api/downloads/job/${encodeURIComponent(trackId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  retryDownloadJob(trackId) {
+    return this.request(`/api/downloads/retry/${encodeURIComponent(trackId)}`, {
+      method: "POST",
+    });
+  },
+
+  checkYtdlpUpdate() {
+    return this.request("/api/system/check-ytdlp", { timeoutMs: 10000 });
+  },
+
+  updateYtdlp() {
+    return this.request("/api/system/update-ytdlp", {
+      method: "POST",
+      timeoutMs: 45000,
+    });
+  },
+
+  rollbackYtdlp() {
+    return this.request("/api/system/rollback-ytdlp", {
+      method: "POST",
+      timeoutMs: 15000,
+    });
+  },
+
   importYoutubePlaylist(url, name = "") {
     return this.request("/api/playlists/import-url", {
       method: "POST",
+      timeoutMs: 180000,
       body: JSON.stringify({ url, name }),
+    });
+  },
+
+  importCsvPlaylist(content, filename = "", name = "") {
+    return this.request("/api/playlists/import-csv", {
+      method: "POST",
+      timeoutMs: 180000,
+      body: JSON.stringify({ content, filename, name }),
+    });
+  },
+
+  getTrackVersions(track) {
+    return this.request("/api/tracks/versions", {
+      method: "POST",
+      timeoutMs: 30000,
+      body: JSON.stringify({ track: this.cleanTrack(track) }),
+    });
+  },
+
+  selectTrackSource(track, youtubeId, resolvedTitle = "") {
+    return this.request("/api/tracks/source", {
+      method: "POST",
+      timeoutMs: 15000,
+      body: JSON.stringify({
+        track: this.cleanTrack(track),
+        youtube_id: youtubeId,
+        resolved_title: resolvedTitle,
+      }),
     });
   },
 
@@ -313,7 +396,19 @@ const API = {
   },
 
   scanDeviceMusic() {
-    return this.request("/api/local/scan-device", { method: "POST" });
+    return this.request("/api/local/scan-device", { method: "POST", timeoutMs: 25000 });
+  },
+
+  getLocalFolders() {
+    return this.request("/api/local/folders", { timeoutMs: 12000 });
+  },
+
+  saveLocalFolders(folders) {
+    return this.request("/api/local/folders", {
+      method: "PUT",
+      timeoutMs: 25000,
+      body: JSON.stringify({ folders }),
+    });
   },
 
   getDiagnostics(runProbe = false) {

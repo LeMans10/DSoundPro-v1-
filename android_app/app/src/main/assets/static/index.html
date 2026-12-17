@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#09090b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -184,7 +184,10 @@
         </div>
         <div class="player-meta">
           <div class="player-title" id="player-title">Selecciona una canción</div>
-          <div class="player-artist" id="player-artist">DSoundPro Hi-Fi</div>
+          <div class="player-sub-row">
+            <div class="player-artist" id="player-artist">DSoundPro Hi-Fi</div>
+            <span class="source-quality-pill" id="player-quality-pill" hidden></span>
+          </div>
         </div>
         <button class="icon-btn" id="btn-player-like" title="Me gusta">
           <i class="fa-regular fa-heart" aria-hidden="true"></i>
@@ -326,7 +329,10 @@
         <div class="fs-track-row">
           <div class="fs-track-meta">
             <h2 id="fs-title">Selecciona una canción</h2>
-            <p id="fs-artist">DSoundPro</p>
+            <div class="player-sub-row">
+              <p id="fs-artist">DSoundPro</p>
+              <span class="source-quality-pill" id="fs-quality-pill" hidden></span>
+            </div>
           </div>
           <div class="fs-track-quick">
             <button class="icon-btn" id="btn-fs-like" title="Me gusta">
@@ -374,15 +380,15 @@
   </div>
 
   <!-- MODALS -->
-  <div class="modal-overlay" id="modal-overlay" hidden>
+  <div class="modal-overlay" id="modal-overlay" role="dialog" aria-modal="true" hidden>
     <div class="modal-card" id="modal-card"></div>
   </div>
 
   <!-- CONTEXT MENU -->
-  <div class="context-menu" id="context-menu" hidden></div>
+  <div class="context-menu" id="context-menu" role="menu" hidden></div>
 
   <!-- TOAST NOTIFICATIONS -->
-  <div class="toast-container" id="toast-container"></div>
+  <div class="toast-container" id="toast-container" aria-live="polite" aria-atomic="true"></div>
 
   <!-- HIDDEN FILE INPUT FOR LOCAL AUDIO IMPORT -->
   <input type="file" id="local-file-input" accept=".mp3,.m4a,.wav,.flac,.ogg,.opus,.aac,audio/*" multiple hidden />
@@ -391,6 +397,7 @@
   <input type="file" id="profile-import-input" accept=".json,application/json" hidden />
 
   <script src="/static/js/telemetry.js"></script>
+  <script src="/static/vendor/jsqr/jsQR.js" defer></script>
   <script src="/static/js/api.js"></script>
   <script src="/static/js/audio_engine.js"></script>
   <script src="/static/js/app.js"></script>

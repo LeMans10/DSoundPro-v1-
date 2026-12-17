@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
+import re
 import shutil
 import subprocess
 import tempfile
@@ -18,7 +20,7 @@ from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
 from PIL import Image
 
-from .config import DOWNLOADS_DIR, ensure_directories, get_ffmpeg_path, sanitize_filename
+from .config import COVERS_DIR, DATA_DIR, DOWNLOADS_DIR, ensure_directories, get_ffmpeg_path, sanitize_filename
 from .database import Database
 from .music_engine import USER_AGENT, find_best_youtube_id_sync, is_resolved_audio_mismatched
 from .security import is_safe_external_url
@@ -38,6 +40,12 @@ class DownloadManager:
 
     def get_job(self, track_id: str) -> dict[str, Any] | None:
         return self.jobs.get(track_id)
+
+    def dismiss_job(self, track_id: str) -> bool:
+        job = self.jobs.get(track_id)
+        if job and job.get("status") in ("queued", "downloading", "converting", "tagging"):
+            return False
+        return self.jobs.pop(track_id, None) is not None
 
     async def enqueue_download(
         self,
@@ -176,27 +184,37 @@ class DownloadManager:
         job["message"] = "Buscando audio de alta calidad..."
 
         censorship_filter = bool(self.db.get_settings().get("censorship_filter", False))
-        youtube_id = (track.get("youtube_id") or "").strip()
+        pinned = self.db.get_pinned_source(track_id)
+        is_pinned = bool(pinned and pinned.get("youtube_id"))
+        youtube_id = (pinned["youtube_id"] if is_pinned else (track.get("youtube_id") or "")).strip()
         if not youtube_id and track_id.startswith("yt_"):
             youtube_id = track_id[3:]
 
-        if not youtube_id:
-            youtube_id = find_best_youtube_id_sync(track, censorship_filter=censorship_filter)
-        elif (track.get("source") or "") != "youtube" and not track_id.startswith("yt_"):
-            try:
-                with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as chk:
-                    probe = chk.extract_info(f"https://www.youtube.com/watch?v={youtube_id}", download=False)
-                    if probe and is_resolved_audio_mismatched(
-                        str(probe.get("title") or ""),
-                        int(probe.get("duration") or 0),
-                        track,
-                        censorship_filter=censorship_filter,
-                    ):
-                        better_id = find_best_youtube_id_sync(track, censorship_filter=censorship_filter)
-                        if better_id:
-                            youtube_id = better_id
-            except Exception:
-                pass
+        safe_name = sanitize_filename(f"{track.get('artist', 'Artista')} - {track.get('title', 'Cancion')}")
+        final_path = DOWNLOADS_DIR / f"{safe_name}.{fmt}"
+
+        cache_key = hashlib.sha256(f"{track_id}:{int(censorship_filter)}".encode("utf-8")).hexdigest()[:32]
+        cached_audio = DATA_DIR / "audio_cache" / f"{cache_key}.m4a"
+        use_cached_audio = cached_audio.is_file() and cached_audio.stat().st_size > 16384
+
+        if not use_cached_audio:
+            if not youtube_id:
+                youtube_id = find_best_youtube_id_sync(track, censorship_filter=censorship_filter)
+            elif not is_pinned and (track.get("source") or "") != "youtube" and not track_id.startswith("yt_"):
+                try:
+                    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as chk:
+                        probe = chk.extract_info(f"https://www.youtube.com/watch?v={youtube_id}", download=False)
+                        if probe and is_resolved_audio_mismatched(
+                            str(probe.get("title") or ""),
+                            int(probe.get("duration") or 0),
+                            track,
+                            censorship_filter=censorship_filter,
+                        ):
+                            better_id = find_best_youtube_id_sync(track, censorship_filter=censorship_filter)
+                            if better_id:
+                                youtube_id = better_id
+                except Exception:
+                    pass
 
         dl_suffix = "clean official audio" if censorship_filter else "official audio"
         target = (
@@ -204,9 +222,6 @@ class DownloadManager:
             if youtube_id
             else f"ytsearch1:{track.get('artist', '')} - {track.get('title', '')} {dl_suffix}"
         )
-
-        safe_name = sanitize_filename(f"{track.get('artist', 'Artista')} - {track.get('title', 'Cancion')}")
-        final_path = DOWNLOADS_DIR / f"{safe_name}.{fmt}"
 
         with tempfile.TemporaryDirectory(prefix="dsoundpro_dl_") as tmp_dir:
             tmp_template = str(Path(tmp_dir) / "raw.%(ext)s")
@@ -232,15 +247,20 @@ class DownloadManager:
                 "progress_hooks": [_progress_hook],
             }
 
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(target, download=True)
-                if info and "entries" in info:
-                    entries = [e for e in (info.get("entries") or []) if e]
-                    info = entries[0] if entries else None
-                if info and info.get("id"):
-                    self.db.set_track_youtube_id(
-                        track_id, str(info["id"]), int(info.get("duration") or 0)
-                    )
+            if use_cached_audio:
+                job["progress"] = 70
+                job["message"] = "Usando audio en caché..."
+                shutil.copy2(cached_audio, Path(tmp_dir) / "raw.m4a")
+            else:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(target, download=True)
+                    if info and "entries" in info:
+                        entries = [e for e in (info.get("entries") or []) if e]
+                        info = entries[0] if entries else None
+                    if info and info.get("id"):
+                        self.db.set_track_youtube_id(
+                            track_id, str(info["id"]), int(info.get("duration") or 0)
+                        )
 
             raw_files = list(Path(tmp_dir).glob("raw.*"))
             if not raw_files:
@@ -300,6 +320,12 @@ class DownloadManager:
             job["progress"] = 92
             job["message"] = "Incrustando portada y metadatos..."
             cover_bytes = self._download_cover_jpeg(track.get("cover_url") or "")
+            if cover_bytes:
+                try:
+                    safe_cov_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(track_id))
+                    (COVERS_DIR / f"{safe_cov_id}.jpg").write_bytes(cover_bytes)
+                except Exception:
+                    pass
             try:
                 self._embed_metadata(tmp_out, fmt, track, cover_bytes)
             except Exception:

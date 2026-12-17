@@ -1,4 +1,4 @@
-const CACHE_NAME = "dsoundpro-shell-v18";
+const CACHE_NAME = "dsoundpro-shell-v38";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -9,7 +9,9 @@ const SHELL_ASSETS = [
   "/static/vendor/fontawesome/webfonts/fa-regular-400.woff2",
   "/static/css/styles.css",
   "/static/js/telemetry.js",
+  "/static/vendor/jsqr/jsQR.js",
   "/static/js/api.js",
+  "/static/js/pitch_shifter_worklet.js",
   "/static/js/audio_engine.js",
   "/static/js/app.js",
   "/static/icons/logo.png",
@@ -34,9 +36,38 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
   if (url.pathname.startsWith("/api/")) return;
+
+  // Cache-First ONLY for immutable vendor fonts/libs & icons;
+  // Network-First for app JS/CSS so updates to DSoundPro.exe / APK show up immediately
+  if (url.pathname.startsWith("/static/vendor/") || url.pathname.startsWith("/static/icons/")) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((resp) => {
+          if (resp && resp.ok) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+          }
+          return resp;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-First with cache fallback for SPA shell, JS, CSS & manifest
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request)
+      .then((resp) => {
+        if (resp && resp.ok) {
+          const copy = resp.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+        }
+        return resp;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
