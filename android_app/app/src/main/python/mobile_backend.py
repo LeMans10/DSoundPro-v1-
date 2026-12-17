@@ -54,7 +54,10 @@ TELEMETRY_RELEASE_CHANNEL = os.environ.get("DSOUNDPRO_CHANNEL", "beta").strip().
 if TELEMETRY_RELEASE_CHANNEL not in ("beta", "prod"):
     TELEMETRY_RELEASE_CHANNEL = "beta"
 TELEMETRY_DEFAULT_ENABLED = TELEMETRY_RELEASE_CHANNEL != "prod"
-DEFAULT_TELEMETRY_DSN = os.environ.get("DSOUNDPRO_TELEMETRY_DSN", "").strip()
+DEFAULT_TELEMETRY_DSN = os.environ.get(
+    "DSOUNDPRO_TELEMETRY_DSN",
+    "https://d8701aef537347aba2dad0f995587000@telemetry.gardic-coder.dev/1",
+).strip()
 
 _TEL_LOCK = threading.RLock()
 _TEL_STATE: dict[str, Any] = {

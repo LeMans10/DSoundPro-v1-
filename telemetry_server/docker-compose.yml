@@ -13,13 +13,13 @@ x-glitchtip-env: &glitchtip-env
   SECRET_KEY: ${SECRET_KEY:?Configura SECRET_KEY en .env}
   PORT: 8000
   GLITCHTIP_DOMAIN: ${GLITCHTIP_DOMAIN:?Configura GLITCHTIP_DOMAIN en .env (ej. https://telemetry.tudominio.com)}
+  ALLOWED_HOSTS: ${ALLOWED_HOSTS:-*}
+  CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
   DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-telemetry@dsoundpro.local}
   EMAIL_URL: ${EMAIL_URL:-consolemail://}
   ENABLE_USER_REGISTRATION: ${ENABLE_USER_REGISTRATION:-False}
   ENABLE_ORGANIZATION_CREATION: ${ENABLE_ORGANIZATION_CREATION:-False}
   GLITCHTIP_MAX_EVENT_LIFE_DAYS: ${GLITCHTIP_MAX_EVENT_LIFE_DAYS:-30}
-  CELERY_WORKER_AUTOSCALE: ${CELERY_WORKER_AUTOSCALE:-1,3}
-  CELERY_WORKER_MAX_TASKS_PER_CHILD: ${CELERY_WORKER_MAX_TASKS_PER_CHILD:-10000}
 
 services:
   postgres:
@@ -60,7 +60,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: ./manage.py migrate
+    command: ./bin/run-migrate.sh
     environment: *glitchtip-env
     restart: "no"
     networks:
@@ -87,23 +87,6 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-    networks:
-      - telemetry_net
-
-  worker:
-    image: ${TELEMETRY_IMAGE:-glitchtip/glitchtip:latest}
-    command: ./bin/run-celery-with-beat.sh
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    environment: *glitchtip-env
-    volumes:
-      - uploads:/code/uploads
-    restart: unless-stopped
     networks:
       - telemetry_net
 

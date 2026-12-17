@@ -20,7 +20,10 @@ if TELEMETRY_RELEASE_CHANNEL not in ("beta", "prod"):
     TELEMETRY_RELEASE_CHANNEL = "beta"
 
 TELEMETRY_DEFAULT_ENABLED: bool = TELEMETRY_RELEASE_CHANNEL != "prod"
-DEFAULT_TELEMETRY_DSN: str = os.environ.get("DSOUNDPRO_TELEMETRY_DSN", "").strip()
+DEFAULT_TELEMETRY_DSN: str = os.environ.get(
+    "DSOUNDPRO_TELEMETRY_DSN",
+    "https://d8701aef537347aba2dad0f995587000@telemetry.gardic-coder.dev/1",
+).strip()
 
 _LOCK = threading.RLock()
 _STATE: dict[str, Any] = {
