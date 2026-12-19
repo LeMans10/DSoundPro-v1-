@@ -26,6 +26,7 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -886,7 +887,6 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
         resetAndroidAudioRouting();
         try {
             if (audioManager != null && audioDeviceCallback != null) {
@@ -894,8 +894,22 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Exception ignored) {}
         AudioKeepAliveService.setActionListener(null);
-        try {
-            stopService(new Intent(this, AudioKeepAliveService.class));
-        } catch (Exception ignored) {}
+        if (webView != null) {
+            try {
+                webView.removeJavascriptInterface("DSoundAndroid");
+                webView.stopLoading();
+                if (webView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) webView.getParent()).removeView(webView);
+                }
+                webView.destroy();
+            } catch (Exception ignored) {}
+            webView = null;
+        }
+        if (isFinishing()) {
+            try {
+                stopService(new Intent(this, AudioKeepAliveService.class));
+            } catch (Exception ignored) {}
+        }
+        super.onDestroy();
     }
 }

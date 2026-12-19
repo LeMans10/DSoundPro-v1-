@@ -22,7 +22,9 @@ import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.SystemClock;
 
 import java.io.ByteArrayOutputStream;
@@ -76,7 +78,9 @@ public class AudioKeepAliveService extends Service {
     private MediaSession mediaSession;
     private boolean noisyRegistered = false;
     private ExecutorService artExecutor;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean isForeground = false;
+    private volatile boolean isDestroyed = false;
 
     // NOTE: Do NOT call AudioManager.requestAudioFocus() here.
     // Chromium WebView already acquires/releases Android AudioFocus natively via
@@ -292,21 +296,26 @@ public class AudioKeepAliveService extends Service {
     }
 
     private void fetchCoverArtAsync(final String urlStr) {
-        if (artExecutor == null || artExecutor.isShutdown()) return;
+        if (artExecutor == null || artExecutor.isShutdown() || isDestroyed) return;
         inFlightCoverUrl = urlStr;
         artExecutor.execute(() -> {
+            Bitmap downloaded = null;
             try {
-                Bitmap bmp = downloadBitmap(urlStr);
-                if (bmp != null && urlStr.equals(currentCoverUrl)) {
-                    cachedCoverUrl = urlStr;
-                    cachedCoverBitmap = bmp;
-                    updateSessionMetadata();
-                    publishNotification();
-                }
+                downloaded = downloadBitmap(urlStr);
             } finally {
-                if (urlStr.equals(inFlightCoverUrl)) {
-                    inFlightCoverUrl = "";
-                }
+                final Bitmap bmp = downloaded;
+                mainHandler.post(() -> {
+                    if (urlStr.equals(inFlightCoverUrl)) {
+                        inFlightCoverUrl = "";
+                    }
+                    if (isDestroyed) return;
+                    if (bmp != null && urlStr.equals(currentCoverUrl)) {
+                        cachedCoverUrl = urlStr;
+                        cachedCoverBitmap = bmp;
+                        updateSessionMetadata();
+                        publishNotification();
+                    }
+                });
             }
         });
     }
@@ -471,12 +480,11 @@ public class AudioKeepAliveService extends Service {
     private PendingIntent serviceActionIntent(String action, int reqCode) {
         Intent i = new Intent(this, AudioKeepAliveService.class);
         i.setAction(action);
-        return PendingIntent.getService(
-                this,
-                reqCode,
-                i,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return PendingIntent.getForegroundService(this, reqCode, i, flags);
+        }
+        return PendingIntent.getService(this, reqCode, i, flags);
     }
 
     private Notification buildNotification() {
@@ -592,6 +600,8 @@ public class AudioKeepAliveService extends Service {
 
     @Override
     public void onDestroy() {
+        isDestroyed = true;
+        mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
         scheduleNativeSleepTimer(0L);
         if (noisyRegistered) {

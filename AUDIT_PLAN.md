@@ -93,7 +93,7 @@
 
 | Estado | Bloque | Ticket | Hallazgos | Archivos exactos | Comando de verificación |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | **B1** | Corregir ciclo de vida y concurrencia Android | C1, C2 | `android_app/app/src/main/java/com/dsoundpro/app/MainActivity.java`, `AudioKeepAliveService.java` | `.\.venv\Scripts\python.exe build_apk.py` (o `gradle compileReleaseJavaWithJavac`) |
+| [x] | **B1** | Corregir ciclo de vida y concurrencia Android (`compileReleaseJavaWithJavac --no-daemon`: BUILD SUCCESSFUL) | C1, C2 | `android_app/app/src/main/java/com/dsoundpro/app/MainActivity.java`, `AudioKeepAliveService.java` | `.\.venv\Scripts\python.exe build_apk.py` (o `gradle compileReleaseJavaWithJavac`) |
 | [ ] | **B2** | Endurecer SSRF, redirecciones y auth LAN | C3, C4 | `dsoundpro/security.py`, `dsoundpro/server.py`, `dsoundpro/downloader.py`, `android_app/app/src/main/python/mobile_backend.py` | `.\.venv\Scripts\python.exe -m unittest tests/test_radio_engine.py -v` + nuevo test SSRF/auth |
 | [ ] | **B3** | Estabilizar `audio_engine.js` y `playTrack` | A2, A3, A4 | `static/js/audio_engine.js`, `static/js/app.js` | `node --check static/js/audio_engine.js` y `node --check static/js/app.js` |
 | [ ] | **B4** | Hardening de Range en Android y descargas seguras | A5, A6 | `android_app/app/src/main/python/mobile_backend.py`, `dsoundpro/downloader.py` | `.\.venv\Scripts\python.exe -m unittest tests/test_downloader_and_range.py -v` |
