@@ -1,0 +1,24 @@
+# Reglas de exclusión para agentes AI (ahorro de tokens y prevención de duplicados)
+# Librerías vendored y terceros
+static/vendor/
+
+# Espejo autogenerado de static/ (build_apk.py sincroniza desde static/)
+android_app/app/src/main/assets/static/
+
+# Iconos bitmap generados para Android
+android_app/app/src/main/res/mipmap-*
+
+# Artefactos de release y changelog extenso
+release/
+CHANGELOG.md
+
+# Carpetas de compilación, entornos y datos locales
+build/
+dist/
+android_app/.gradle/
+android_app/**/build/
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+downloads/

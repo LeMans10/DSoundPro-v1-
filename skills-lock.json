@@ -7,13 +7,6 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
-    "design-mobile-apps": {
-      "commit": "f47b51b1bccec1eb6394709edd0230db0c32863f",
-      "computedHash": "ef64eb13dcd896f2c264aced259581b42d67b907860f18e714ae0a6fb695aac9",
-      "skillPath": "skills/design-mobile-apps/SKILL.md",
-      "source": "designed-by-ai/skills",
-      "sourceType": "github"
-    },
     "diagnosing-bugs": {
       "commit": "de544d8daf3a6da0c6e55fee8b0c136bef0b1b8e",
       "computedHash": "87c78ae966e591f9ceb177789cc5cc9de69277cd26679ffd36ca5300f430d513",
@@ -21,46 +14,11 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
-    "find-skills": {
-      "commit": "589a5553fa12fdb489a2b551c3a289f4db7ad4c4",
-      "computedHash": "eef1286b68248a1e06278bc21833a44f61d0bc9bea17a3191cc2a254b15313c7",
-      "skillPath": "skills/find-skills/SKILL.md",
-      "source": "vercel-labs/skills",
-      "sourceType": "github"
-    },
-    "font-awesome": {
-      "commit": "135286a7b3975a72066559e97378b33db3cc7ab6",
-      "computedHash": "2d5b744356632b6752d8b13e9d0254e6a0046084afda2406f54191c786825fd4",
-      "skillPath": "plugins/icons/skills/font-awesome/SKILL.md",
-      "source": "FortAwesome/fontawesome-agent-tools",
-      "sourceType": "github"
-    },
     "frontend-design": {
       "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
       "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c",
       "skillPath": "skills/frontend-design/SKILL.md",
       "source": "anthropics/skills",
-      "sourceType": "github"
-    },
-    "thinkui": {
-      "computedHash": "f4a10cbc6c1a0c72b62a5b79efdb2708be92a58233a32dc20cbb7ad227361d28",
-      "source": "thinkui.xyz",
-      "sourceType": "well-known",
-      "sourceUrl": "https://thinkui.xyz/",
-      "wellKnownDigest": "sha256:a0667348a42a781fd1f7a24d832208717e67074ce4917662460330dce978f282"
-    },
-    "thinkui-anti-slop": {
-      "computedHash": "d1765fbfbe9e20812155a8c9bbf2da3ec9977d100beeec1b15f5cfa4c3be8c72",
-      "source": "thinkui.xyz",
-      "sourceType": "well-known",
-      "sourceUrl": "https://thinkui.xyz/",
-      "wellKnownDigest": "sha256:70b7c8328c3ee0992a50a14c3a245010e94e0dca6c5036edf626004eff900ee2"
-    },
-    "web-design-guidelines": {
-      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
-      "computedHash": "5994e4cfd86144903d2ba750f862b9e36af15e3297aac983679e347b99f6cb71",
-      "skillPath": "skills/web-design-guidelines/SKILL.md",
-      "source": "vercel-labs/agent-skills",
       "sourceType": "github"
     }
   },
