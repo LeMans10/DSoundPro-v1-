@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import logging
 import re
 import shutil
 import subprocess
@@ -25,6 +26,44 @@ from .config import COVERS_DIR, DATA_DIR, DOWNLOADS_DIR, ensure_directories, get
 from .database import Database
 from .music_engine import USER_AGENT, find_best_youtube_id_sync, is_resolved_audio_mismatched
 from .security import is_safe_external_url
+
+logger = logging.getLogger(__name__)
+
+
+def _resolve_download_path(
+    safe_name: str,
+    fmt: str,
+    track_id: str,
+    existing_local_path: str | Path | None = None,
+    downloads_dir: Path | None = None,
+) -> Path:
+    """Resolve a collision-free output path, reusing existing_local_path for the same track."""
+    base_dir = downloads_dir if downloads_dir is not None else DOWNLOADS_DIR
+    existing_resolved: Path | None = None
+    if existing_local_path:
+        try:
+            existing_resolved = Path(existing_local_path).resolve()
+        except Exception:
+            existing_resolved = Path(existing_local_path)
+
+    def _matches_existing(path: Path) -> bool:
+        if existing_resolved is None:
+            return False
+        try:
+            return path.resolve() == existing_resolved
+        except Exception:
+            return path == existing_resolved
+
+    candidate = base_dir / f"{safe_name}.{fmt}"
+    if not candidate.exists() or _matches_existing(candidate):
+        return candidate
+
+    counter = 2
+    while True:
+        alt = base_dir / f"{safe_name} ({counter}).{fmt}"
+        if not alt.exists() or _matches_existing(alt):
+            return alt
+        counter += 1
 
 
 class DownloadManager:
@@ -200,7 +239,7 @@ class DownloadManager:
             youtube_id = track_id[3:]
 
         safe_name = sanitize_filename(f"{track.get('artist', 'Artista')} - {track.get('title', 'Cancion')}")
-        final_path = DOWNLOADS_DIR / f"{safe_name}.{fmt}"
+        final_path = _resolve_download_path(safe_name, fmt, track_id, track.get("local_path"))
 
         cache_key = hashlib.sha256(f"{track_id}:{int(censorship_filter)}".encode("utf-8")).hexdigest()[:32]
         cached_audio = DATA_DIR / "audio_cache" / f"{cache_key}.m4a"
@@ -337,8 +376,14 @@ class DownloadManager:
                     pass
             try:
                 self._embed_metadata(tmp_out, fmt, track, cover_bytes)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "Failed to embed metadata for track %s (%s): %s",
+                    track_id,
+                    fmt,
+                    exc,
+                )
+                job["metadata_warning"] = str(exc) or exc.__class__.__name__
 
             shutil.move(str(tmp_out), str(final_path))
             size = final_path.stat().st_size

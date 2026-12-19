@@ -3625,11 +3625,46 @@ class DSoundHandler(BaseHTTPRequestHandler):
         status = 200
         rng = self.headers.get("Range")
         if rng and rng.startswith("bytes="):
-            parts = rng.replace("bytes=", "").split("-", 1)
-            if parts[0].strip():
-                start = int(parts[0])
-            if len(parts) > 1 and parts[1].strip():
-                end = min(size - 1, int(parts[1]))
+            spec = rng[6:].strip()
+            invalid_range = False
+            if size == 0 or "-" not in spec:
+                invalid_range = True
+            else:
+                start_str, end_str = spec.split("-", 1)
+                start_str = start_str.strip()
+                end_str = end_str.strip()
+                if not start_str and not end_str:
+                    invalid_range = True
+                elif not start_str:
+                    try:
+                        suffix_len = int(end_str)
+                    except ValueError:
+                        invalid_range = True
+                    else:
+                        if suffix_len <= 0:
+                            invalid_range = True
+                        else:
+                            start = max(0, size - suffix_len)
+                            end = size - 1
+                else:
+                    try:
+                        start = int(start_str)
+                        end = int(end_str) if end_str else size - 1
+                    except ValueError:
+                        invalid_range = True
+                    else:
+                        if start < 0 or start >= size or end < start:
+                            invalid_range = True
+                        else:
+                            end = min(size - 1, end)
+
+            if invalid_range:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self._send_security_headers()
+                self.end_headers()
+                return
             status = 206
 
         length = max(0, end - start + 1)
@@ -3653,7 +3688,7 @@ class DSoundHandler(BaseHTTPRequestHandler):
                     break
                 try:
                     self.wfile.write(chunk)
-                except BrokenPipeError:
+                except (BrokenPipeError, ConnectionResetError):
                     break
                 remaining -= len(chunk)
 
