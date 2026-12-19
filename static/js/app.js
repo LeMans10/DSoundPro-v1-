@@ -2,26 +2,26 @@
    DSoundPro — Full Spotify-Grade SPA Controller (Desktop + Mobile)
    ========================================================================== */
 
-const FALLBACK_COVER = "/static/icons/icon-192.png";
+import {
+  FALLBACK_COVER,
+  resolveTrackCover,
+  buildTrackCoverImgAttrs,
+  esc,
+  safeHexColor,
+  safeGradient,
+  fmtFans,
+  isTrackOfflineReady,
+  fmtTime,
+  fmtBytes,
+  renderSkeletonMarkup,
+} from "./modules/helpers.js";
 
 function getTrackCover(track) {
-  if (!track) return FALLBACK_COVER;
-  const raw = track.cover_url || "";
-  const isDl = Boolean(
-    track.is_downloaded ||
-      track.has_local_file ||
-      (track.id && typeof state !== "undefined" && state.downloadedIds && state.downloadedIds.has(track.id))
-  );
-  if (isDl && track.id) {
-    return `/api/tracks/${encodeURIComponent(track.id)}/cover`;
-  }
-  return raw || FALLBACK_COVER;
+  return resolveTrackCover(track, typeof state !== "undefined" ? state.downloadedIds : null);
 }
 
 function trackCoverImgAttrs(track) {
-  const src = getTrackCover(track);
-  const remote = track && track.cover_url && track.cover_url !== src ? track.cover_url : "";
-  return `src="${esc(src)}"${remote ? ` data-fallback-cover="${esc(remote)}"` : ""}`;
+  return buildTrackCoverImgAttrs(track, typeof state !== "undefined" ? state.downloadedIds : null);
 }
 
 // Global capture fallback for any broken <img> (e.g. offline remote cover or MP3 without embedded art)
@@ -233,59 +233,11 @@ let searchDebounce = null;
 let isSeeking = false;
 
 // --------------------------------------------------------------------------
-// Helpers
+// Helpers (DOM & platform) — pure helpers live in ./modules/helpers.js
 // --------------------------------------------------------------------------
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-
-function esc(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function safeHexColor(val, fallback = "#1e4fa3") {
-  const s = String(val || "").trim();
-  return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
-}
-
-function safeGradient(val, fallback = "linear-gradient(135deg,#1e4fa3,#0b2254)") {
-  const s = String(val || "").trim();
-  if (/^linear-gradient\(\s*\d{1,3}deg\s*,\s*(?:#[0-9a-fA-F]{3,8}\s*,\s*){1,3}#[0-9a-fA-F]{3,8}\s*\)$/i.test(s)) {
-    return s;
-  }
-  return safeHexColor(s, fallback);
-}
-
-function fmtFans(n) {
-  const v = Number(n) || 0;
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M seguidores`;
-  if (v >= 1_000) return `${Math.round(v / 1_000)}K seguidores`;
-  return v > 0 ? `${v} seguidores` : "Artista";
-}
-
-function isTrackOfflineReady(track) {
-  if (!track) return false;
-  return Boolean(track.is_downloaded || track.has_local_file || String(track.id || "").startsWith("local:"));
-}
-
-function fmtTime(sec) {
-  if (!Number.isFinite(sec) || sec < 0) return "0:00";
-  const s = Math.floor(sec);
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${r < 10 ? "0" : ""}${r}`;
-}
-
-function fmtBytes(bytes) {
-  if (!bytes) return "";
-  const mb = bytes / (1024 * 1024);
-  return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
-}
 
 function triggerHaptic(style = "tick") {
   if (window.DSoundAndroid && typeof window.DSoundAndroid.haptic === "function") {
@@ -293,26 +245,6 @@ function triggerHaptic(style = "tick") {
       window.DSoundAndroid.haptic(style);
     } catch (_) {}
   }
-}
-
-function renderSkeletonMarkup(kind = "collection") {
-  if (kind === "home") {
-    return `
-      <div class="skel-box skel-hero"></div>
-      <div class="skel-quick-grid">${'<div class="skel-box skel-quick"></div>'.repeat(6)}</div>
-      <div class="skel-cards-grid">${'<div class="skel-box skel-card"></div>'.repeat(6)}</div>
-    `;
-  }
-  if (kind === "search") {
-    return `
-      <div class="skel-cards-grid">${'<div class="skel-box skel-card"></div>'.repeat(4)}</div>
-      <div class="skel-rows">${'<div class="skel-box skel-row"></div>'.repeat(6)}</div>
-    `;
-  }
-  return `
-    <div class="skel-box skel-hero"></div>
-    <div class="skel-rows">${'<div class="skel-box skel-row"></div>'.repeat(7)}</div>
-  `;
 }
 
 function renderErrorCard(container, title, detail, onRetry) {
@@ -7438,4 +7370,12 @@ function bindGlobalEvents() {
   };
 }
 
-window.addEventListener("DOMContentLoaded", initApp);
+// Expose functions referenced by inline onclick handlers (ES modules are module-scoped)
+window.navigate = navigate;
+window.closeModal = closeModal;
+
+if (document.readyState === "loading") {
+  window.addEventListener("DOMContentLoaded", initApp);
+} else {
+  initApp();
+}
