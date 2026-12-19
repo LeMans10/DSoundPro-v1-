@@ -623,85 +623,24 @@ _ALLOWED_ORIGIN = "http://127.0.0.1:8765"
 _YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 
 
-def _sanitize_hex_color(color: str, default: str = "#1e4fa3") -> str:
-    raw = (color or "").strip()
-    return raw if re.match(r"^#[0-9a-fA-F]{6}$", raw) else default
-
-
-def _sanitize_gradient(gradient: str, default: str = "linear-gradient(135deg, #1e4fa3 0%, #0b2254 100%)") -> str:
-    raw = (gradient or "").strip()
-    if not raw or len(raw) > 180 or re.search(r"(?:;|url\s*\(|expression\s*\(|<|>|\"|'|@import|javascript:)", raw, re.I):
-        return default
-    return raw if re.match(r"^linear-gradient\(\s*[0-9a-zA-Z\s,%#().\-]+\)$", raw) else default
-
-
-def _is_path_within(path: Path, allowed_dirs: tuple[Path, ...]) -> bool:
-    try:
-        resolved = path.resolve()
-        return any(resolved.is_relative_to(b.resolve()) for b in allowed_dirs)
-    except Exception:
-        return False
-
-
-def _is_safe_external_url(url: str, allow_http: bool = False) -> bool:
-    raw = (url or "").strip()
-    if not raw or len(raw) > 2048:
-        return False
-    try:
-        p = urlparse(raw)
-    except Exception:
-        return False
-    if p.scheme.lower() not in ({"https", "http"} if allow_http else {"https"}):
-        return False
-    host = (p.hostname or "").strip().lower()
-    if not host or host in {"localhost", "ip6-localhost"} or host.endswith(".local"):
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
-    except ValueError:
-        pass
-    try:
-        infos = socket.getaddrinfo(host, None)
-        for info in infos:
-            addr = info[4][0]
-            ip = ipaddress.ip_address(addr.split("%")[0])
-            if (
-                ip.is_private
-                or ip.is_loopback
-                or ip.is_link_local
-                or ip.is_multicast
-                or ip.is_reserved
-                or ip.is_unspecified
-            ):
-                return False
-    except Exception:
-        return False
-    return True
-
-
-def _is_safe_youtube_url(url: str) -> bool:
-    try:
-        p = urlparse((url or "").strip())
-        return p.scheme.lower() in {"https", "http"} and (p.hostname or "").lower() in _YOUTUBE_HOSTS
-    except Exception:
-        return False
-
-
-def _is_private_lan_url(url: str) -> bool:
-    try:
-        p = urlparse((url or "").strip())
-        if p.scheme.lower() not in {"http", "https"}:
-            return False
-        host = (p.hostname or "").strip().lower()
-        if host in {"localhost", "127.0.0.1", "::1"}:
-            return True
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
-            return False
-        return ip.is_private or ip.is_loopback
-    except Exception:
-        return False
+try:
+    from dsoundpro_shared.security import (
+        is_path_within as _is_path_within,
+        is_private_lan_url as _is_private_lan_url,
+        is_safe_external_url as _is_safe_external_url,
+        is_safe_youtube_url as _is_safe_youtube_url,
+        sanitize_gradient as _sanitize_gradient,
+        sanitize_hex_color as _sanitize_hex_color,
+    )
+except ImportError:
+    from dsoundpro.security import (
+        is_path_within as _is_path_within,
+        is_private_lan_url as _is_private_lan_url,
+        is_safe_external_url as _is_safe_external_url,
+        is_safe_youtube_url as _is_safe_youtube_url,
+        sanitize_gradient as _sanitize_gradient,
+        sanitize_hex_color as _sanitize_hex_color,
+    )
 
 
 def sanitize_filename(name: str, max_len: int = 110) -> str:

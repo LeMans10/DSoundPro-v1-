@@ -19,6 +19,7 @@ ANDROID_DIR = ROOT / "android_app"
 APP_MAIN = ANDROID_DIR / "app" / "src" / "main"
 STATIC_SRC = ROOT / "static"
 ASSETS_STATIC = APP_MAIN / "assets" / "static"
+SHARED_PYTHON_DST = APP_MAIN / "python" / "dsoundpro_shared"
 RES_DIR = APP_MAIN / "res"
 KEYSTORE = ANDROID_DIR / "app" / "dsoundpro-release.jks"
 RELEASE_DIR = ROOT / "release"
@@ -126,6 +127,18 @@ def sync_static_assets() -> None:
     print(f"[OK] Assets web sincronizados en {ASSETS_STATIC}")
 
 
+def sync_shared_python() -> None:
+    if SHARED_PYTHON_DST.exists():
+        shutil.rmtree(SHARED_PYTHON_DST)
+    SHARED_PYTHON_DST.mkdir(parents=True, exist_ok=True)
+    (SHARED_PYTHON_DST / "__init__.py").write_text(
+        '"""Shared pure-Python modules synced from dsoundpro/ by build_apk.py."""\n',
+        encoding="utf-8",
+    )
+    shutil.copy2(ROOT / "dsoundpro" / "security.py", SHARED_PYTHON_DST / "security.py")
+    print(f"[OK] Módulos Python compartidos sincronizados en {SHARED_PYTHON_DST}")
+
+
 def ensure_keystore(java_home: Path) -> None:
     if KEYSTORE.is_file():
         print(f"[OK] Keystore existente: {KEYSTORE.name}")
@@ -213,6 +226,7 @@ def main() -> None:
 
     generate_launcher_icons()
     sync_static_assets()
+    sync_shared_python()
     ensure_keystore(java_home)
 
     # Write local.properties for Gradle Android plugin

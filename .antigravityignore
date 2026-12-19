@@ -5,6 +5,9 @@ static/vendor/
 # Espejo autogenerado de static/ (build_apk.py sincroniza desde static/)
 android_app/app/src/main/assets/static/
 
+# Módulos Python compartidos sincronizados desde dsoundpro/ por build_apk.py
+android_app/app/src/main/python/dsoundpro_shared/
+
 # Iconos bitmap generados para Android
 android_app/app/src/main/res/mipmap-*
 

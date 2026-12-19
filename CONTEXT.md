@@ -62,3 +62,9 @@ Plataforma de música **100% local, privada y sin DRM** con una sola SPA web (`s
 - **Build Windows EXE + ZIP**: `.\.venv\Scripts\python.exe build_exe.py`
 - **Build Android APK firmado**: `.\.venv\Scripts\python.exe build_apk.py`
 - **Chequeo sintaxis JS**: `node --check static/js/app.js`
+
+---
+
+## Notas de auditoría
+
+- **Núcleo Python compartido (`dsoundpro_shared/`)**: `build_apk.py` ejecuta `sync_shared_python()` para copiar `dsoundpro/security.py` a `android_app/app/src/main/python/dsoundpro_shared/` (ignorado en `.gitignore` y `.antigravityignore`); `mobile_backend.py` importa de `dsoundpro_shared.security` con fallback a `dsoundpro.security` como única fuente de verdad.
