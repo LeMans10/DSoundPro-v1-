@@ -86,8 +86,7 @@ def is_safe_external_url(url: str, allow_http: bool = False) -> bool:
             if _is_disallowed_external_ip(ip):
                 return False
     except socket.gaierror:
-        # DNS temporarily unavailable (e.g., offline unit test) -> hostname still passed syntax/local checks
-        return True
+        return False
     except Exception:
         return False
 

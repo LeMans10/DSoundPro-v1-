@@ -660,7 +660,24 @@ def _is_safe_external_url(url: str, allow_http: bool = False) -> bool:
         ip = ipaddress.ip_address(host)
         return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
     except ValueError:
-        return True
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            addr = info[4][0]
+            ip = ipaddress.ip_address(addr.split("%")[0])
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_multicast
+                or ip.is_reserved
+                or ip.is_unspecified
+            ):
+                return False
+    except Exception:
+        return False
+    return True
 
 
 def _is_safe_youtube_url(url: str) -> bool:

@@ -270,7 +270,7 @@ async def security_and_lan_auth_middleware(request: Request, call_next):
         if not is_public_asset:
             cookie_tok = request.cookies.get("dsoundpro_session") or ""
             header_tok = request.headers.get("x-dsound-token") or ""
-            tok = header_tok or q_token or cookie_tok
+            tok = header_tok or cookie_tok
             if not (tok and secrets.compare_digest(tok, SESSION_TOKEN)):
                 return JSONResponse(
                     status_code=401,

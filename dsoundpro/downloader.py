@@ -12,6 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
 import yt_dlp
@@ -114,9 +115,24 @@ class DownloadManager:
         if not cover_url or not is_safe_external_url(cover_url):
             return None
         try:
-            with httpx.Client(timeout=10.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
-                resp = client.get(cover_url)
-                if resp.status_code != 200 or not resp.content:
+            current_url = cover_url
+            resp = None
+            with httpx.Client(timeout=10.0, headers={"User-Agent": USER_AGENT}, follow_redirects=False) as client:
+                for _ in range(4):
+                    resp = client.get(current_url)
+                    if resp.status_code in {301, 302, 303, 307, 308}:
+                        loc = resp.headers.get("location")
+                        if not loc:
+                            return None
+                        next_url = urljoin(str(resp.url), loc)
+                        if not is_safe_external_url(next_url):
+                            return None
+                        current_url = next_url
+                        continue
+                    break
+                else:
+                    return None
+                if resp is None or resp.status_code != 200 or not resp.content:
                     return None
                 img = Image.open(io.BytesIO(resp.content)).convert("RGB")
                 img.thumbnail((800, 800), Image.Resampling.LANCZOS)
