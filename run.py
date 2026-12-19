@@ -586,6 +586,10 @@ def main() -> None:
         server_thread.start()
         if _run_native_windows_app(url, server, server_thread, use_tray=not args.no_tray):
             return
+        server.should_exit = True
+        if server_thread.is_alive():
+            server_thread.join(timeout=2.5)
+        server = uvicorn.Server(config)
 
     if not args.no_browser:
         threading.Thread(

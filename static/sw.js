@@ -1,4 +1,4 @@
-const CACHE_NAME = "dsoundpro-shell-v37";
+const CACHE_NAME = "dsoundpro-shell-v38";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -61,12 +61,16 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(event.request)
       .then((resp) => {
-        if (resp && resp.ok) {
+        if (resp && resp.ok && !url.searchParams.has("token")) {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
         }
         return resp;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() =>
+        caches
+          .match(event.request, { ignoreSearch: url.pathname === "/" })
+          .then((cached) => cached || (event.request.mode === "navigate" ? caches.match("/") : undefined))
+      )
   );
 });
