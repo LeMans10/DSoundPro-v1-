@@ -3389,7 +3389,12 @@ async function playTrack(track, contextList = null, opts = {}) {
     API.recordPlay(state.currentTrack).catch(() => {});
     loadLyricsForTrack(state.currentTrack);
     audioEngine.updateMediaSession(state.currentTrack, {
-      play: () => audio.play().catch(() => {}),
+      play: () => {
+        if (audioEngine.ctx && audioEngine.ctx.state === "suspended") {
+          audioEngine.ctx.resume().catch(() => {});
+        }
+        audio.play().catch(() => {});
+      },
       pause: () => audio.pause(),
       prev: playPrevious,
       next: playNext,
@@ -3409,6 +3414,8 @@ async function playTrack(track, contextList = null, opts = {}) {
       showToast("Toca ▶ para iniciar la reproducción");
     } else if (state.isOffline) {
       showToast("Sin conexión: no se pudo cargar esta pista");
+    } else {
+      showToast(msg || "No se pudo reproducir esta pista");
     }
   }
 }

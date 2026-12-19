@@ -482,7 +482,7 @@ class AudioEngine {
     if (brightRgb) this.themeBrightRgb = brightRgb;
   }
 
-  needsWebAudioGraph() {
+  needsDspChain() {
     const eqFx = this.effects.eq || {};
     const hasCustomEq =
       eqFx.enabled !== false &&
@@ -494,14 +494,16 @@ class AudioEngine {
       this.effects.widener?.enabled ||
       (this.effects.pitch?.enabled && Math.abs(Number(this.effects.pitch.semitones) || 0) > 0.01)
     );
+    return Boolean(hasCustomEq || hasFx || this.normalizeVolume);
+  }
+
+  needsWebAudioGraph() {
     const hasCustomWebOut =
       !this.hasAndroidAudioBridge() &&
       this.outputDeviceId &&
       this.outputDeviceId !== "default";
     return Boolean(
-      hasCustomEq ||
-      hasFx ||
-      this.normalizeVolume ||
+      this.needsDspChain() ||
       this.crossfade ||
       hasCustomWebOut ||
       this.visualizerCanvases.size > 0
@@ -513,7 +515,10 @@ class AudioEngine {
       if (this.ctx.state === "suspended") {
         this.ctx.resume().catch(() => {});
       }
-      if (this.effects.pitch?.enabled && !this.pitchWorkletReady && !this._pitchWorkletLoading) {
+      if (!this._dspConnected && this.needsDspChain()) {
+        this._ensureDspChain();
+      }
+      if (this._dspConnected && this.effects.pitch?.enabled && !this.pitchWorkletReady && !this._pitchWorkletLoading) {
         this._initPitchWorklet();
       }
       return;
@@ -536,6 +541,34 @@ class AudioEngine {
       this.fadeDeckGain = this.ctx.createGain();
       this.fadeDeckGain.gain.value = 0.0;
 
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 128;
+      this.analyser.smoothingTimeConstant = 0.82;
+
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.isDucked ? 0.25 : 1.0;
+
+      // Minimal core graph: primaryGain/fadeDeckGain -> analyser -> masterGain -> destination
+      this.source.connect(this.primaryGain);
+      this.fadeSource.connect(this.fadeDeckGain);
+      this.primaryGain.connect(this.analyser);
+      this.fadeDeckGain.connect(this.analyser);
+      this.analyser.connect(this.masterGain);
+      this.masterGain.connect(this.ctx.destination);
+      this._dspConnected = false;
+
+      if (this.needsDspChain()) {
+        this._ensureDspChain();
+      }
+      this._syncVisualizerState();
+    } catch (err) {
+      console.warn("Web Audio DSP no disponible:", err);
+    }
+  }
+
+  _ensureDspChain() {
+    if (!this.ctx || this._dspConnected) return;
+    try {
       // 1. Preamp + 10-Band VLC Equalizer (Pass 1 + optional Pass 2)
       this.eqPreampGain = this.ctx.createGain();
       this.eqPreampGain.gain.value = 1.0;
@@ -552,11 +585,6 @@ class AudioEngine {
 
       this.filters = makeEqBank();
       this.filtersPass2 = makeEqBank();
-
-      this.source.connect(this.primaryGain);
-      this.fadeSource.connect(this.fadeDeckGain);
-      this.primaryGain.connect(this.eqPreampGain);
-      this.fadeDeckGain.connect(this.eqPreampGain);
 
       let node = this.eqPreampGain;
       for (const f of this.filters) {
@@ -664,31 +692,34 @@ class AudioEngine {
       this.safetyLimiter.attack.value = 0.002;
       this.safetyLimiter.release.value = 0.08;
 
-      this.analyser = this.ctx.createAnalyser();
-      this.analyser.fftSize = 128;
-      this.analyser.smoothingTimeConstant = 0.82;
-
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.isDucked ? 0.25 : 1.0;
-
       node.connect(this.compressor);
       this.compressor.connect(this.normGain);
       this.normGain.connect(this.safetyLimiter);
       this.safetyLimiter.connect(this.analyser);
-      this.analyser.connect(this.masterGain);
-      this.masterGain.connect(this.ctx.destination);
+
+      // Re-route primaryGain/fadeDeckGain from direct analyser bypass into the DSP chain
+      try {
+        this.primaryGain.disconnect(this.analyser);
+      } catch (_) {}
+      try {
+        this.fadeDeckGain.disconnect(this.analyser);
+      } catch (_) {}
+      this.primaryGain.connect(this.eqPreampGain);
+      this.fadeDeckGain.connect(this.eqPreampGain);
+      this._dspConnected = true;
 
       this._applyAllEffectParams(true);
       this._applyNormalizationParams();
-      this._initPitchWorklet();
-      this._syncVisualizerState();
+      if (this.effects.pitch?.enabled) {
+        this._initPitchWorklet();
+      }
     } catch (err) {
-      console.warn("Web Audio DSP no disponible:", err);
+      console.warn("Web Audio DSP chain no disponible:", err);
     }
   }
 
   async _initPitchWorklet() {
-    if (!this.ctx || !this.ctx.audioWorklet || this._pitchWorkletLoading || this.pitchWorkletReady) return;
+    if (!this.ctx || !this.ctx.audioWorklet || !this.pitchInput || !this.pitchOut || this._pitchWorkletLoading || this.pitchWorkletReady) return;
     this._pitchWorkletLoading = true;
     try {
       await this.ctx.audioWorklet.addModule("/static/js/pitch_shifter_worklet.js");
@@ -924,6 +955,9 @@ class AudioEngine {
       widener: { ...base.widener, ...(src.widener || {}) },
       pitch: { ...base.pitch, ...(src.pitch || {}) },
     };
+    if (this.needsDspChain() && (!this.audio.paused || this.ctx)) {
+      this.ensureGraph();
+    }
     if (this.ctx) {
       this._applyAllEffectParams(false);
     }
@@ -1014,11 +1048,17 @@ class AudioEngine {
 
   setNormalizeVolume(enabled) {
     this.normalizeVolume = Boolean(enabled);
+    if (this.normalizeVolume && (!this.audio.paused || this.ctx)) {
+      this.ensureGraph();
+    }
     this._applyNormalizationParams();
   }
 
   setCrossfade(enabled) {
     this.crossfade = Boolean(enabled);
+    if (this.crossfade && (!this.audio.paused || this.ctx)) {
+      this.ensureGraph();
+    }
     if (!this.crossfade) {
       this.stopFadeDeck();
       this.resetGain();
@@ -1029,6 +1069,12 @@ class AudioEngine {
     if (this._fadeCleanupTimer) {
       clearTimeout(this._fadeCleanupTimer);
       this._fadeCleanupTimer = null;
+    }
+    if (this._fadeOverlapListener && this.fadeDeck) {
+      try {
+        this.fadeDeck.removeEventListener("loadedmetadata", this._fadeOverlapListener);
+      } catch (_) {}
+      this._fadeOverlapListener = null;
     }
     this._gaplessPreloadedUrl = "";
     try {
@@ -1108,6 +1154,16 @@ class AudioEngine {
       const startOverlap = () => {
         if (started || this.fadeDeck.src !== srcToClone) return;
         started = true;
+        if (this._fadeOverlapListener) {
+          try {
+            this.fadeDeck.removeEventListener("loadedmetadata", this._fadeOverlapListener);
+          } catch (_) {}
+          this._fadeOverlapListener = null;
+        }
+        if (this._fadeCleanupTimer) {
+          clearTimeout(this._fadeCleanupTimer);
+          this._fadeCleanupTimer = null;
+        }
         try {
           if (curPos > 0 && Number.isFinite(this.fadeDeck.duration) && curPos < this.fadeDeck.duration - 0.2) {
             this.fadeDeck.currentTime = curPos;
@@ -1125,7 +1181,12 @@ class AudioEngine {
       if (this.fadeDeck.readyState >= 1) {
         startOverlap();
       } else {
+        this._fadeOverlapListener = startOverlap;
         this.fadeDeck.addEventListener("loadedmetadata", startOverlap, { once: true });
+        if (this._fadeCleanupTimer) {
+          clearTimeout(this._fadeCleanupTimer);
+          this._fadeCleanupTimer = null;
+        }
         this._fadeCleanupTimer = setTimeout(() => {
           if (!started) this.stopFadeDeck();
         }, 1800);
@@ -1213,11 +1274,17 @@ class AudioEngine {
     const val = Math.max(-20, Math.min(20, Number(gainDb) || 0));
     this.eqGains[index] = val;
     this.eqPreset = "Personalizado";
+    if (this.needsDspChain() && (!this.audio.paused || this.ctx)) {
+      this.ensureGraph();
+    }
     this._applyEqParams(false);
   }
 
   setAllBandGains(gains) {
     this.eqGains = normalizeEqGains(gains);
+    if (this.needsDspChain() && (!this.audio.paused || this.ctx)) {
+      this.ensureGraph();
+    }
     this._applyEqParams(false);
   }
 
@@ -1225,6 +1292,9 @@ class AudioEngine {
     const gains = this.getPresetGains(name) || EQ_PRESETS.Flat;
     this.eqPreset = this.getPresetGains(name) ? name : "Flat";
     this.eqGains = normalizeEqGains(gains);
+    if (this.needsDspChain() && (!this.audio.paused || this.ctx)) {
+      this.ensureGraph();
+    }
     this._applyEqParams(false);
   }
 
