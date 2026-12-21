@@ -2538,6 +2538,17 @@ img {
   padding: 16px;
 }
 
+@keyframes modalCardEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .modal-card {
   width: 100%;
   max-width: 440px;
@@ -2548,6 +2559,10 @@ img {
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
   max-height: 90vh;
   overflow-y: auto;
+}
+
+.modal-overlay:not([hidden]) .modal-card {
+  animation: modalCardEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .modal-header {
@@ -3455,14 +3470,56 @@ body.is-android-app #btn-import-top {
 }
 
 .view-tab-enter {
-  animation: viewTabEnter 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: viewTabEnter 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
 
 .subtab-enter {
-  animation: subTabEnter 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: subTabEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
+
+@keyframes fsStageEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.fs-stage:not([hidden]) {
+  animation: fsStageEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes staggerFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.view-tab-enter .quick-grid > :nth-child(-n+6),
+.view-tab-enter .cards-grid > :nth-child(-n+6) {
+  animation: staggerFadeUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.view-tab-enter .quick-grid > :nth-child(2),
+.view-tab-enter .cards-grid > :nth-child(2) { animation-delay: 30ms; }
+.view-tab-enter .quick-grid > :nth-child(3),
+.view-tab-enter .cards-grid > :nth-child(3) { animation-delay: 60ms; }
+.view-tab-enter .quick-grid > :nth-child(4),
+.view-tab-enter .cards-grid > :nth-child(4) { animation-delay: 90ms; }
+.view-tab-enter .quick-grid > :nth-child(5),
+.view-tab-enter .cards-grid > :nth-child(5) { animation-delay: 120ms; }
+.view-tab-enter .quick-grid > :nth-child(6),
+.view-tab-enter .cards-grid > :nth-child(6) { animation-delay: 150ms; }
 
 .nav-item,
 .mnav-item,
@@ -3484,8 +3541,17 @@ body.is-android-app #btn-import-top {
   .view-tab-enter,
   .subtab-enter,
   .swipe-in-right,
-  .swipe-in-left {
+  .swipe-in-left,
+  .modal-card,
+  .fs-stage,
+  .view-tab-enter .quick-grid > :nth-child(-n+6),
+  .view-tab-enter .cards-grid > :nth-child(-n+6) {
     animation: none !important;
+    transition: none !important;
+  }
+
+  .fs-substage .lyric-line {
+    filter: none !important;
   }
 }
 

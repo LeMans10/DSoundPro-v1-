@@ -45,5 +45,24 @@ class TestUiPolishTask2(unittest.TestCase):
         self.assertIn("inset 0 1px 0 rgba(255, 255, 255,", css)
 
 
+class TestUiPolishTask3(unittest.TestCase):
+    def test_modal_and_stage_transition_keyframes_exist(self) -> None:
+        css = STYLES_CSS.read_text(encoding="utf-8")
+        self.assertIn("@keyframes modalCardEnter", css)
+        self.assertIn("@keyframes fsStageEnter", css)
+        self.assertIn("@keyframes staggerFadeUp", css)
+        self.assertIn(":nth-child(-n+6)", css)
+
+    def test_reduced_motion_disables_new_animations_and_lyrics_blur(self) -> None:
+        css = STYLES_CSS.read_text(encoding="utf-8")
+        rm_blocks = re.findall(
+            r"@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}", css
+        )
+        combined = "\n".join(rm_blocks)
+        self.assertIn(".modal-card", combined)
+        self.assertIn(".fs-substage .lyric-line", combined)
+        self.assertIn("filter: none !important", combined)
+
+
 if __name__ == "__main__":
     unittest.main()
