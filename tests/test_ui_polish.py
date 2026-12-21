@@ -28,5 +28,22 @@ class TestUiPolishTask1(unittest.TestCase):
         self.assertIn("backdrop-filter: blur(12px)", css)
 
 
+class TestUiPolishTask2(unittest.TestCase):
+    def test_fullscreen_lyrics_mask_and_blur_rules(self) -> None:
+        css = STYLES_CSS.read_text(encoding="utf-8")
+        self.assertIn(".fs-substage .lyrics-container", css)
+        self.assertIn("mask-image: linear-gradient(", css)
+        self.assertIn("filter: blur(", css)
+
+    def test_track_actions_hover_reveal_is_desktop_pointer_only(self) -> None:
+        css = STYLES_CSS.read_text(encoding="utf-8")
+        self.assertIn("@media (hover: hover) and (pointer: fine)", css)
+        self.assertIn(".track-row .track-actions", css)
+
+    def test_home_hero_specular_highlight(self) -> None:
+        css = STYLES_CSS.read_text(encoding="utf-8")
+        self.assertIn("inset 0 1px 0 rgba(255, 255, 255,", css)
+
+
 if __name__ == "__main__":
     unittest.main()
