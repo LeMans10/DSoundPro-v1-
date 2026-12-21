@@ -2286,33 +2286,54 @@ img {
 }
 
 .fs-header-info {
+  flex: 1;
   text-align: center;
   min-width: 0;
   padding: 0 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
 }
 
 .fs-kicker {
   display: block;
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 800;
-  letter-spacing: 0.08em;
-  color: rgba(255, 255, 255, 0.65);
+  letter-spacing: 0.09em;
+  color: rgba(255, 255, 255, 0.62);
 }
 
 .fs-album {
   display: block;
-  font-size: 0.82rem;
+  max-width: 100%;
+  font-size: 0.84rem;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.fs-header-info .source-quality-pill {
+  margin-top: 2px;
+  font-size: 0.61rem;
+  padding: 2px 8px;
+  letter-spacing: 0.05em;
+  backdrop-filter: blur(8px);
+}
+
 .fs-mode-switch {
-  display: flex;
+  display: inline-flex;
   justify-content: center;
-  gap: 6px;
-  margin-bottom: 16px;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  margin: 0 auto 16px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(12px);
 }
 
 .fs-mode-btn {
@@ -2320,13 +2341,18 @@ img {
   border-radius: var(--radius-pill);
   font-size: 0.78rem;
   font-weight: 700;
-  color: rgba(255, 255, 255, 0.65);
-  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.68);
+  background: transparent;
+}
+
+.fs-mode-btn:hover {
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .fs-mode-btn.active {
   background: var(--accent);
   color: var(--accent-contrast);
+  box-shadow: 0 4px 14px rgba(var(--accent-rgb), 0.36);
 }
 
 .fs-stage {
