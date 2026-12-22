@@ -164,6 +164,7 @@ const state = {
     audio_effects: {},
     autoplay_radio: true,
     crossfade: false,
+    crossfade_duration: 4.0,
     normalize_volume: false,
     censorship_filter: false,
     audio_cache_mb: 300,
@@ -427,6 +428,7 @@ async function syncAllAppData(opts = {}) {
     audio_effects: {},
     autoplay_radio: true,
     crossfade: false,
+    crossfade_duration: 4.0,
     normalize_volume: false,
     censorship_filter: false,
     audio_cache_mb: 300,
@@ -437,6 +439,7 @@ async function syncAllAppData(opts = {}) {
     ...(settingsRes.settings || {}),
   };
   audioEngine.setCrossfade(Boolean(state.settings.crossfade));
+  audioEngine.setCrossfadeDuration(Number(state.settings.crossfade_duration) || 4.0);
   audioEngine.setNormalizeVolume(Boolean(state.settings.normalize_volume));
   audioEngine.setCustomPresets(state.settings.custom_eq_presets || {});
   audioEngine.setLikeStateResolver((tr) => Boolean(tr && state.likedIds.has(tr.id)));
@@ -647,6 +650,9 @@ function navigate(view, opts = {}) {
   $$(".nav-item, .mnav-item").forEach((el) => {
     const match = el.dataset.view === view || (view === "liked" && el.dataset.view === "library");
     el.classList.toggle("active", match);
+  });
+  $$(".playlist-mini-item[data-view]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.view === view);
   });
   renderSidebarPlaylists();
   renderCurrentView({ animate: true, animClass: opts.animClass });
@@ -2066,6 +2072,12 @@ async function renderSettingsView(container) {
   const currentTheme = state.settings.theme_color || DEFAULT_THEME_ID;
   const autoplayOn = state.settings.autoplay_radio !== false;
   const crossfadeOn = Boolean(state.settings.crossfade);
+  const crossfadeDuration = Math.max(1, Math.min(12, Number(state.settings.crossfade_duration) || 4));
+  const formatCrossfadeLabel = (sec) => {
+    const v = Number(sec) || 4;
+    const tag = v <= 2.5 ? "Rápido" : v <= 6 ? "Suave" : "Muy suave";
+    return `${v.toFixed(1)} s · ${tag}`;
+  };
   const normalizeOn = Boolean(state.settings.normalize_volume);
   const censorshipOn = Boolean(state.settings.censorship_filter);
   const dynamicAmbient = Boolean(state.settings.dynamic_ambient);
@@ -2285,6 +2297,31 @@ async function renderSettingsView(container) {
           <button class="autoplay-switch ${crossfadeOn ? "on" : ""}" id="btn-set-crossfade" role="switch" aria-checked="${crossfadeOn}">
             <span class="autoplay-knob"></span>
           </button>
+        </div>
+
+        <div class="settings-row settings-row-subrange ${crossfadeOn ? "" : "is-disabled"}" id="crossfade-duration-row">
+          <div class="settings-row-meta">
+            <div class="settings-row-title">Rapidez del Crossfade</div>
+            <div class="settings-row-sub">Ajusta qué tan rápida o suave es la transición entre canciones.</div>
+          </div>
+          <div class="crossfade-slider-wrap">
+            <div class="crossfade-slider-top">
+              <span class="crossfade-slider-end">Rápido (1s)</span>
+              <span class="crossfade-slider-val" id="crossfade-duration-val">${formatCrossfadeLabel(crossfadeDuration)}</span>
+              <span class="crossfade-slider-end">Suave (12s)</span>
+            </div>
+            <input
+              type="range"
+              class="speed-range crossfade-range"
+              id="set-crossfade-duration"
+              min="1"
+              max="12"
+              step="0.5"
+              value="${crossfadeDuration}"
+              ${crossfadeOn ? "" : "disabled"}
+              aria-label="Duración del crossfade en segundos"
+            />
+          </div>
         </div>
 
         <div class="settings-row">
@@ -2544,14 +2581,36 @@ async function renderSettingsView(container) {
     API.saveSettings({ autoplay_radio: nextVal }).catch(() => {});
   };
 
+  const crossfadeRowEl = $("#crossfade-duration-row", container);
+  const crossfadeSliderEl = $("#set-crossfade-duration", container);
+  const crossfadeValEl = $("#crossfade-duration-val", container);
+
   $("#btn-set-crossfade", container).onclick = () => {
     const nextVal = !Boolean(state.settings.crossfade);
     state.settings.crossfade = nextVal;
     audioEngine.setCrossfade(nextVal);
     syncSwitchEl("#btn-set-crossfade", nextVal);
+    if (crossfadeRowEl) crossfadeRowEl.classList.toggle("is-disabled", !nextVal);
+    if (crossfadeSliderEl) crossfadeSliderEl.disabled = !nextVal;
     showToast(nextVal ? "Crossfade doble deck activado" : "Crossfade desactivado");
     API.saveSettings({ crossfade: nextVal }).catch(() => {});
   };
+
+  if (crossfadeSliderEl) {
+    crossfadeSliderEl.addEventListener("input", () => {
+      const sec = Math.max(1, Math.min(12, Number(crossfadeSliderEl.value) || 4));
+      state.settings.crossfade_duration = sec;
+      audioEngine.setCrossfadeDuration(sec);
+      if (crossfadeValEl) crossfadeValEl.textContent = formatCrossfadeLabel(sec);
+    });
+    crossfadeSliderEl.addEventListener("change", () => {
+      const sec = Math.max(1, Math.min(12, Number(crossfadeSliderEl.value) || 4));
+      state.settings.crossfade_duration = sec;
+      audioEngine.setCrossfadeDuration(sec);
+      showToast(`Crossfade ajustado a ${sec.toFixed(1)} s`);
+      API.saveSettings({ crossfade_duration: sec }).catch(() => {});
+    });
+  }
 
   $("#btn-set-normalize", container).onclick = () => {
     const nextVal = !Boolean(state.settings.normalize_volume);
@@ -3300,8 +3359,14 @@ async function playTrack(track, contextList = null, opts = {}) {
     await API.prepareTrack(state.currentTrack);
     if (reqSeq !== state._playSeq) return;
     if (audioEngine.needsWebAudioGraph()) audioEngine.ensureGraph();
-    if (audioEngine.crossfade) audioEngine.fadeIn(1.2);
-    else audioEngine.resetGain();
+    const isCrossfadeOverlap = Boolean(state._crossfadeTransition);
+    state._crossfadeTransition = false;
+    if (audioEngine.crossfade) {
+      const cfDur = Math.max(1, Math.min(12, Number(state.settings.crossfade_duration) || 4));
+      audioEngine.fadeIn(isCrossfadeOverlap ? cfDur : Math.min(0.65, cfDur * 0.25));
+    } else {
+      audioEngine.resetGain();
+    }
     const bust = opts.cacheBust ? `?v=${encodeURIComponent(opts.cacheBust)}` : "";
     audio.src = `/api/stream/${encodeURIComponent(state.currentTrack.id)}${bust}`;
     audio.playbackRate = audioEngine.playbackRate;
@@ -3968,24 +4033,26 @@ function bindAudioEvents() {
       audioEngine.preloadNextGapless(`/api/stream/${encodeURIComponent(nextTrack.id)}`);
     }
 
-    // True Dual-Deck Overlapping Crossfade (~2.8s before track end)
+    // True Dual-Deck Overlapping Crossfade (configurable duration)
+    const cfDur = Math.max(1, Math.min(12, Number(state.settings.crossfade_duration) || 4));
     const hasUpcoming = state.queueIndex + 1 < state.queue.length || state.repeatMode === "all";
     if (
       audioEngine.crossfade &&
       hasUpcoming &&
-      dur > 12 &&
-      dur - cur <= 2.8 &&
+      dur > Math.max(10, cfDur + 4) &&
+      dur - cur <= cfDur + 0.2 &&
       dur - cur > 0.4 &&
       state.repeatMode !== "one" &&
       !audioEngine.sleepEndOfTrack &&
       !state._playTracker.crossfadeFadingOut
     ) {
       state._playTracker.crossfadeFadingOut = true;
-      const handedOff = audioEngine.handoffToFadeDeck(2.6);
+      const handedOff = audioEngine.handoffToFadeDeck(cfDur);
       if (handedOff) {
+        state._crossfadeTransition = true;
         playNext();
       } else {
-        audioEngine.fadeOut(1.6);
+        audioEngine.fadeOut(Math.min(cfDur, Math.max(0.5, dur - cur)));
       }
     }
   });
@@ -5948,7 +6015,7 @@ function getContextListByKey(listKey) {
 
 function bindGlobalEvents() {
   // Navigation clicks
-  $$(".nav-item, .mnav-item").forEach((btn) => {
+  $$(".nav-item, .mnav-item, .playlist-mini-item[data-view]").forEach((btn) => {
     btn.addEventListener("click", () => navigate(btn.dataset.view));
   });
   $("#brand-home").addEventListener("click", () => navigate("home"));

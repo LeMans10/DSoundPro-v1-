@@ -152,6 +152,7 @@ class AudioEngine {
     this.analyser = null;
     this.masterGain = null;
     this.crossfade = false;
+    this.crossfadeDuration = 4.0;
     this.normalizeVolume = false;
     this.isDucked = false;
     this._preDuckVolume = 0.85;
@@ -1065,6 +1066,40 @@ class AudioEngine {
     }
   }
 
+  setCrossfadeDuration(seconds) {
+    const val = Number(seconds);
+    if (!Number.isFinite(val)) return;
+    this.crossfadeDuration = Math.max(1.0, Math.min(12.0, Math.round(val * 2) / 2));
+  }
+
+  _buildEqualPowerCurve(mode = "out", startGain = 1.0, endGain = 0.0, steps = 64) {
+    const curve = new Float32Array(steps);
+    for (let i = 0; i < steps; i++) {
+      const t = i / (steps - 1);
+      if (mode === "in") {
+        const s = Math.sin(t * Math.PI * 0.5);
+        curve[i] = startGain + (endGain - startGain) * s;
+      } else {
+        const c = Math.cos(t * Math.PI * 0.5);
+        curve[i] = endGain + (startGain - endGain) * c;
+      }
+    }
+    return curve;
+  }
+
+  _applyGainCurve(gainParam, mode, startGain, endGain, durationSec) {
+    const now = this.ctx.currentTime;
+    const dur = Math.max(0.15, durationSec);
+    gainParam.cancelScheduledValues(now);
+    gainParam.setValueAtTime(startGain, now);
+    try {
+      const curve = this._buildEqualPowerCurve(mode, startGain, endGain, 64);
+      gainParam.setValueCurveAtTime(curve, now, dur);
+    } catch (_) {
+      gainParam.linearRampToValueAtTime(endGain, now + dur);
+    }
+  }
+
   stopFadeDeck() {
     if (this._fadeCleanupTimer) {
       clearTimeout(this._fadeCleanupTimer);
@@ -1130,7 +1165,8 @@ class AudioEngine {
    * Hand off the currently playing audio onto the secondary fadeDeck so it smoothly
    * overlaps & fades out while the primary deck loads and fades in the next track.
    */
-  handoffToFadeDeck(durationSec = 2.6) {
+  handoffToFadeDeck(durationSec = this.crossfadeDuration) {
+    const fadeDur = Math.max(0.5, Number(durationSec) || this.crossfadeDuration || 4.0);
     if (
       !this.crossfade ||
       !this.ctx ||
@@ -1168,12 +1204,9 @@ class AudioEngine {
           if (curPos > 0 && Number.isFinite(this.fadeDeck.duration) && curPos < this.fadeDeck.duration - 0.2) {
             this.fadeDeck.currentTime = curPos;
           }
-          const now = this.ctx.currentTime;
-          this.fadeDeckGain.gain.cancelScheduledValues(now);
-          this.fadeDeckGain.gain.setValueAtTime(1.0, now);
-          this.fadeDeckGain.gain.exponentialRampToValueAtTime(0.001, now + Math.max(0.5, durationSec));
+          this._applyGainCurve(this.fadeDeckGain.gain, "out", 1.0, 0.0, fadeDur);
           this.fadeDeck.play().catch(() => this.stopFadeDeck());
-          this._fadeCleanupTimer = setTimeout(() => this.stopFadeDeck(), Math.round(durationSec * 1000) + 180);
+          this._fadeCleanupTimer = setTimeout(() => this.stopFadeDeck(), Math.round(fadeDur * 1000) + 250);
         } catch (_) {
           this.stopFadeDeck();
         }
@@ -1197,24 +1230,20 @@ class AudioEngine {
     }
   }
 
-  fadeIn(durationSec = 2.4) {
+  fadeIn(durationSec = this.crossfadeDuration) {
     if (!this.crossfade || !this.primaryGain || !this.ctx) return;
     try {
-      const now = this.ctx.currentTime;
-      this.primaryGain.gain.cancelScheduledValues(now);
-      this.primaryGain.gain.setValueAtTime(0.005, now);
-      this.primaryGain.gain.exponentialRampToValueAtTime(1.0, now + Math.max(0.3, durationSec));
+      const fadeDur = Math.max(0.25, Number(durationSec) || this.crossfadeDuration || 4.0);
+      this._applyGainCurve(this.primaryGain.gain, "in", 0.0, 1.0, fadeDur);
     } catch (_) {}
   }
 
-  fadeOut(durationSec = 1.6) {
+  fadeOut(durationSec = this.crossfadeDuration) {
     if (!this.crossfade || !this.primaryGain || !this.ctx) return;
     try {
-      const now = this.ctx.currentTime;
-      this.primaryGain.gain.cancelScheduledValues(now);
-      const cur = Math.max(0.02, this.primaryGain.gain.value || 1.0);
-      this.primaryGain.gain.setValueAtTime(cur, now);
-      this.primaryGain.gain.exponentialRampToValueAtTime(0.02, now + Math.max(0.2, durationSec));
+      const fadeDur = Math.max(0.2, Number(durationSec) || this.crossfadeDuration || 4.0);
+      const cur = Math.max(0.02, Math.min(1.0, this.primaryGain.gain.value || 1.0));
+      this._applyGainCurve(this.primaryGain.gain, "out", cur, 0.001, fadeDur);
     } catch (_) {}
   }
 

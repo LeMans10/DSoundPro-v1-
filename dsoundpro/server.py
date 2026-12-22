@@ -326,6 +326,7 @@ class SettingsUpdate(BaseModel):
     custom_eq_presets: dict[str, list[float]] | None = None
     audio_effects: dict[str, Any] | None = None
     crossfade: bool | None = None
+    crossfade_duration: float | None = Field(default=None, ge=1.0, le=12.0)
     normalize_volume: bool | None = None
     censorship_filter: bool | None = None
     audio_cache_mb: int | None = None
