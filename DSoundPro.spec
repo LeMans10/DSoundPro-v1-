@@ -2,15 +2,16 @@
 from PyInstaller.utils.hooks import collect_data_files
 from PyInstaller.utils.hooks import collect_submodules
 
-datas = [('C:/Users/Legardes/Desktop/Programas/Antigravity/DSoundPro/static', 'static')]
-hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.auto', 'uvicorn.lifespan.on', 'multipart', 'python_multipart', 'mutagen.mp3', 'mutagen.mp4', 'mutagen.id3', 'mutagen.flac', 'mutagen.oggvorbis', 'yt_dlp']
+datas = [('static', 'static')]
+hiddenimports = ['webview', 'webview.platforms.winforms', 'clr', 'clr_loader', 'pythonnet', 'bottle', 'proxy_tools', 'dsoundpro.win_taskbar', 'uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.auto', 'uvicorn.lifespan.on', 'multipart', 'python_multipart', 'mutagen.mp3', 'mutagen.mp4', 'mutagen.id3', 'mutagen.flac', 'mutagen.oggvorbis', 'yt_dlp']
 datas += collect_data_files('imageio_ffmpeg')
 datas += collect_data_files('certifi')
+datas += collect_data_files('webview')
 hiddenimports += collect_submodules('uvicorn')
 
 
 a = Analysis(
-    ['C:/Users/Legardes/Desktop/Programas/Antigravity/DSoundPro/run.py'],
+    ['run.py'],
     pathex=[],
     binaries=[],
     datas=datas,
@@ -43,5 +44,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['C:/Users/Legardes/Desktop/Programas/Antigravity/DSoundPro/static/icons/dsoundpro.ico'],
+    icon=['static/icons/dsoundpro.ico'],
 )
